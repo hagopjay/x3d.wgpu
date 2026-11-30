@@ -174,6 +174,67 @@ impl Viewer {
         sensors.len() as u32
     }
 
+    /// The event-graph index of the node `DEF`ed `def`, or −1 (no ROUTE names it): the handle the live edits below take.
+    pub fn handle(&self, def: &str) -> i32 {
+        index_of(&self.scene, def).map_or(-1, |i| i as i32)
+    }
+
+    /// Live edit: translation (3), rotation quaternion (4) and scale (3) of many Transforms, 10 floats a handle, as one
+    /// update of the world matrices and the GPU. Returns how many handles it reached.
+    pub fn set_trs(&mut self, handles: &[i32], values: &[f32]) -> u32 {
+        use x3d_scene::runtime::Value;
+        let (mut all, mut reached) = (x3d_scene::runtime::Changes::default(), 0);
+        for (&h, v) in handles.iter().zip(values.chunks_exact(10)) {
+            let Ok(h) = u32::try_from(h) else { continue };
+            let q = glam::Quat::from_xyzw(v[3], v[4], v[5], v[6]).normalize();
+            let edits = [
+                ("translation", Value::Vec3(glam::Vec3::new(v[0], v[1], v[2]))),
+                ("rotation", Value::Rotation(q)),
+                ("scale", Value::Vec3(glam::Vec3::new(v[7], v[8], v[9]))),
+            ];
+            let mut hit = false;
+            for (field, value) in edits {
+                hit |= self.scene.set_field(h, field, value).transforms;
+            }
+            all.transforms |= hit;
+            reached += u32::from(hit);
+        }
+        self.scene.finish_edits(&all);
+        self.renderer.update(&self.scene, &all);
+        reached
+    }
+
+    /// Live edit: base colour (3), emissive colour (3), metallic and roughness of many PhysicalMaterials, 8 floats a handle.
+    pub fn set_materials(&mut self, handles: &[i32], values: &[f32]) -> u32 {
+        use x3d_scene::runtime::Value;
+        let (mut all, mut reached) = (x3d_scene::runtime::Changes::default(), 0);
+        for (&h, v) in handles.iter().zip(values.chunks_exact(8)) {
+            let Ok(h) = u32::try_from(h) else { continue };
+            let edits = [
+                ("baseColor", Value::Vec3(glam::Vec3::new(v[0], v[1], v[2]))),
+                ("emissiveColor", Value::Vec3(glam::Vec3::new(v[3], v[4], v[5]))),
+                ("metallic", Value::Float(v[6])),
+                ("roughness", Value::Float(v[7])),
+            ];
+            let mut hit = false;
+            for (field, value) in edits {
+                hit |= self.scene.set_field(h, field, value).materials;
+            }
+            all.materials |= hit;
+            reached += u32::from(hit);
+        }
+        self.renderer.update(&self.scene, &all);
+        reached
+    }
+
+    /// Put the camera somewhere: orbit target, distance, yaw and pitch in radians (as x3d-render's orbit camera).
+    pub fn set_camera(&mut self, x: f32, y: f32, z: f32, distance: f32, yaw: f32, pitch: f32) {
+        self.camera.target = glam::Vec3::new(x, y, z);
+        self.camera.distance = distance.max(1e-3);
+        self.camera.yaw = yaw;
+        self.camera.pitch = pitch;
+    }
+
     /// Watch channels, one per line, tab separated: the TimeSensor's DEF, then
     /// `trs DEF translation|rotation|scale`, `mat DEF base|emissive lit|unlit`,
     /// `switch DEF child` or `visible DEF`.
