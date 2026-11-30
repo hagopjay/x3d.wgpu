@@ -211,6 +211,16 @@ pub fn stable_cascade(corners: &[Vec3; 8], dir: Vec3, bounds: &Aabb, size: u32) 
 }
 
 /// GPU side: the two depth arrays, the sampler, the depth-only pipeline.
+/// A run of draws of one mesh that throw shadows.
+#[derive(Debug)]
+pub struct Caster<'a> {
+    pub offset: u32,
+    pub instances: std::ops::Range<u32>,
+    pub vertices: &'a wgpu::Buffer,
+    pub indices: &'a wgpu::Buffer,
+    pub count: u32,
+}
+
 #[derive(Debug)]
 pub struct ShadowMaps {
     pub sun_size: u32,
@@ -396,7 +406,7 @@ impl ShadowMaps {
         encoder: &mut wgpu::CommandEncoder,
         plan: &ShadowPlan,
         draws: &wgpu::BindGroup,
-        casters: &[(u32, &'a wgpu::Buffer, &'a wgpu::Buffer, u32)],
+        casters: &[Caster<'a>],
         timing: &(Option<wgpu::RenderPassTimestampWrites<'_>>, Option<wgpu::RenderPassTimestampWrites<'_>>),
     ) {
         let pipeline = self.pipeline.as_ref().expect("shadow pipeline built");
@@ -429,11 +439,11 @@ impl ShadowMaps {
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.set_bind_group(2, &self.empty_bind_group, &[]);
             pass.set_bind_group(3, &self.pass_bind_group, &[(m as u64 * PASS_STRIDE) as u32]);
-            for &(offset, vertices, indices, count) in casters {
-                pass.set_bind_group(1, draws, &[offset]);
-                pass.set_vertex_buffer(0, vertices.slice(..));
-                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..count, 0, 0..1);
+            for c in casters {
+                pass.set_bind_group(1, draws, &[c.offset]);
+                pass.set_vertex_buffer(0, c.vertices.slice(..));
+                pass.set_index_buffer(c.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..c.count, 0, c.instances.clone());
             }
         }
     }

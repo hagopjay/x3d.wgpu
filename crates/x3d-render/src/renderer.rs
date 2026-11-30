@@ -32,6 +32,7 @@ use crate::camera::OrbitCamera;
 use crate::cull::{self, Cull, GpuCull};
 use crate::custom::{self, Primitive, Program};
 use crate::gpu::Gpu;
+use crate::particles::Particles;
 use crate::post::{HDR_FORMAT, Post};
 use crate::shadows::{self, ShadowMaps, ShadowPlan};
 use crate::textures::{MaterialTextures, TextureCache};
@@ -198,10 +199,17 @@ impl Default for RenderSettings {
     }
 }
 
+/// How many draws one uniform window holds (`BATCH` in WGSL): 48 × 304 bytes stays under WebGL2's 16 KiB.
+const BATCH: usize = 48;
+
 /// Numbers for the HUD.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FrameStats {
     pub draw_calls: u32,
+    /// Draws that shared another's draw call (automatic instancing).
+    pub instanced: u32,
+    /// Particles moved by the compute pass.
+    pub particles: u32,
     pub pipeline_switches: u32,
     pub lights: u32,
     /// CPU time to record and submit.
@@ -268,8 +276,9 @@ struct Segment {
 #[derive(Debug, Clone, Copy)]
 struct DrawItem {
     mesh: usize,
-    /// Byte offset of this draw's `DrawUniform` in `draw_buffer`.
+    /// Byte offset of this draw's batch in `draw_buffer`, and its place in the batch.
     offset: u32,
+    first: u32,
     /// Index into `Renderer::materials` (its texture bind group).
     material: usize,
     /// Index into `Renderer::lods`: the LOD levels this draw belongs to.
@@ -346,6 +355,7 @@ pub struct Renderer {
     cache: Option<(wgpu::PipelineCache, std::path::PathBuf)>,
     timer: Option<GpuTimer>,
     gpu_cull: Option<GpuCull>,
+    particles: Option<Particles>,
     /// Did the last frame cull on the GPU? (`gpu_visible` is meaningless otherwise.)
     culled_on_gpu: bool,
     warned_budget: bool,
@@ -355,6 +365,8 @@ pub struct Renderer {
     /// Bytes between consecutive `DrawUniform`s (≥ 192, rounded up to the
     /// device's `min_uniform_buffer_offset_alignment`, usually 256).
     draw_stride: u32,
+    /// Bytes of `draw_buffer` in use.
+    draw_bytes: u64,
 
     meshes: Vec<GpuMesh>,
     draws: Vec<DrawItem>,
@@ -452,7 +464,7 @@ impl Renderer {
         });
         let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("draw layout"),
-            entries: &[uniform_entry(true, size_of::<DrawUniform>())],
+            entries: &[uniform_entry(true, BATCH * size_of::<DrawUniform>())],
         });
         let textures = TextureCache::new(&device, &gpu.queue);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -480,7 +492,7 @@ impl Renderer {
 
         let align = device.limits().min_uniform_buffer_offset_alignment;
         let draw_stride = (size_of::<DrawUniform>() as u32).next_multiple_of(align);
-        let (draw_buffer, draw_bind_group) = Self::draw_buffer(&device, &draw_layout, draw_stride, 1);
+        let (draw_buffer, draw_bind_group) = Self::draw_buffer(&device, &draw_layout, 1);
 
         let budget = gpu.budget.clone();
         let cache = if budget.pipeline_cache {
@@ -490,6 +502,7 @@ impl Renderer {
         };
         let timer = budget.timestamps.then(|| GpuTimer::new(&device, &gpu.queue));
         let gpu_cull = budget.gpu_cull.then(|| GpuCull::new(&device, cache.as_ref().map(|c| &c.0)));
+        let budget_particles = budget.gpu_cull; // same need: compute
         Self {
             queue: gpu.queue.clone(),
             color_format,
@@ -510,6 +523,7 @@ impl Renderer {
             budget,
             cache,
             timer,
+            particles: if budget_particles { Particles::new(&device) } else { None },
             gpu_cull,
             culled_on_gpu: false,
             warned_budget: false,
@@ -517,6 +531,7 @@ impl Renderer {
             draw_buffer,
             draw_bind_group,
             draw_stride,
+            draw_bytes: 0,
             meshes: Vec::new(),
             draws: Vec::new(),
             textures,
@@ -551,12 +566,12 @@ impl Renderer {
     fn draw_buffer(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        stride: u32,
-        count: usize,
+        bytes: u64,
     ) -> (wgpu::Buffer, wgpu::BindGroup) {
+        let window = (BATCH * size_of::<DrawUniform>()) as u64;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("draw uniforms"),
-            size: u64::from(stride) * count.max(1) as u64,
+            size: bytes + window, // the window must fit after the last batch's offset
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -565,11 +580,11 @@ impl Renderer {
             layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                // Bind a *window* of one DrawUniform; the dynamic offset slides it.
+                // Bind a *window* of one batch; the dynamic offset slides it.
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: &buffer,
                     offset: 0,
-                    size: wgpu::BufferSize::new(size_of::<DrawUniform>() as u64),
+                    size: wgpu::BufferSize::new(window),
                 }),
             }],
         });
@@ -596,6 +611,7 @@ impl Renderer {
         // 🦀 `Arc::as_ptr` gives a stable identity for shared meshes, so a
         // DEF'd mesh USE'd 100 times is uploaded once.
         let mut index_of: HashMap<*const Mesh, usize> = HashMap::new();
+        let mut twin_of: HashMap<u64, Vec<(Arc<Mesh>, usize)>> = HashMap::new();
 
         for (source, draw) in scene.draws.iter().enumerate() {
             let mesh = &draw.mesh;
@@ -603,7 +619,13 @@ impl Renderer {
                 continue;
             }
             let mesh_index = *index_of.entry(Arc::as_ptr(mesh)).or_insert_with(|| {
+                // Two meshes with the same bytes (written out twice in the file) are one mesh too.
+                let twins = twin_of.entry(mesh_hash(mesh)).or_default();
+                if let Some(&(_, i)) = twins.iter().find(|(m, _)| same_mesh(m, mesh)) {
+                    return i;
+                }
                 self.meshes.push(upload(&self.device, mesh));
+                twins.push((Arc::clone(mesh), self.meshes.len() - 1));
                 self.meshes.len() - 1
             });
             // Textures are cached across scenes, so a hot reload doesn't
@@ -647,7 +669,8 @@ impl Renderer {
             let guard = intern_guard(&mut self.guards, &draw.switches);
             self.draws.push(DrawItem {
                 mesh: mesh_index,
-                offset: self.draw_stride * self.draws.len() as u32,
+                offset: 0,
+                first: 0,
                 material,
                 lod,
                 guard,
@@ -663,9 +686,13 @@ impl Renderer {
                 custom,
             });
         }
-        if (self.draw_stride as usize * self.draws.len().max(1)) as u64 > self.draw_buffer.size() {
+        if let Some(p) = &mut self.particles {
+            p.set_scene(&self.device, scene);
+        }
+        self.assign_batches();
+        if self.draw_bytes + (BATCH * size_of::<DrawUniform>()) as u64 > self.draw_buffer.size() {
             (self.draw_buffer, self.draw_bind_group) =
-                Self::draw_buffer(&self.device, &self.draw_layout, self.draw_stride, self.draws.len());
+                Self::draw_buffer(&self.device, &self.draw_layout, self.draw_bytes);
         }
         if let Some(gc) = &mut self.gpu_cull {
             let counts: Vec<u32> = self
@@ -717,11 +744,41 @@ impl Renderer {
         }
     }
 
+    /// Draws of one mesh with the same textures, LOD level and Switch sit side by side in a batch, so
+    /// they can go out as one instanced draw call whatever their matrices and colours.
+    fn assign_batches(&mut self) {
+        let mut groups: HashMap<(usize, usize, usize, usize), Vec<usize>> = HashMap::new();
+        let mut order: Vec<Vec<usize>> = Vec::new();
+        let mut keys: Vec<(usize, usize, usize, usize)> = Vec::new();
+        for (i, d) in self.draws.iter().enumerate() {
+            if d.custom.is_some() || self.meshes[d.mesh].topology() != Topology::Triangles {
+                order.push(vec![i]);
+                continue;
+            }
+            let key = (d.mesh, d.material, d.lod, d.guard);
+            groups.entry(key).or_insert_with(|| {
+                keys.push(key);
+                Vec::new()
+            });
+            groups.get_mut(&key).expect("just inserted").push(i);
+        }
+        order.extend(keys.iter().flat_map(|k| groups[k].chunks(BATCH).map(<[usize]>::to_vec)));
+        let align = self.device.limits().min_uniform_buffer_offset_alignment;
+        let mut at = 0u32;
+        for batch in order {
+            for (first, &i) in batch.iter().enumerate() {
+                (self.draws[i].offset, self.draws[i].first) = (at, first as u32);
+            }
+            at += (batch.len() as u32 * size_of::<DrawUniform>() as u32).next_multiple_of(align).max(self.draw_stride);
+        }
+        self.draw_bytes = u64::from(at);
+    }
+
     /// (Re)write every draw's matrices and material into the uniform buffer.
     fn write_draw_uniforms(&mut self, scene: &Scene) {
-        let stride = self.draw_stride as usize;
-        let mut bytes = vec![0u8; stride * self.draws.len().max(1)];
-        for (item, slot) in self.draws.iter_mut().zip(bytes.chunks_exact_mut(stride)) {
+        let mut bytes = vec![0u8; (self.draw_bytes as usize).max(16)];
+        for item in &mut self.draws {
+            let at = item.offset as usize + item.first as usize * size_of::<DrawUniform>();
             let draw: &Draw = &scene.draws[item.source];
             let uniform = DrawUniform::new(
                 draw.transform,
@@ -730,7 +787,7 @@ impl Renderer {
                 item.texture_bits,
                 item.light_mask,
             );
-            slot[..size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&uniform));
+            bytes[at..at + size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&uniform));
             // X_ITE's rule: blended if the material is transparent, the base
             // texture has alpha, or the colours come from a ColorRGBA node.
             item.transparent = draw.material.is_transparent() || item.texture_alpha || draw.mesh.rgba_colors;
@@ -1015,7 +1072,7 @@ impl Renderer {
             shown && switched_on && self.lods[d.lod].iter().all(|t| t.active(eye))
         };
         let mut culled = 0;
-        let (mut transparent, opaque): (Vec<DrawItem>, Vec<DrawItem>) = self
+        let (mut transparent, mut opaque): (Vec<DrawItem>, Vec<DrawItem>) = self
             .draws
             .iter()
             .filter(selected)
@@ -1027,21 +1084,26 @@ impl Renderer {
             })
             .partition(|d| d.transparent);
         stats.culled = culled;
+        // Batch members next to each other, so runs of them become one call.
+        opaque.sort_by_key(|d| (d.offset, d.first));
         // Shadow casters ignore the camera's frustum: something behind you
         // can still throw a shadow in front of you. One exception: geometry
         // that *encloses* the camera and most of the scene (a sky bubble, a
         // star dome) would put everything in its shadow, so it doesn't cast.
         let scene_r = self.bounds.size().length() * 0.5;
         let encloses = |d: &DrawItem| d.center.distance(eye) < d.radius && d.radius > 0.9 * scene_r;
-        let casters: Vec<(u32, usize)> = if plan.passes.is_empty() {
+        let casters: Vec<(u32, u32, usize)> = if plan.passes.is_empty() {
             Vec::new()
         } else {
-            self.draws
+            let mut c: Vec<(u32, u32, usize)> = self
+                .draws
                 .iter()
                 .filter(selected)
                 .filter(|d| !d.transparent && !encloses(d))
-                .map(|d| (d.offset, d.mesh))
-                .collect()
+                .map(|d| (d.offset, d.first, d.mesh))
+                .collect();
+            c.sort_unstable();
+            c
         };
         // Back to front: farthest first. `total_cmp` sorts floats without
         // panicking on NaN (f32 is only `PartialOrd`).
@@ -1114,13 +1176,23 @@ impl Renderer {
             }
             let casters: Vec<_> = casters
                 .iter()
-                .filter_map(|&(offset, mesh)| match &self.meshes[mesh] {
-                    GpuMesh::Triangles { vertices, indices, index_count, .. } => {
-                        Some((offset, vertices, indices, *index_count))
-                    }
+                .filter_map(|&(offset, first, mesh)| match &self.meshes[mesh] {
+                    GpuMesh::Triangles { vertices, indices, index_count, .. } => Some(shadows::Caster {
+                        offset,
+                        instances: first..first + 1,
+                        vertices,
+                        indices,
+                        count: *index_count,
+                    }),
                     GpuMesh::Wide { .. } => None,
                 })
-                .collect();
+                .fold(Vec::new(), |mut runs: Vec<shadows::Caster<'_>>, c| {
+                    match runs.last_mut() {
+                        Some(l) if l.offset == c.offset && l.instances.end == c.instances.start => l.instances.end += 1,
+                        _ => runs.push(c),
+                    }
+                    runs
+                });
             let timing = self.timer.as_mut().map_or((None, None), |t| t.span(timing::SHADOW));
             self.shadow.record(&mut encoder, &plan, &self.draw_bind_group, &casters, &timing);
             stats.shadow_passes = plan.passes.len() as u32;
@@ -1128,6 +1200,11 @@ impl Renderer {
         if gpu_culling && let Some(gc) = &self.gpu_cull {
             let timing = self.timer.as_mut().and_then(|t| t.compute(timing::CULL));
             gc.record(&self.queue, &mut encoder, &planes, timing);
+        }
+        if let Some(p) = &mut self.particles {
+            p.prepare(&self.device, if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
+            p.record(&self.queue, &mut encoder, camera, aspect);
+            stats.particles = p.count();
         }
         let indirect = if gpu_culling { self.gpu_cull.as_ref().and_then(|g| g.args.as_ref()) } else { None };
         {
@@ -1160,7 +1237,10 @@ impl Renderer {
             });
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             let mut current: Option<PipelineKey> = None;
-            for (item, key) in &ordered {
+            let mut next = 0;
+            while next < ordered.len() {
+                let (item, key) = &ordered[next];
+                next += 1;
                 if let Some((p, slot)) = item.custom {
                     // A ComposedShader: its own pipeline layout and uniform block.
                     let program = &self.programs[p];
@@ -1208,10 +1288,25 @@ impl Renderer {
                     GpuMesh::Triangles { vertices, indices, index_count, .. } => {
                         pass.set_vertex_buffer(0, vertices.slice(..));
                         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                        // 🎨 GPU-driven: the cull pass decided this draw's instance count.
+                        // 🎨 GPU-driven: the cull pass decided this draw's instance count. (Batch members past
+                        // the first would need first-instance in indirect args, which WebGPU makes optional.)
                         match indirect {
-                            Some(args) => pass.draw_indexed_indirect(args, item.index as u64 * 20),
-                            None => pass.draw_indexed(0..*index_count, 0, 0..1),
+                            Some(args) if item.first == 0 => pass.draw_indexed_indirect(args, item.index as u64 * 20),
+                            Some(_) => pass.draw_indexed(0..*index_count, 0, item.first..item.first + 1),
+                            None => {
+                                let start = item.first;
+                                let mut end = start + 1;
+                                while let Some((n, k)) = ordered.get(next)
+                                    && k == key
+                                    && n.offset == item.offset
+                                    && n.first == end
+                                    && n.custom.is_none()
+                                {
+                                    (end, next) = (end + 1, next + 1);
+                                }
+                                stats.instanced += end - start - 1;
+                                pass.draw_indexed(0..*index_count, 0, start..end);
+                            }
                         }
                     }
                     // 6 vertices (one quad) × one instance per segment.
@@ -1221,6 +1316,9 @@ impl Renderer {
                     }
                 }
                 stats.draw_calls += 1;
+            }
+            if let Some(p) = &self.particles {
+                stats.draw_calls += p.draw(&mut pass);
             }
         } // 🦀 the pass borrows the encoder; it must end (drop) before `finish`
 
@@ -1239,6 +1337,18 @@ impl Renderer {
         }
         stats.cpu_ms = started.elapsed().as_secs_f32() * 1000.0;
         stats
+    }
+
+    /// Move the particles' clock; call once per frame before [`Renderer::render`].
+    pub fn advance_particles(&mut self, scene: &Scene, seconds: f64) {
+        if let Some(p) = &mut self.particles {
+            p.advance(scene, seconds);
+        }
+    }
+
+    /// Can this GPU run ParticleSystems?
+    pub fn supports_particles(&self) -> bool {
+        self.particles.is_some()
     }
 
     /// Wait for the GPU and return this frame's pass times (bench, tests).
@@ -1296,6 +1406,21 @@ fn intern_guard(guards: &mut Vec<Arc<[SwitchGuard]>>, list: &Arc<[SwitchGuard]>)
     }
     guards.push(Arc::clone(list));
     guards.len() - 1
+}
+
+fn mesh_hash(m: &Mesh) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    h.write(bytemuck::cast_slice(&m.vertices));
+    h.write(bytemuck::cast_slice(&m.indices));
+    h.finish()
+}
+
+fn same_mesh(a: &Mesh, b: &Mesh) -> bool {
+    a.topology == b.topology
+        && a.solid == b.solid
+        && a.indices == b.indices
+        && bytemuck::cast_slice::<_, u8>(&a.vertices) == bytemuck::cast_slice::<_, u8>(&b.vertices)
 }
 
 fn upload(device: &wgpu::Device, mesh: &Mesh) -> GpuMesh {

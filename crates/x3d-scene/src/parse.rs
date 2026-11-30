@@ -24,8 +24,8 @@ use crate::runtime::{
     AnimNode, Behaviour, KeyValues, Local, Route, Target, TextureTransform2D, TransformNode, Trs, Value, field_name,
 };
 use crate::scene::{
-    Background, CubeMap, Draw, Environment, Fog, Light, LightKind, LodTag, Material, Mesh, Pbr, Scene, ShaderSource,
-    SwitchGuard, TextureRef, Textures, Topology, Viewpoint,
+    Background, CubeMap, Draw, Environment, Fog, Light, LightKind, LodTag, Material, Mesh, ParticleSystem, Pbr, Scene,
+    ShaderSource, SwitchGuard, TextureRef, Textures, Topology, Viewpoint,
 };
 
 /// Knobs for loading.
@@ -405,6 +405,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                 result
             }
             _ if GROUPS.contains(&name) => self.children(n, world, depth),
+            "InstancedShapes" => self.instanced_shapes(n, world, depth),
             "Billboard" => {
                 self.scene.report.approximated("Billboard (drawn as a Group, not turned to face the camera)");
                 self.children(n, world, depth)
@@ -456,6 +457,8 @@ impl<'a, 'i> Loader<'a, 'i> {
                 }
                 other => other,
             },
+            // An X3DShapeNode: a sibling of Shape with its own Appearance, not a geometry inside one.
+            "ParticleSystem" => self.particle_system(n),
             "DirectionalLight" | "PointLight" | "SpotLight" => self.light(n, world),
             "EnvironmentLight" => self.environment_light(n),
             "Viewpoint" | "OrthoViewpoint" => self.viewpoint(n, world),
@@ -547,6 +550,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             | "QuadSet"
             | "IndexedQuadSet" => self.triangle_family(g)?.tessellate(),
             "ElevationGrid" => self.elevation_grid(g)?.tessellate(),
+            "Extrusion" => self.extrusion(g)?.tessellate(),
             "IndexedLineSet" | "LineSet" => self.lines(g)?,
             "PointSet" => {
                 let points = self.points(g)?;
@@ -749,6 +753,209 @@ impl<'a, 'i> Loader<'a, 'i> {
             .map(|(i, j)| vec![id(i, j), id(i, j + 1), id(i + 1, j + 1), id(i + 1, j)])
             .collect();
         self.finish_polygons(g, points, faces, &Indices::default(), g.field_or("creaseAngle", 0.0)?)
+    }
+
+    /// Extrusion (19775-1 13.3.5): the cross-section swept along the spine, turned to each joint's
+    /// spine-aligned cross-section plane (SCP), then scaled and turned by `scale` and `orientation`.
+    fn extrusion(&mut self, g: Node<'a, 'i>) -> Result<Polygons> {
+        let square = [(1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(Vec2::from).to_vec();
+        let cross: Vec<Vec2> = g.field_or("crossSection", square)?;
+        let spine: Vec<Vec3> = g.field_or("spine", vec![Vec3::ZERO, Vec3::Y])?;
+        let scale: Vec<Vec2> = g.field_or("scale", vec![Vec2::ONE])?;
+        let turn: Vec<Quat> = g.field_or("orientation", vec![Quat::IDENTITY])?;
+        let (n, m) = (spine.len(), cross.len());
+        if n < 2 || m < 2 {
+            return Err(g.invalid("an Extrusion needs at least 2 spine and 2 crossSection points"));
+        }
+        let closed = spine[0].distance_squared(spine[n - 1]) < 1e-12;
+        let cross_closed = cross[0].distance_squared(cross[m - 1]) < 1e-12;
+        let around = |i: usize| -> (Vec3, Vec3) {
+            match i {
+                0 if closed => (spine[n - 2], spine[1]),
+                _ if i == n - 1 && closed => (spine[n - 2], spine[1]),
+                0 => (spine[0], spine[1]),
+                _ if i == n - 1 => (spine[n - 2], spine[n - 1]),
+                _ => (spine[i - 1], spine[i + 1]),
+            }
+        };
+        let ys: Vec<Vec3> = (0..n).map(|i| around(i).1 - around(i).0).map(|v| v.normalize_or(Vec3::Y)).collect();
+        // z = the normal of the plane through three neighbouring spine points; straight stretches borrow one.
+        let mut zs: Vec<Option<Vec3>> = (0..n)
+            .map(|i| {
+                let inner = closed || (i > 0 && i + 1 < n);
+                let (a, b) = around(i);
+                let z = (b - spine[i]).cross(a - spine[i]);
+                (inner && z.length_squared() > 1e-12 * (b - a).length_squared().powi(2)).then(|| z.normalize())
+            })
+            .collect();
+        if let Some(first) = zs.iter().flatten().next().copied() {
+            let mut last = first;
+            for z in &mut zs {
+                let mut v = z.unwrap_or(last);
+                if v.dot(last) < 0.0 {
+                    v = -v;
+                }
+                (*z, last) = (Some(v), v);
+            }
+        } else {
+            let z = Quat::from_rotation_arc(Vec3::Y, ys[0]) * Vec3::Z; // a straight spine: turn the default frame
+            zs.fill(Some(z));
+        }
+        let pick = |i: usize| if scale.len() == 1 { scale[0] } else { scale.get(i).copied().unwrap_or(Vec2::ONE) };
+        let spun = |i: usize| if turn.len() == 1 { turn[0] } else { turn.get(i).copied().unwrap_or(Quat::IDENTITY) };
+        let mut points = Vec::with_capacity(n * m);
+        for i in 0..n {
+            let (y, z) = (ys[i], zs[i].expect("filled above"));
+            let x = y.cross(z).normalize_or(Vec3::X);
+            let frame = glam::Mat3::from_cols(x, y, x.cross(y));
+            for c in &cross {
+                let s = pick(i);
+                points.push(spine[i] + frame * (spun(i) * Vec3::new(c.x * s.x, 0.0, c.y * s.y)));
+            }
+        }
+        let id = |i: usize, j: usize| (i * m + j) as u32;
+        let mut faces: Vec<Vec<u32>> = (0..n - 1)
+            .flat_map(|i| (0..m - 1).map(move |j| (i, j)))
+            .map(|(i, j)| vec![id(i, j), id(i, j + 1), id(i + 1, j + 1), id(i + 1, j)])
+            .collect();
+        let rim = if cross_closed { m - 1 } else { m };
+        if !closed && rim > 2 {
+            if g.field_or("beginCap", true)? {
+                faces.push((0..rim).rev().map(|j| id(0, j)).collect());
+            }
+            if g.field_or("endCap", true)? {
+                faces.push((0..rim).map(|j| id(n - 1, j)).collect());
+            }
+        }
+        self.finish_polygons(g, points, faces, &Indices::default(), g.field_or("creaseAngle", 0.0)?)
+    }
+
+    /// `InstancedShapes` (a project extension, not in X3D 4.0): its children drawn once per `translation`,
+    /// with optional `rotation`, `scale` and `color` per instance. The renderer batches the copies.
+    fn instanced_shapes(&mut self, n: Node<'a, 'i>, world: Mat4, depth: usize) -> Result<()> {
+        let at: Vec<Vec3> = n.field_or("translation", Vec::new())?;
+        let turn: Vec<Quat> = n.field_or("rotation", Vec::new())?;
+        let size: Vec<Vec3> = n.field_or("scale", Vec::new())?;
+        let color: Vec<Vec3> = n.field_or("color", Vec::new())?;
+        for (i, &translation) in at.iter().enumerate() {
+            let trs = Trs {
+                translation,
+                rotation: turn.get(i).copied().unwrap_or(Quat::IDENTITY),
+                scale: size.get(i).copied().unwrap_or(Vec3::ONE),
+                scale_orientation: Quat::IDENTITY,
+                center: Vec3::ZERO,
+            };
+            let id = self.scene.nodes.len() as u32;
+            let placed = world * trs.matrix();
+            self.scene.nodes.push(TransformNode { parent: Some(self.node()), local: Local::Trs(trs), world: placed });
+            self.node_stack.push(id);
+            let from = self.scene.draws.len();
+            let result = self.children(n, placed, depth);
+            self.node_stack.pop();
+            result?;
+            if let Some(&c) = color.get(i) {
+                for d in &mut self.scene.draws[from..] {
+                    if d.material.unlit {
+                        d.material.emissive = c
+                    } else {
+                        d.material.diffuse = c
+                    }
+                    d.material_id = self.scene.materials.len() as u32;
+                    self.scene.materials.push(d.material.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// ParticleSystem (19775-1 clause 40): point, cone and explosion emitters; force, wind and bounded physics.
+    fn particle_system(&mut self, g: Node<'a, 'i>) -> Result<()> {
+        let mut appearance = None;
+        let mut p = ParticleSystem {
+            node: self.node(),
+            count: g.field_or("maxParticles", 200)?.max(0) as u32,
+            life: g.field_or("particleLifetime", 5.0f32)?.max(0.02),
+            life_variation: g.field_or("lifetimeVariation", 0.25)?,
+            position: Vec3::ZERO,
+            direction: Vec3::Y,
+            cos_cone: -1.0,
+            speed: 0.0,
+            variation: 0.25,
+            acceleration: Vec3::ZERO,
+            wind: Vec3::ZERO,
+            drag: 0.0,
+            floor: None,
+            size: g.field_or("particleSize", Vec2::splat(0.02))?,
+            color: Vec3::ONE,
+            alpha: 1.0,
+            ramp: Vec::new(),
+        };
+        if !g.field_or("enabled", true)? || p.count == 0 {
+            return Ok(());
+        }
+        let mut force = Vec3::ZERO;
+        let mut mass = 0.0f32;
+        for c in elements(g) {
+            let c = self.resolve(c)?;
+            match c.tag_name().name() {
+                kind @ ("ConeEmitter" | "PointEmitter" | "ExplosionEmitter") => {
+                    p.position = c.field_or("position", Vec3::ZERO)?;
+                    p.speed = c.field_or("speed", 0.0)?;
+                    p.variation = c.field_or("variation", 0.25)?;
+                    mass = c.field_or("mass", 0.0)?;
+                    let d: Vec3 = c.field_or("direction", Vec3::Y)?;
+                    p.direction = d.normalize_or(Vec3::Y);
+                    p.cos_cone = match kind {
+                        "ConeEmitter" => c.field_or("angle", std::f32::consts::FRAC_PI_4)?.cos(),
+                        "PointEmitter" if d != Vec3::ZERO => 1.0,
+                        _ => -1.0,
+                    };
+                }
+                "Appearance" => appearance = Some(c),
+                "ForcePhysicsModel" => force += c.field_or("force", Vec3::new(0.0, -9.8, 0.0))?,
+                "WindPhysicsModel" => {
+                    let d: Vec3 = c.field_or("direction", Vec3::X)?;
+                    p.wind = d.normalize_or_zero() * c.field_or("speed", 0.1f32)?;
+                    p.drag = 0.5;
+                }
+                "BoundedPhysicsModel" => {
+                    for b in elements(c) {
+                        let b = self.resolve(b)?;
+                        if b.has_tag_name("Box") {
+                            let size: Vec3 = b.field_or("size", Vec3::splat(2.0))?;
+                            p.floor = Some(-size.y / 2.0);
+                        }
+                    }
+                }
+                "Color" | "ColorRGBA" => {
+                    let keys: Vec<f32> = g.field_or("colorKey", Vec::new())?;
+                    let colors: Vec<Vec3> = if c.has_tag_name("Color") {
+                        c.field_or("color", Vec::new())?
+                    } else {
+                        let rgba: Vec<Vec4> = c.field_or("color", Vec::new())?;
+                        rgba.into_iter().map(Vec4::truncate).collect()
+                    };
+                    p.ramp = keys.into_iter().zip(colors).take(8).collect();
+                }
+                other => self.scene.report.unsupported(other),
+            }
+        }
+        p.acceleration = force / if mass > 0.0 { mass } else { 1.0 };
+        if let Some(a) = appearance {
+            for m in elements(a) {
+                let m = self.resolve(m)?;
+                if matches!(m.tag_name().name(), "Material" | "UnlitMaterial") {
+                    let lit = m.has_tag_name("Material");
+                    p.color = m.field_or("emissiveColor", if lit { Vec3::ZERO } else { Vec3::ONE })?;
+                    if lit && p.color == Vec3::ZERO {
+                        p.color = m.field_or("diffuseColor", Vec3::splat(0.8))?;
+                    }
+                    p.alpha = 1.0 - m.field_or("transparency", 0.0f32)?;
+                }
+            }
+        }
+        self.scene.particles.push(p);
+        Ok(())
     }
 
     fn lines(&mut self, g: Node<'a, 'i>) -> Result<Mesh> {

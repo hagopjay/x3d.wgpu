@@ -241,3 +241,46 @@ proptest! {
         prop_assert_eq!(parse_str(&doc).unwrap().report.stats.triangles, n - 2);
     }
 }
+
+#[test]
+fn extrusion_sweeps_its_cross_section() {
+    let s = x3d_scene::parse_str(
+        "<X3D version='4.0'><Scene><Shape><Extrusion spine='0 0 0, 0 2 0, 0 4 0'/></Shape></Scene></X3D>",
+    )
+    .unwrap();
+    let b = s.bounds();
+    assert!((b.size() - glam::Vec3::new(2.0, 4.0, 2.0)).length() < 1e-4, "{b:?}");
+    // 2 spine segments x 4 sides, and 2 caps, as triangles
+    assert_eq!(s.report.stats.triangles, (2 * 4 + 2) * 2);
+}
+
+#[test]
+fn instanced_shapes_place_colour_and_hang_from_their_parent() {
+    let s = x3d_scene::parse_str(
+        "<X3D version='4.0'><Scene><Transform translation='0 5 0'><InstancedShapes translation='1 0 0, 2 0 0' color='1 0 0, 0 1 0'>\
+         <Shape><Appearance><Material/></Appearance><Box/></Shape></InstancedShapes></Transform></Scene></X3D>",
+    )
+    .unwrap();
+    assert_eq!(s.draws.len(), 2);
+    assert_eq!(s.draws[1].transform.w_axis.truncate(), glam::Vec3::new(2.0, 5.0, 0.0));
+    assert_eq!(s.draws[0].material.diffuse, glam::Vec3::X);
+    assert_eq!(s.materials[s.draws[1].material_id as usize].diffuse, glam::Vec3::Y);
+    assert!(s.report.unsupported.is_empty(), "{:?}", s.report.unsupported);
+}
+
+#[test]
+fn particle_system_is_a_shape_node() {
+    let emitter = "<ConeEmitter direction='0 2 0' angle='0.5' speed='3' mass='2'/><ForcePhysicsModel force='0 -8 0'/>";
+    let s = x3d_scene::parse_str(&format!(
+        "<X3D version='4.0'><Scene><ParticleSystem maxParticles='10'>{emitter}</ParticleSystem></Scene></X3D>"
+    ))
+    .unwrap();
+    let p = &s.particles[0];
+    assert_eq!((p.count, p.direction, p.acceleration), (10, glam::Vec3::Y, glam::Vec3::new(0.0, -4.0, 0.0)));
+    // Inside a Shape it is not valid X3D (19775-1: ParticleSystem is an X3DShapeNode), and is not drawn.
+    let s = x3d_scene::parse_str(&format!(
+        "<X3D version='4.0'><Scene><Shape><ParticleSystem>{emitter}</ParticleSystem></Shape></Scene></X3D>"
+    ))
+    .unwrap();
+    assert!(s.particles.is_empty());
+}
