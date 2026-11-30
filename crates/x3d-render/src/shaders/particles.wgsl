@@ -63,6 +63,7 @@ fn step(@builtin(global_invocation_id) g: vec3u) {
         var pos = p.xyz + vel * dt;
         var out = vel;
         if pos.y < u.sim.y { pos.y = 2.0 * u.sim.y - pos.y; out.y = -out.y * 0.5; }
+        if pos.y > -u.sim.y { pos.y = -2.0 * u.sim.y - pos.y; out.y = -out.y * 0.5; } // the box is centred: its ceiling
         p = vec4f(pos, p.w);
         v = vec4f(out, v.w);
     }

@@ -632,7 +632,7 @@ pub struct ParticleSystem {
     pub wind: Vec3,
     /// How fast the velocity follows the wind, 1/s (0 = no wind).
     pub drag: f32,
-    /// Bottom of a BoundedPhysicsModel Box.
+    /// Bottom of a BoundedPhysicsModel Box (its top is minus this; the sides are not walls here).
     pub floor: Option<f32>,
     pub size: glam::Vec2,
     pub color: Vec3,
