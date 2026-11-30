@@ -108,7 +108,7 @@ impl Particles {
     pub fn set_scene(&mut self, device: &wgpu::Device, scene: &Scene) {
         self.last = None;
         self.dt = 0.0;
-        let cap = (device.limits().max_storage_buffer_binding_size as u64 / 32).min(1 << 21) as u32;
+        let cap = (device.limits().max_storage_buffer_binding_size / 32).min(1 << 21) as u32;
         self.systems = (scene.particles.iter())
             .map(|p| {
                 let mut spec = p.clone();

@@ -856,9 +856,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             if let Some(&c) = color.get(i) {
                 for d in &mut self.scene.draws[from..] {
                     if d.material.unlit {
-                        d.material.emissive = c
+                        d.material.emissive = c;
                     } else {
-                        d.material.diffuse = c
+                        d.material.diffuse = c;
                     }
                     d.material_id = self.scene.materials.len() as u32;
                     self.scene.materials.push(d.material.clone());
