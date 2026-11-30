@@ -65,7 +65,23 @@ impl OrbitCamera {
         let back = -forward; // from target towards the eye
         cam.target = vp.position + forward * along;
         cam.distance = along;
-        cam.yaw = back.x.atan2(back.z);
+        // 🎨 Looking (almost) straight up or down, the view direction has no
+        // usable heading: atan2 of two near-zero numbers flips by π with the
+        // last bit of rounding (`1 0 0 -1.5708` is 3.7e-6 rad past the pole),
+        // mirroring the picture. There the heading comes from the Viewpoint's
+        // up vector, which X3D uses to orient the image.
+        // The pitch then stays 1 mrad off the pole: at exactly ±π/2 the f32
+        // cos(pitch) is ±4e-8 and would pick the side again.
+        if back.x.hypot(back.z) > 1e-2 {
+            cam.yaw = back.x.atan2(back.z);
+        } else {
+            let up = vp.up() * -back.y.signum();
+            cam.yaw = up.x.atan2(up.z);
+            const OFF_POLE: f32 = std::f32::consts::FRAC_PI_2 - 1e-3;
+            cam.pitch = back.y.clamp(-1.0, 1.0).asin().clamp(-OFF_POLE, OFF_POLE);
+            cam.field_of_view = vp.field_of_view;
+            return cam;
+        }
         cam.pitch = back.y.clamp(-1.0, 1.0).asin();
         cam.field_of_view = vp.field_of_view;
         cam
@@ -152,6 +168,36 @@ mod tests {
         let cam = OrbitCamera::from_viewpoint(&vp, Aabb { min: Vec3::splat(-1.0), max: Vec3::ONE });
         assert!((cam.eye() - vp.position).length() < 1e-4);
         assert!((cam.forward() - Vec3::NEG_X).length() < 1e-4);
+    }
+
+    #[test]
+    fn straight_down_keeps_the_viewpoints_up_whichever_side_of_the_pole() {
+        // `-1.5708` (as written in files) is 3.7e-6 past −π/2, −π/2 + 1e-4 just
+        // short of it: the same picture, with the Viewpoint's up (−Z) on top.
+        use std::f64::consts::FRAC_PI_2;
+        for angle in [-FRAC_PI_2 - 3.67e-6, -FRAC_PI_2 + 1e-4, -FRAC_PI_2] {
+            let vp = Viewpoint {
+                position: Vec3::new(0.0, 6.0, 0.0),
+                orientation: glam::DQuat::from_axis_angle(glam::DVec3::X, angle).as_quat(),
+                ..Default::default()
+            };
+            let cam = OrbitCamera::from_viewpoint(&vp, Aabb { min: Vec3::splat(-1.0), max: Vec3::ONE });
+            let screen_up = cam.view().inverse().y_axis.truncate();
+            assert!((screen_up - Vec3::NEG_Z).length() < 1e-2, "{angle}: screen up {screen_up}");
+            assert!((cam.forward() - Vec3::NEG_Y).length() < 2e-3, "{angle}: {}", cam.forward()); // 1 mrad off the pole
+        }
+    }
+
+    #[test]
+    fn straight_up_keeps_the_viewpoints_up_too() {
+        let vp = Viewpoint {
+            position: Vec3::ZERO,
+            orientation: glam::DQuat::from_axis_angle(glam::DVec3::X, std::f64::consts::FRAC_PI_2 + 3.67e-6).as_quat(),
+            ..Default::default()
+        };
+        let cam = OrbitCamera::from_viewpoint(&vp, Aabb { min: Vec3::splat(-1.0), max: Vec3::ONE });
+        let screen_up = cam.view().inverse().y_axis.truncate();
+        assert!((screen_up - vp.up()).length() < 1e-2, "screen up {screen_up}, viewpoint up {}", vp.up());
     }
 
     #[test]

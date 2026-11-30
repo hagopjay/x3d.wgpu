@@ -1,0 +1,4811 @@
+{
+ "judge": "(written before the first graded run; do not tune after):\n  per channel (target node, field), on Babylon's samples, against X_ITE's trajectory interpolated at the same time:\n    translation, scale  error = |vB - vA| / R, R = extent of X_ITE's motion (diagonal of its bounding box), floor 1e-3\n    rotation            error = angle between the two rotations, in degrees\n  time: a click clock is timed from each engine's own click; a load clock from the start of recording, and because an X3D\n        looping TimeSensor with startTime 0 runs on the epoch while a glTF onStart animation starts at load, the phase is\n        fitted over one period and reported (a documented difference, cases/khr-interactivity-map.json TimeSensor).\n        Click clocks may shift by up to 0.35 s (input latency), fitted and reported.\n  statistic: 95th percentile over Babylon's samples inside the window both engines cover\n  AGREE  <= 2 % of R (2 degrees)    NEAR <= 8 % (8 degrees)    FAR above\n  settle: on load clocks the first 0.5 s of Babylon's recording are left out (its first frames after load compile shaders while\n          X_ITE's clock is already running); the strict figure with them is reported beside the grade as p95_strict\n  plus HOLD: before the click, Babylon's value must equal X_ITE's first value (a clock that starts by itself is caught).\n\nCORRECTION (29 Nov 2026, after graded runs; thresholds and statistic unchanged, LOOM-v1 FM 619):\n  \"the phase is fitted over one period\" was implemented as a linear time shift, which cannot align a loop's wrap that falls\n  inside one engine's recording window and outside the other's. Because X3D's epoch phase is random per run, the same scene\n  graded AGREE in one run and FAR in the next (the same 66 channels: 41 AGREE / 21 FAR, then 29 AGREE / 31 FAR, files unchanged).\n  Loop clocks are now compared on phase, t mod period, with no interpolation across a phase X_ITE never sampled, and\n  tools/behaviour_judge.js records at least one period + 1.5 s of a loop (cap 22 s). The planted controls were re-graded\n  with the corrected comparison and are all still caught (receipts/behaviour/).\n\nPOINTER TIER,",
+ "runs": {
+  "recordings-wgpu.json": {
+   "control": null,
+   "rig": {
+    "chromium": "153.0.8010.12",
+    "xite": {
+     "name": "X_ITE",
+     "version": "16.6.0"
+    },
+    "babylon": "x3d.wgpu 42448e5-dirty (x3d-view 0.5.1)"
+   },
+   "scenes": {
+    "ColorInterpolator": {
+     "T:M.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.0005,
+      "p95": 0.0005,
+      "shift_s": 1.6,
+      "samples": 269,
+      "grade": "AGREE",
+      "unit": "colour units"
+     }
+    },
+    "OrientationInterpolator": {
+     "T:X.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.0743,
+      "p95": 0.0703,
+      "shift_s": 0.197,
+      "samples": 269,
+      "grade": "AGREE",
+      "unit": "deg"
+     }
+    },
+    "PositionInterpolator": {
+     "T:X.translation": {
+      "R": 1.7173,
+      "p95_strict": 0.0005,
+      "p95": 0.0005,
+      "shift_s": 0.833,
+      "samples": 269,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "ScalarInterpolator": {
+     "T:M.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.002,
+      "p95": 0.002,
+      "shift_s": 1.227,
+      "samples": 271,
+      "grade": "AGREE",
+      "unit": "colour units"
+     }
+    },
+    "door": {
+     "Timer:Door.translation": {
+      "R": 2.5,
+      "p95_strict": 0.0101,
+      "p95": 0.0101,
+      "shift_s": 0.086,
+      "samples": 229,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     }
+    },
+    "loop-20s": {
+     "Clock:Slider.translation": {
+      "R": 9.99,
+      "p95_strict": 0.0002,
+      "p95": 0.0002,
+      "shift_s": 3.859,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "loops-3-5-7": {
+     "Clock3:Mover3.translation": {
+      "R": 3.9813,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 0.913,
+      "samples": 580,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock5:Turner5.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.2268,
+      "p95": 0.2263,
+      "shift_s": 3.913,
+      "samples": 580,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock7:Grower7.scale": {
+      "R": 1.7286,
+      "p95_strict": 0.0009,
+      "p95": 0.0009,
+      "shift_s": 3.913,
+      "samples": 580,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "near-still": {
+     "Clock:Still.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.0003,
+      "p95": 0.0,
+      "shift_s": 0.29,
+      "samples": 511,
+      "grade": "AGREE",
+      "unit": "deg"
+     }
+    },
+    "probe-list-followers": {
+     "Spin:Spinner.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.1817,
+      "p95": 0.2286,
+      "shift_s": 2.3,
+      "samples": 509,
+      "grade": "AGREE",
+      "unit": "deg"
+     }
+    },
+    "probe-pick-geometry": {
+     "Clock:S0.translation": {
+      "R": 59.92,
+      "p95_strict": 0.0006,
+      "p95": 0.0006,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S0.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.212,
+      "p95": 0.2096,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S1.translation": {
+      "R": 59.92,
+      "p95_strict": 0.0006,
+      "p95": 0.0006,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S2.translation": {
+      "R": 59.92,
+      "p95_strict": 0.0006,
+      "p95": 0.0006,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S2.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.1109,
+      "p95": 0.1094,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S3.translation": {
+      "R": 59.92,
+      "p95_strict": 0.0006,
+      "p95": 0.0006,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S3.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.1437,
+      "p95": 0.1417,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S4.translation": {
+      "R": 59.92,
+      "p95_strict": 0.0006,
+      "p95": 0.0006,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S5.translation": {
+      "R": 59.92,
+      "p95_strict": 0.0006,
+      "p95": 0.0006,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S5.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.0735,
+      "p95": 0.0704,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S8.translation": {
+      "R": 59.92,
+      "p95_strict": 0.0006,
+      "p95": 0.0006,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "probe-pick": {
+     "Clock:S0.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S1.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S1.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.5021,
+      "p95": 0.5005,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S2.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S2.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.2524,
+      "p95": 0.252,
+      "shift_s": 5.918,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S3.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S4.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S4.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.1663,
+      "p95": 0.1654,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S5.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S6.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S6.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.1989,
+      "p95": 0.1968,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S7.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S8.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S9.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S10.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S11.translation": {
+      "R": 57.9613,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S12.translation": {
+      "R": 13.9907,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S13.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "probe-switch": {
+     "Timer:Red.whichChoice#0": {
+      "R": 1.0,
+      "p95_strict": 0.0,
+      "p95": 0.0,
+      "shift_s": -0.065,
+      "samples": 243,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "hold": 0.0
+     },
+     "Timer:Green.whichChoice#1": {
+      "R": 1.0,
+      "p95_strict": 0.0,
+      "p95": 0.0,
+      "shift_s": 0.025,
+      "samples": 242,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "hold": 0.0
+     },
+     "Timer:Blue.whichChoice#2": {
+      "R": 1.0,
+      "p95_strict": 0.0,
+      "p95": 0.0,
+      "shift_s": 0.025,
+      "samples": 242,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "hold": 0.0
+     }
+    },
+    "probe-timer": {
+     "T:Ball3.translation": {
+      "R": 3.0,
+      "p95_strict": 0.0065,
+      "p95": 0.0065,
+      "shift_s": 0.134,
+      "samples": 175,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     }
+    },
+    "probe-turn": {
+     "Timer:TurnA.rotation": {
+      "R": 1.0,
+      "p95_strict": 2.2421,
+      "p95": 2.2421,
+      "shift_s": 0.149,
+      "samples": 290,
+      "grade": "NEAR",
+      "unit": "deg",
+      "hold": 0.0
+     },
+     "Timer:TurnB.rotation": {
+      "R": 1.0,
+      "p95_strict": 2.2421,
+      "p95": 2.2421,
+      "shift_s": 0.149,
+      "samples": 290,
+      "grade": "NEAR",
+      "unit": "deg",
+      "hold": 0.0
+     },
+     "Timer:TurnC.rotation": {
+      "R": 1.0,
+      "p95_strict": 2.221,
+      "p95": 2.221,
+      "shift_s": 0.154,
+      "samples": 290,
+      "grade": "NEAR",
+      "unit": "deg",
+      "hold": 0.0
+     },
+     "Timer:MoveD.translation": {
+      "R": 4.4811,
+      "p95_strict": 0.007,
+      "p95": 0.007,
+      "shift_s": 0.149,
+      "samples": 290,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     }
+    },
+    "probe-world": {
+     "Roll:Ball.translation": {
+      "R": 11.592,
+      "p95_strict": 0.0181,
+      "p95": 0.0181,
+      "shift_s": 7.442,
+      "samples": 574,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "probe": {
+     "Timer:A.rotation": {
+      "R": 1.0,
+      "p95_strict": 1.5086,
+      "p95": 1.5086,
+      "shift_s": 0.091,
+      "samples": 176,
+      "grade": "AGREE",
+      "unit": "deg",
+      "hold": 0.0
+     },
+     "Timer:A.translation": {
+      "R": 1.7321,
+      "p95_strict": 0.0141,
+      "p95": 0.0141,
+      "shift_s": 0.093,
+      "samples": 176,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     },
+     "Timer:D.visible": {
+      "R": 1.0,
+      "p95_strict": 0.0,
+      "p95": 0.0,
+      "shift_s": 0.08,
+      "samples": 177,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "hold": 0.0
+     },
+     "Timer:APaint.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.0219,
+      "p95": 0.0219,
+      "shift_s": 0.09,
+      "samples": 176,
+      "grade": "NEAR",
+      "unit": "colour units",
+      "hold": 0.0
+     }
+    },
+    "route-demo": {
+     "SceneTimer:OB_Spinner.rotation": {
+      "R": 1.0,
+      "p95_strict": 7.4268,
+      "p95": 2.5818,
+      "shift_s": 0.659,
+      "samples": 575,
+      "grade": "NEAR",
+      "unit": "deg"
+     },
+     "SceneTimer:OB_Spinner.scale": {
+      "R": 0.001,
+      "p95_strict": 0.0001,
+      "p95": 0.0001,
+      "shift_s": 0.0,
+      "samples": 575,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "TT_Door:OB_Door.translation": {
+      "R": 2.3,
+      "p95_strict": 0.0092,
+      "p95": 0.0092,
+      "shift_s": 0.148,
+      "samples": 564,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     },
+     "TourTimer:TourRig.translation": {
+      "R": 20.7425,
+      "p95_strict": 0.0011,
+      "p95": 0.0011,
+      "shift_s": 0.006,
+      "samples": 541,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     },
+     "TourTimer:TourRig.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.2785,
+      "p95": 0.2785,
+      "shift_s": 0.006,
+      "samples": 541,
+      "grade": "AGREE",
+      "unit": "deg",
+      "hold": 0.0
+     }
+    },
+    "snake": {
+     "Clock:Head.translation": {
+      "R": 7.5249,
+      "p95_strict": 0.004,
+      "p95": 0.004,
+      "shift_s": 2.449,
+      "samples": 574,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "timer-only": {
+     "Clock:Mover.translation": {
+      "R": 4.0942,
+      "p95_strict": 0.0037,
+      "p95": 0.0037,
+      "shift_s": 0.756,
+      "samples": 271,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "touch-still": {
+     "Clock:Box.translation": {
+      "R": 1.0,
+      "p95_strict": 0.0018,
+      "p95": 0.0018,
+      "shift_s": 0.05,
+      "samples": 180,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     }
+    },
+    "turntable": {
+     "Clock:Table.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.2599,
+      "p95": 0.256,
+      "shift_s": 3.711,
+      "samples": 509,
+      "grade": "AGREE",
+      "unit": "deg"
+     }
+    },
+    "wired-script": {
+     "Clock:Pad.translation": {
+      "R": 2.0,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 0.059,
+      "samples": 178,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     }
+    },
+    "axes-tumble": {
+     "T:Tumble.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.2046,
+      "p95": 0.2095,
+      "shift_s": 0.227,
+      "samples": 509,
+      "grade": "AGREE",
+      "unit": "deg"
+     }
+    },
+    "click-loop-spin": {
+     "T:Spin.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.7444,
+      "p95": 0.7444,
+      "shift_s": 0.063,
+      "samples": 381,
+      "grade": "AGREE",
+      "unit": "deg",
+      "hold": 0.0
+     }
+    },
+    "click-once-asym": {
+     "T:Slide.translation": {
+      "R": 6.3225,
+      "p95_strict": 0.0024,
+      "p95": 0.0024,
+      "shift_s": 0.019,
+      "samples": 182,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     }
+    },
+    "grow-saw": {
+     "T:Grow.scale": {
+      "R": 1.8365,
+      "p95_strict": 0.0039,
+      "p95": 0.0039,
+      "shift_s": 0.238,
+      "samples": 269,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "keys-inside": {
+     "T:Hold.translation": {
+      "R": 4.1231,
+      "p95_strict": 0.0014,
+      "p95": 0.0014,
+      "shift_s": 0.017,
+      "samples": 241,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     }
+    },
+    "nested-target": {
+     "T:Inner.translation": {
+      "R": 3.9646,
+      "p95_strict": 0.0023,
+      "p95": 0.0025,
+      "shift_s": 0.697,
+      "samples": 327,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "one-clock-two-targets": {
+     "T:Mv.translation": {
+      "R": 3.1496,
+      "p95_strict": 0.0011,
+      "p95": 0.0011,
+      "shift_s": 1.563,
+      "samples": 389,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "T:Rt.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.193,
+      "p95": 0.193,
+      "shift_s": 1.563,
+      "samples": 389,
+      "grade": "AGREE",
+      "unit": "deg"
+     }
+    },
+    "two-buttons": {
+     "TA:A.translation": {
+      "R": 2.5,
+      "p95_strict": 0.0037,
+      "p95": 0.0037,
+      "shift_s": 0.043,
+      "samples": 179,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     },
+     "TB:Bx.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.3788,
+      "p95": 0.3788,
+      "shift_s": 0.036,
+      "samples": 168,
+      "grade": "AGREE",
+      "unit": "deg",
+      "hold": 0.0
+     }
+    },
+    "blink-click": {
+     "T:Lamp.visible": {
+      "R": 1.0,
+      "p95_strict": 0.0123,
+      "p95": 0.0123,
+      "shift_s": 0.23,
+      "samples": 163,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "hold": 0.0
+     }
+    },
+    "colour-wrap": {
+     "T:Paint.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.0097,
+      "p95": 0.0092,
+      "shift_s": 2.643,
+      "samples": 383,
+      "grade": "AGREE",
+      "unit": "colour units"
+     }
+    },
+    "fade-and-tint": {
+     "T:M.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 2.403,
+      "samples": 511,
+      "grade": "AGREE",
+      "unit": "colour units"
+     }
+    },
+    "glow-click": {
+     "T:Glow.emissiveFactor": {
+      "R": 1.0,
+      "p95_strict": 0.0099,
+      "p95": 0.0099,
+      "shift_s": 0.028,
+      "samples": 181,
+      "grade": "AGREE",
+      "unit": "colour units",
+      "hold": 0.0
+     }
+    },
+    "physical-fade": {
+     "T:P.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.0059,
+      "p95": 0.0044,
+      "shift_s": 1.983,
+      "samples": 447,
+      "grade": "AGREE",
+      "unit": "colour units"
+     }
+    },
+    "shared-material": {
+     "T:Same.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.018,
+      "p95": 0.0177,
+      "shift_s": 0.568,
+      "samples": 265,
+      "grade": "AGREE",
+      "unit": "colour units"
+     }
+    },
+    "switch-cycle": {
+     "T:x3d_2463.whichChoice#0": {
+      "R": 1.0,
+      "p95_strict": 0.0024,
+      "p95": 0.0,
+      "shift_s": 1.245,
+      "samples": 389,
+      "grade": "AGREE",
+      "unit": "share of samples"
+     },
+     "T:x3d_2467.whichChoice#1": {
+      "R": 1.0,
+      "p95_strict": 0.0,
+      "p95": 0.0,
+      "shift_s": 1.25,
+      "samples": 389,
+      "grade": "AGREE",
+      "unit": "share of samples"
+     },
+     "T:x3d_2471.whichChoice#2": {
+      "R": 1.0,
+      "p95_strict": 0.0071,
+      "p95": 0.0051,
+      "shift_s": 1.24,
+      "samples": 391,
+      "grade": "AGREE",
+      "unit": "share of samples"
+     }
+    },
+    "unlit-tint": {
+     "T:U.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 2.22,
+      "samples": 331,
+      "grade": "AGREE",
+      "unit": "colour units"
+     }
+    }
+   }
+  },
+  "recordings-wgpu-reverse.json": {
+   "control": "reverse",
+   "rig": {
+    "chromium": "153.0.8010.12",
+    "xite": {
+     "name": "X_ITE",
+     "version": "16.6.0"
+    },
+    "babylon": "x3d.wgpu 42448e5-dirty (x3d-view 0.5.1)"
+   },
+   "scenes": {
+    "ColorInterpolator": {
+     "T:M.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.4793,
+      "p95": 0.4624,
+      "shift_s": 0.525,
+      "samples": 269,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "OrientationInterpolator": {
+     "T:X.rotation": {
+      "R": 1.0,
+      "p95_strict": 41.2059,
+      "p95": 39.783,
+      "shift_s": 1.123,
+      "samples": 268,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "PositionInterpolator": {
+     "T:X.translation": {
+      "R": 1.7173,
+      "p95_strict": 0.484,
+      "p95": 0.4671,
+      "shift_s": 1.759,
+      "samples": 269,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "ScalarInterpolator": {
+     "T:M.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.4668,
+      "p95": 0.4665,
+      "shift_s": 0.191,
+      "samples": 271,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "door": {
+     "Timer:Door.translation": {
+      "R": 2.5,
+      "p95_strict": 0.0101,
+      "p95": 0.0101,
+      "shift_s": 0.086,
+      "samples": 229,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": false,
+      "caught": false
+     }
+    },
+    "loop-20s": {
+     "Clock:Slider.translation": {
+      "R": 9.99,
+      "p95_strict": 0.0002,
+      "p95": 0.0002,
+      "shift_s": 3.859,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "observable": false,
+      "caught": false
+     }
+    },
+    "loops-3-5-7": {
+     "Clock3:Mover3.translation": {
+      "R": 3.9813,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 0.913,
+      "samples": 580,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "observable": false,
+      "caught": false
+     },
+     "Clock5:Turner5.rotation": {
+      "R": 1.0,
+      "p95_strict": 171.2794,
+      "p95": 168.9431,
+      "shift_s": 1.031,
+      "samples": 580,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock7:Grower7.scale": {
+      "R": 1.7286,
+      "p95_strict": 0.0009,
+      "p95": 0.0009,
+      "shift_s": 3.913,
+      "samples": 580,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "observable": false,
+      "caught": false
+     }
+    },
+    "near-still": {
+     "Clock:Still.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.0001,
+      "p95": 0.0001,
+      "shift_s": 2.289,
+      "samples": 511,
+      "grade": "AGREE",
+      "unit": "deg",
+      "observable": false,
+      "caught": false
+     }
+    },
+    "probe-list-followers": {
+     "Spin:Spinner.rotation": {
+      "R": 1.0,
+      "p95_strict": 170.9942,
+      "p95": 168.0089,
+      "shift_s": 3.599,
+      "samples": 509,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": false,
+      "caught": true
+     }
+    },
+    "probe-pick-geometry": {
+     "Clock:S0.translation": {
+      "R": 59.92,
+      "p95_strict": 0.4743,
+      "p95": 0.4656,
+      "shift_s": 8.104,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S0.rotation": {
+      "R": 1.0,
+      "p95_strict": 162.7141,
+      "p95": 160.0321,
+      "shift_s": 8.374,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S1.translation": {
+      "R": 59.92,
+      "p95_strict": 0.4743,
+      "p95": 0.4656,
+      "shift_s": 8.104,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S2.translation": {
+      "R": 59.92,
+      "p95_strict": 0.4743,
+      "p95": 0.4656,
+      "shift_s": 8.104,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S2.rotation": {
+      "R": 1.0,
+      "p95_strict": 81.8224,
+      "p95": 79.9474,
+      "shift_s": 8.073,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S3.translation": {
+      "R": 59.92,
+      "p95_strict": 0.4743,
+      "p95": 0.4656,
+      "shift_s": 8.104,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S3.rotation": {
+      "R": 1.0,
+      "p95_strict": 108.476,
+      "p95": 106.6881,
+      "shift_s": 8.374,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S4.translation": {
+      "R": 59.92,
+      "p95_strict": 0.4743,
+      "p95": 0.4656,
+      "shift_s": 8.104,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S5.translation": {
+      "R": 59.92,
+      "p95_strict": 0.4743,
+      "p95": 0.4656,
+      "shift_s": 8.104,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S5.rotation": {
+      "R": 1.0,
+      "p95_strict": 54.2756,
+      "p95": 53.2827,
+      "shift_s": 8.104,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S8.translation": {
+      "R": 59.92,
+      "p95_strict": 0.4743,
+      "p95": 0.4656,
+      "shift_s": 8.104,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe-pick": {
+     "Clock:S0.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4755,
+      "p95": 0.4642,
+      "shift_s": 11.633,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S1.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4755,
+      "p95": 0.4642,
+      "shift_s": 11.633,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S1.rotation": {
+      "R": 1.0,
+      "p95_strict": 161.8241,
+      "p95": 159.6727,
+      "shift_s": 11.941,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S2.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4755,
+      "p95": 0.4642,
+      "shift_s": 11.633,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S2.rotation": {
+      "R": 1.0,
+      "p95_strict": 81.6822,
+      "p95": 79.7437,
+      "shift_s": 11.633,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S3.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4755,
+      "p95": 0.4642,
+      "shift_s": 11.633,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S4.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4755,
+      "p95": 0.4642,
+      "shift_s": 11.633,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S4.rotation": {
+      "R": 1.0,
+      "p95_strict": 54.4548,
+      "p95": 53.1625,
+      "shift_s": 11.633,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S5.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4755,
+      "p95": 0.4642,
+      "shift_s": 11.633,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S6.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4755,
+      "p95": 0.4642,
+      "shift_s": 11.633,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S6.rotation": {
+      "R": 1.0,
+      "p95_strict": 65.3458,
+      "p95": 63.7949,
+      "shift_s": 11.633,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S7.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "observable": false,
+      "caught": false
+     },
+     "Clock:S8.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "observable": false,
+      "caught": false
+     },
+     "Clock:S9.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "observable": false,
+      "caught": false
+     },
+     "Clock:S10.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "observable": false,
+      "caught": false
+     },
+     "Clock:S11.translation": {
+      "R": 57.9613,
+      "p95_strict": 0.4755,
+      "p95": 0.4642,
+      "shift_s": 11.633,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S12.translation": {
+      "R": 13.9907,
+      "p95_strict": 0.4755,
+      "p95": 0.4642,
+      "shift_s": 11.633,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S13.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4755,
+      "p95": 0.4642,
+      "shift_s": 11.633,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe-switch": {
+     "Timer:Red.whichChoice#0": {
+      "R": 1.0,
+      "p95_strict": 0.0,
+      "p95": 0.0,
+      "shift_s": -0.065,
+      "samples": 243,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "hold": 0.0,
+      "observable": false,
+      "caught": false
+     },
+     "Timer:Green.whichChoice#1": {
+      "R": 1.0,
+      "p95_strict": 0.1687,
+      "p95": 0.1687,
+      "shift_s": -0.377,
+      "samples": 243,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:Blue.whichChoice#2": {
+      "R": 1.0,
+      "p95_strict": 0.4977,
+      "p95": 0.4977,
+      "shift_s": 0.377,
+      "samples": 221,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe-timer": {
+     "T:Ball3.translation": {
+      "R": 3.0,
+      "p95_strict": 1.0,
+      "p95": 1.0,
+      "shift_s": -0.35,
+      "samples": 181,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe-turn": {
+     "Timer:TurnA.rotation": {
+      "R": 1.0,
+      "p95_strict": 2.2421,
+      "p95": 2.2421,
+      "shift_s": 0.149,
+      "samples": 290,
+      "grade": "NEAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": false,
+      "caught": true
+     },
+     "Timer:TurnB.rotation": {
+      "R": 1.0,
+      "p95_strict": 2.2421,
+      "p95": 2.2421,
+      "shift_s": 0.149,
+      "samples": 290,
+      "grade": "NEAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": false,
+      "caught": true
+     },
+     "Timer:TurnC.rotation": {
+      "R": 1.0,
+      "p95_strict": 167.0522,
+      "p95": 167.0522,
+      "shift_s": -0.19,
+      "samples": 299,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:MoveD.translation": {
+      "R": 4.4811,
+      "p95_strict": 0.007,
+      "p95": 0.007,
+      "shift_s": 0.149,
+      "samples": 290,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": false,
+      "caught": false
+     }
+    },
+    "probe-world": {
+     "Roll:Ball.translation": {
+      "R": 11.592,
+      "p95_strict": 0.4878,
+      "p95": 0.4787,
+      "shift_s": 2.77,
+      "samples": 574,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe": {
+     "Timer:A.rotation": {
+      "R": 1.0,
+      "p95_strict": 68.7549,
+      "p95": 68.7549,
+      "shift_s": -0.12,
+      "samples": 182,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:A.translation": {
+      "R": 1.7321,
+      "p95_strict": 0.5572,
+      "p95": 0.5572,
+      "shift_s": 0.338,
+      "samples": 162,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:D.visible": {
+      "R": 1.0,
+      "p95_strict": 0.0,
+      "p95": 0.0,
+      "shift_s": 0.08,
+      "samples": 177,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "hold": 0.0,
+      "observable": true,
+      "caught": false
+     },
+     "Timer:APaint.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 1.0,
+      "p95": 1.0,
+      "shift_s": -0.35,
+      "samples": 182,
+      "grade": "FAR",
+      "unit": "colour units",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "route-demo": {
+     "SceneTimer:OB_Spinner.rotation": {
+      "R": 1.0,
+      "p95_strict": 170.5279,
+      "p95": 170.528,
+      "shift_s": 1.773,
+      "samples": 574,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "SceneTimer:OB_Spinner.scale": {
+      "R": 0.001,
+      "p95_strict": 0.0001,
+      "p95": 0.0001,
+      "shift_s": 0.0,
+      "samples": 575,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "observable": false,
+      "caught": false
+     },
+     "TT_Door:OB_Door.translation": {
+      "R": 2.3,
+      "p95_strict": 1.0,
+      "p95": 1.0,
+      "shift_s": -0.35,
+      "samples": 569,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "TourTimer:TourRig.translation": {
+      "R": 20.7425,
+      "p95_strict": 0.5875,
+      "p95": 0.5875,
+      "shift_s": -0.35,
+      "samples": 541,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "TourTimer:TourRig.rotation": {
+      "R": 1.0,
+      "p95_strict": 163.5197,
+      "p95": 163.5197,
+      "shift_s": 0.061,
+      "samples": 539,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "snake": {
+     "Clock:Head.translation": {
+      "R": 7.5249,
+      "p95_strict": 0.2737,
+      "p95": 0.2737,
+      "shift_s": 6.371,
+      "samples": 570,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "timer-only": {
+     "Clock:Mover.translation": {
+      "R": 4.0942,
+      "p95_strict": 0.0037,
+      "p95": 0.0037,
+      "shift_s": 0.756,
+      "samples": 271,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "observable": false,
+      "caught": false
+     }
+    },
+    "touch-still": {
+     "Clock:Box.translation": {
+      "R": 1.0,
+      "p95_strict": 1.0,
+      "p95": 1.0,
+      "shift_s": -0.35,
+      "samples": 183,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "turntable": {
+     "Clock:Table.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.2599,
+      "p95": 0.256,
+      "shift_s": 3.711,
+      "samples": 509,
+      "grade": "AGREE",
+      "unit": "deg",
+      "observable": false,
+      "caught": false
+     }
+    },
+    "wired-script": {
+     "Clock:Pad.translation": {
+      "R": 2.0,
+      "p95_strict": 1.0,
+      "p95": 1.0,
+      "shift_s": -0.35,
+      "samples": 181,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "axes-tumble": {
+     "T:Tumble.rotation": {
+      "R": 1.0,
+      "p95_strict": 72.9365,
+      "p95": 72.519,
+      "shift_s": 3.004,
+      "samples": 508,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "click-loop-spin": {
+     "T:Spin.rotation": {
+      "R": 1.0,
+      "p95_strict": 166.8938,
+      "p95": 166.8938,
+      "shift_s": -0.194,
+      "samples": 385,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "click-once-asym": {
+     "T:Slide.translation": {
+      "R": 6.3225,
+      "p95_strict": 0.9621,
+      "p95": 0.9621,
+      "shift_s": -0.35,
+      "samples": 183,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "grow-saw": {
+     "T:Grow.scale": {
+      "R": 1.8365,
+      "p95_strict": 0.0039,
+      "p95": 0.0039,
+      "shift_s": 0.238,
+      "samples": 269,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "observable": false,
+      "caught": false
+     }
+    },
+    "keys-inside": {
+     "T:Hold.translation": {
+      "R": 4.1231,
+      "p95_strict": 1.0,
+      "p95": 1.0,
+      "shift_s": -0.35,
+      "samples": 242,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "nested-target": {
+     "T:Inner.translation": {
+      "R": 3.9646,
+      "p95_strict": 0.0023,
+      "p95": 0.0025,
+      "shift_s": 0.697,
+      "samples": 327,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "observable": false,
+      "caught": false
+     }
+    },
+    "one-clock-two-targets": {
+     "T:Mv.translation": {
+      "R": 3.1496,
+      "p95_strict": 0.4746,
+      "p95": 0.463,
+      "shift_s": 2.978,
+      "samples": 389,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "T:Rt.rotation": {
+      "R": 1.0,
+      "p95_strict": 81.2517,
+      "p95": 79.263,
+      "shift_s": 2.978,
+      "samples": 389,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "two-buttons": {
+     "TA:A.translation": {
+      "R": 2.5,
+      "p95_strict": 1.0,
+      "p95": 1.0,
+      "shift_s": -0.35,
+      "samples": 181,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "TB:Bx.rotation": {
+      "R": 1.0,
+      "p95_strict": 143.2394,
+      "p95": 143.2394,
+      "shift_s": -0.35,
+      "samples": 170,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "blink-click": {
+     "T:Lamp.visible": {
+      "R": 1.0,
+      "p95_strict": 0.0123,
+      "p95": 0.0123,
+      "shift_s": 0.23,
+      "samples": 163,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "hold": 0.0,
+      "observable": true,
+      "caught": false
+     }
+    },
+    "colour-wrap": {
+     "T:Paint.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.3512,
+      "p95": 0.3512,
+      "shift_s": 2.348,
+      "samples": 376,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "fade-and-tint": {
+     "T:M.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.2539,
+      "p95": 0.2402,
+      "shift_s": 2.801,
+      "samples": 511,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "glow-click": {
+     "T:Glow.emissiveFactor": {
+      "R": 1.0,
+      "p95_strict": 0.0099,
+      "p95": 0.0099,
+      "shift_s": 0.028,
+      "samples": 181,
+      "grade": "AGREE",
+      "unit": "colour units",
+      "hold": 0.0,
+      "observable": false,
+      "caught": false
+     }
+    },
+    "physical-fade": {
+     "T:P.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.7538,
+      "p95": 0.7538,
+      "shift_s": 0.28,
+      "samples": 447,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "shared-material": {
+     "T:Same.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.018,
+      "p95": 0.0177,
+      "shift_s": 0.568,
+      "samples": 265,
+      "grade": "AGREE",
+      "unit": "colour units",
+      "observable": false,
+      "caught": false
+     }
+    },
+    "switch-cycle": {
+     "T:x3d_2463.whichChoice#0": {
+      "R": 1.0,
+      "p95_strict": 0.0926,
+      "p95": 0.0972,
+      "shift_s": 1.84,
+      "samples": 391,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "observable": true,
+      "caught": true
+     },
+     "T:x3d_2467.whichChoice#1": {
+      "R": 1.0,
+      "p95_strict": 0.0,
+      "p95": 0.0,
+      "shift_s": 1.25,
+      "samples": 389,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "observable": true,
+      "caught": false
+     },
+     "T:x3d_2471.whichChoice#2": {
+      "R": 1.0,
+      "p95_strict": 0.0883,
+      "p95": 0.0951,
+      "shift_s": 0.63,
+      "samples": 389,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "unlit-tint": {
+     "T:U.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 2.22,
+      "samples": 331,
+      "grade": "AGREE",
+      "unit": "colour units",
+      "observable": false,
+      "caught": false
+     }
+    }
+   },
+   "caught": "58 of 61 observable channels"
+  },
+  "recordings-wgpu-speed2.json": {
+   "control": "speed2",
+   "rig": {
+    "chromium": "153.0.8010.12",
+    "xite": {
+     "name": "X_ITE",
+     "version": "16.6.0"
+    },
+    "babylon": "x3d.wgpu 42448e5-dirty (x3d-view 0.5.1)"
+   },
+   "scenes": {
+    "ColorInterpolator": {
+     "T:M.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.4742,
+      "p95": 0.4673,
+      "shift_s": 0.585,
+      "samples": 269,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "OrientationInterpolator": {
+     "T:X.rotation": {
+      "R": 1.0,
+      "p95_strict": 40.7994,
+      "p95": 40.1201,
+      "shift_s": 1.181,
+      "samples": 268,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "PositionInterpolator": {
+     "T:X.translation": {
+      "R": 1.7173,
+      "p95_strict": 0.4775,
+      "p95": 0.472,
+      "shift_s": 1.83,
+      "samples": 269,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "ScalarInterpolator": {
+     "T:M.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.475,
+      "p95": 0.4667,
+      "shift_s": 0.207,
+      "samples": 271,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "door": {
+     "Timer:Door.translation": {
+      "R": 2.5,
+      "p95_strict": 0.8967,
+      "p95": 0.8967,
+      "shift_s": 0.371,
+      "samples": 212,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "loop-20s": {
+     "Clock:Slider.translation": {
+      "R": 9.99,
+      "p95_strict": 0.7195,
+      "p95": 0.7046,
+      "shift_s": 11.319,
+      "samples": 584,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "loops-3-5-7": {
+     "Clock3:Mover3.translation": {
+      "R": 3.9813,
+      "p95_strict": 0.7219,
+      "p95": 0.7086,
+      "shift_s": 2.021,
+      "samples": 580,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock5:Turner5.rotation": {
+      "R": 1.0,
+      "p95_strict": 170.9507,
+      "p95": 166.1448,
+      "shift_s": 1.703,
+      "samples": 580,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock7:Grower7.scale": {
+      "R": 1.7286,
+      "p95_strict": 0.7172,
+      "p95": 0.7085,
+      "shift_s": 1.186,
+      "samples": 580,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "near-still": {
+     "Clock:Still.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.0001,
+      "p95": 0.0001,
+      "shift_s": 0.506,
+      "samples": 511,
+      "grade": "AGREE",
+      "unit": "deg",
+      "observable": false,
+      "caught": false
+     }
+    },
+    "probe-list-followers": {
+     "Spin:Spinner.rotation": {
+      "R": 1.0,
+      "p95_strict": 168.6257,
+      "p95": 168.6257,
+      "shift_s": 0.159,
+      "samples": 509,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe-pick-geometry": {
+     "Clock:S0.translation": {
+      "R": 59.92,
+      "p95_strict": 0.4679,
+      "p95": 0.4528,
+      "shift_s": 8.334,
+      "samples": 586,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S0.rotation": {
+      "R": 1.0,
+      "p95_strict": 160.475,
+      "p95": 154.6837,
+      "shift_s": 8.273,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S1.translation": {
+      "R": 59.92,
+      "p95_strict": 0.4679,
+      "p95": 0.4528,
+      "shift_s": 8.334,
+      "samples": 586,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S2.translation": {
+      "R": 59.92,
+      "p95_strict": 0.4679,
+      "p95": 0.4528,
+      "shift_s": 8.334,
+      "samples": 586,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S2.rotation": {
+      "R": 1.0,
+      "p95_strict": 80.3105,
+      "p95": 77.7242,
+      "shift_s": 8.334,
+      "samples": 586,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S3.translation": {
+      "R": 59.92,
+      "p95_strict": 0.4679,
+      "p95": 0.4528,
+      "shift_s": 8.334,
+      "samples": 586,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S3.rotation": {
+      "R": 1.0,
+      "p95_strict": 107.1019,
+      "p95": 103.6152,
+      "shift_s": 8.333,
+      "samples": 586,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S4.translation": {
+      "R": 59.92,
+      "p95_strict": 0.4679,
+      "p95": 0.4528,
+      "shift_s": 8.334,
+      "samples": 586,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S5.translation": {
+      "R": 59.92,
+      "p95_strict": 0.4679,
+      "p95": 0.4528,
+      "shift_s": 8.334,
+      "samples": 586,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S5.rotation": {
+      "R": 1.0,
+      "p95_strict": 53.5403,
+      "p95": 51.8161,
+      "shift_s": 8.334,
+      "samples": 586,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S8.translation": {
+      "R": 59.92,
+      "p95_strict": 0.4679,
+      "p95": 0.4528,
+      "shift_s": 8.334,
+      "samples": 586,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe-pick": {
+     "Clock:S0.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4672,
+      "p95": 0.4516,
+      "shift_s": 11.845,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S1.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4672,
+      "p95": 0.4516,
+      "shift_s": 11.845,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S1.rotation": {
+      "R": 1.0,
+      "p95_strict": 158.9791,
+      "p95": 154.2609,
+      "shift_s": 11.711,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S2.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4672,
+      "p95": 0.4516,
+      "shift_s": 11.845,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S2.rotation": {
+      "R": 1.0,
+      "p95_strict": 80.2502,
+      "p95": 77.5775,
+      "shift_s": 11.845,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S3.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4672,
+      "p95": 0.4516,
+      "shift_s": 11.845,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S4.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4672,
+      "p95": 0.4516,
+      "shift_s": 11.845,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S4.rotation": {
+      "R": 1.0,
+      "p95_strict": 53.5001,
+      "p95": 51.7183,
+      "shift_s": 11.845,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S5.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4672,
+      "p95": 0.4516,
+      "shift_s": 11.845,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S6.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4672,
+      "p95": 0.4516,
+      "shift_s": 11.845,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S6.rotation": {
+      "R": 1.0,
+      "p95_strict": 64.2001,
+      "p95": 62.062,
+      "shift_s": 11.845,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S7.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.701,
+      "p95": 0.6769,
+      "shift_s": 1.017,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S8.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.701,
+      "p95": 0.6769,
+      "shift_s": 1.017,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S9.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.701,
+      "p95": 0.6769,
+      "shift_s": 1.017,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S10.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.701,
+      "p95": 0.6769,
+      "shift_s": 1.017,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S11.translation": {
+      "R": 57.9613,
+      "p95_strict": 0.4672,
+      "p95": 0.4516,
+      "shift_s": 11.845,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S12.translation": {
+      "R": 13.9907,
+      "p95_strict": 0.4672,
+      "p95": 0.4516,
+      "shift_s": 11.845,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S13.translation": {
+      "R": 65.956,
+      "p95_strict": 0.4672,
+      "p95": 0.4516,
+      "shift_s": 11.845,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe-switch": {
+     "Timer:Red.whichChoice#0": {
+      "R": 1.0,
+      "p95_strict": 0.0,
+      "p95": 0.0,
+      "shift_s": -0.065,
+      "samples": 243,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "hold": 0.0,
+      "observable": false,
+      "caught": false
+     },
+     "Timer:Green.whichChoice#1": {
+      "R": 1.0,
+      "p95_strict": 0.1176,
+      "p95": 0.1176,
+      "shift_s": 0.368,
+      "samples": 221,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:Blue.whichChoice#2": {
+      "R": 1.0,
+      "p95_strict": 0.0135,
+      "p95": 0.0135,
+      "shift_s": 0.345,
+      "samples": 223,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "hold": 0.0,
+      "observable": true,
+      "caught": false
+     }
+    },
+    "probe-timer": {
+     "T:Ball3.translation": {
+      "R": 3.0,
+      "p95_strict": 0.3372,
+      "p95": 0.3372,
+      "shift_s": 0.398,
+      "samples": 159,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe-turn": {
+     "Timer:TurnA.rotation": {
+      "R": 1.0,
+      "p95_strict": 145.5527,
+      "p95": 145.5527,
+      "shift_s": 0.405,
+      "samples": 275,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:TurnB.rotation": {
+      "R": 1.0,
+      "p95_strict": 145.5527,
+      "p95": 145.5527,
+      "shift_s": 0.405,
+      "samples": 275,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:TurnC.rotation": {
+      "R": 1.0,
+      "p95_strict": 97.035,
+      "p95": 97.035,
+      "shift_s": 0.405,
+      "samples": 275,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:MoveD.translation": {
+      "R": 4.4811,
+      "p95_strict": 0.4544,
+      "p95": 0.4544,
+      "shift_s": 0.405,
+      "samples": 275,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe-world": {
+     "Roll:Ball.translation": {
+      "R": 11.592,
+      "p95_strict": 0.4918,
+      "p95": 0.4856,
+      "shift_s": 2.759,
+      "samples": 575,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe": {
+     "Timer:A.rotation": {
+      "R": 1.0,
+      "p95_strict": 91.7513,
+      "p95": 91.7513,
+      "shift_s": 0.405,
+      "samples": 158,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:A.translation": {
+      "R": 1.7321,
+      "p95_strict": 0.6124,
+      "p95": 0.6124,
+      "shift_s": 0.405,
+      "samples": 158,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:D.visible": {
+      "R": 1.0,
+      "p95_strict": 0.1132,
+      "p95": 0.1132,
+      "shift_s": 0.379,
+      "samples": 159,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:APaint.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.8,
+      "p95": 0.8,
+      "shift_s": 0.325,
+      "samples": 162,
+      "grade": "FAR",
+      "unit": "colour units",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "route-demo": {
+     "SceneTimer:OB_Spinner.rotation": {
+      "R": 1.0,
+      "p95_strict": 170.2448,
+      "p95": 170.3544,
+      "shift_s": 0.69,
+      "samples": 573,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "SceneTimer:OB_Spinner.scale": {
+      "R": 0.001,
+      "p95_strict": 0.0001,
+      "p95": 0.0001,
+      "shift_s": 0.0,
+      "samples": 575,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "observable": false,
+      "caught": false
+     },
+     "TT_Door:OB_Door.translation": {
+      "R": 2.3,
+      "p95_strict": 0.1114,
+      "p95": 0.1114,
+      "shift_s": 0.405,
+      "samples": 554,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "TourTimer:TourRig.translation": {
+      "R": 20.7425,
+      "p95_strict": 0.8153,
+      "p95": 0.8153,
+      "shift_s": -0.35,
+      "samples": 541,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "TourTimer:TourRig.rotation": {
+      "R": 1.0,
+      "p95_strict": 165.2558,
+      "p95": 165.2558,
+      "shift_s": -0.139,
+      "samples": 541,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "snake": {
+     "Clock:Head.translation": {
+      "R": 7.5249,
+      "p95_strict": 0.746,
+      "p95": 0.746,
+      "shift_s": 2.569,
+      "samples": 572,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "timer-only": {
+     "Clock:Mover.translation": {
+      "R": 4.0942,
+      "p95_strict": 0.7032,
+      "p95": 0.7032,
+      "shift_s": 1.471,
+      "samples": 271,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "touch-still": {
+     "Clock:Box.translation": {
+      "R": 1.0,
+      "p95_strict": 0.3086,
+      "p95": 0.3086,
+      "shift_s": 0.348,
+      "samples": 162,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "turntable": {
+     "Clock:Table.rotation": {
+      "R": 1.0,
+      "p95_strict": 128.2842,
+      "p95": 126.7591,
+      "shift_s": 1.219,
+      "samples": 511,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "wired-script": {
+     "Clock:Pad.translation": {
+      "R": 2.0,
+      "p95_strict": 0.2889,
+      "p95": 0.2889,
+      "shift_s": 0.405,
+      "samples": 157,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "axes-tumble": {
+     "T:Tumble.rotation": {
+      "R": 1.0,
+      "p95_strict": 95.8918,
+      "p95": 95.8918,
+      "shift_s": 2.223,
+      "samples": 509,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "click-loop-spin": {
+     "T:Spin.rotation": {
+      "R": 1.0,
+      "p95_strict": 153.509,
+      "p95": 153.509,
+      "shift_s": 0.046,
+      "samples": 382,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "click-once-asym": {
+     "T:Slide.translation": {
+      "R": 6.3225,
+      "p95_strict": 0.3612,
+      "p95": 0.3612,
+      "shift_s": 0.398,
+      "samples": 159,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "grow-saw": {
+     "T:Grow.scale": {
+      "R": 1.8365,
+      "p95_strict": 0.5136,
+      "p95": 0.5044,
+      "shift_s": 1.18,
+      "samples": 268,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "keys-inside": {
+     "T:Hold.translation": {
+      "R": 4.1231,
+      "p95_strict": 0.4116,
+      "p95": 0.4116,
+      "shift_s": 0.346,
+      "samples": 222,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "nested-target": {
+     "T:Inner.translation": {
+      "R": 3.9646,
+      "p95_strict": 0.5378,
+      "p95": 0.5378,
+      "shift_s": 1.79,
+      "samples": 325,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "one-clock-two-targets": {
+     "T:Mv.translation": {
+      "R": 3.1496,
+      "p95_strict": 0.4748,
+      "p95": 0.4676,
+      "shift_s": 0.05,
+      "samples": 389,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "T:Rt.rotation": {
+      "R": 1.0,
+      "p95_strict": 81.2836,
+      "p95": 80.0613,
+      "shift_s": 0.05,
+      "samples": 389,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "two-buttons": {
+     "TA:A.translation": {
+      "R": 2.5,
+      "p95_strict": 0.2119,
+      "p95": 0.2119,
+      "shift_s": 0.405,
+      "samples": 157,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "TB:Bx.rotation": {
+      "R": 1.0,
+      "p95_strict": 40.1316,
+      "p95": 40.1316,
+      "shift_s": 0.405,
+      "samples": 146,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "blink-click": {
+     "T:Lamp.visible": {
+      "R": 1.0,
+      "p95_strict": 0.3269,
+      "p95": 0.3269,
+      "shift_s": 0.35,
+      "samples": 156,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "colour-wrap": {
+     "T:Paint.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.9987,
+      "p95": 0.9987,
+      "shift_s": 0.52,
+      "samples": 383,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "fade-and-tint": {
+     "T:M.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.5866,
+      "p95": 0.5802,
+      "shift_s": 0.068,
+      "samples": 511,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "glow-click": {
+     "T:Glow.emissiveFactor": {
+      "R": 1.0,
+      "p95_strict": 0.3695,
+      "p95": 0.3695,
+      "shift_s": 0.392,
+      "samples": 159,
+      "grade": "FAR",
+      "unit": "colour units",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "physical-fade": {
+     "T:P.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.8,
+      "p95": 0.8,
+      "shift_s": 0.0,
+      "samples": 447,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "shared-material": {
+     "T:Same.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.7398,
+      "p95": 0.7398,
+      "shift_s": 0.689,
+      "samples": 265,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "switch-cycle": {
+     "T:x3d_2463.whichChoice#0": {
+      "R": 1.0,
+      "p95_strict": 0.1885,
+      "p95": 0.1748,
+      "shift_s": 1.345,
+      "samples": 389,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "observable": true,
+      "caught": true
+     },
+     "T:x3d_2467.whichChoice#1": {
+      "R": 1.0,
+      "p95_strict": 0.4415,
+      "p95": 0.4524,
+      "shift_s": 1.38,
+      "samples": 389,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "observable": true,
+      "caught": true
+     },
+     "T:x3d_2471.whichChoice#2": {
+      "R": 1.0,
+      "p95_strict": 0.3126,
+      "p95": 0.2725,
+      "shift_s": 0.83,
+      "samples": 389,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "unlit-tint": {
+     "T:U.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.5281,
+      "p95": 0.5081,
+      "shift_s": 0.809,
+      "samples": 331,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    }
+   },
+   "caught": "79 of 80 observable channels"
+  },
+  "recordings-wgpu-nostart.json": {
+   "control": "nostart",
+   "rig": {
+    "chromium": "153.0.8010.12",
+    "xite": {
+     "name": "X_ITE",
+     "version": "16.6.0"
+    },
+    "babylon": "x3d.wgpu 42448e5-dirty (x3d-view 0.5.1)"
+   },
+   "scenes": {
+    "ColorInterpolator": {
+     "T:M.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.7758,
+      "p95": 0.7679,
+      "shift_s": 1.2,
+      "samples": 268,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "OrientationInterpolator": {
+     "T:X.rotation": {
+      "R": 1.0,
+      "p95_strict": 81.2537,
+      "p95": 79.8193,
+      "shift_s": 0.039,
+      "samples": 269,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "PositionInterpolator": {
+     "T:X.translation": {
+      "R": 1.7173,
+      "p95_strict": 0.9548,
+      "p95": 0.936,
+      "shift_s": 0.359,
+      "samples": 269,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "ScalarInterpolator": {
+     "T:M.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.9476,
+      "p95": 0.9305,
+      "shift_s": 0.769,
+      "samples": 269,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "door": {
+     "Timer:Door.translation": {
+      "R": 2.5,
+      "p95_strict": 1.0,
+      "p95": 1.0,
+      "shift_s": -0.35,
+      "samples": 234,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "loop-20s": {
+     "Clock:Slider.translation": {
+      "R": 9.99,
+      "p95_strict": 0.4705,
+      "p95": 0.4705,
+      "shift_s": 0.441,
+      "samples": 584,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "loops-3-5-7": {
+     "Clock3:Mover3.translation": {
+      "R": 3.9813,
+      "p95_strict": 0.9492,
+      "p95": 0.9379,
+      "shift_s": 0.511,
+      "samples": 580,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock5:Turner5.rotation": {
+      "R": 1.0,
+      "p95_strict": 170.9453,
+      "p95": 166.2107,
+      "shift_s": 1.171,
+      "samples": 580,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock7:Grower7.scale": {
+      "R": 1.7286,
+      "p95_strict": 0.9617,
+      "p95": 0.9477,
+      "shift_s": 0.339,
+      "samples": 580,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "near-still": {
+     "Clock:Still.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.0003,
+      "p95": 0.0003,
+      "shift_s": 0.039,
+      "samples": 511,
+      "grade": "AGREE",
+      "unit": "deg",
+      "observable": false,
+      "caught": false
+     }
+    },
+    "probe-list-followers": {
+     "Spin:Spinner.rotation": {
+      "R": 1.0,
+      "p95_strict": 172.4862,
+      "p95": 169.5993,
+      "shift_s": 0.0,
+      "samples": 509,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe-pick-geometry": {
+     "Clock:S0.translation": {
+      "R": 59.92,
+      "p95_strict": 0.9443,
+      "p95": 0.9004,
+      "shift_s": 1.828,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S0.rotation": {
+      "R": 1.0,
+      "p95_strict": 167.1191,
+      "p95": 162.7828,
+      "shift_s": 8.84,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S1.translation": {
+      "R": 59.92,
+      "p95_strict": 0.9443,
+      "p95": 0.9004,
+      "shift_s": 1.828,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S2.translation": {
+      "R": 59.92,
+      "p95_strict": 0.9443,
+      "p95": 0.9004,
+      "shift_s": 1.828,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S2.rotation": {
+      "R": 1.0,
+      "p95_strict": 162.0945,
+      "p95": 154.5654,
+      "shift_s": 1.828,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S3.translation": {
+      "R": 59.92,
+      "p95_strict": 0.9443,
+      "p95": 0.9004,
+      "shift_s": 1.828,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S3.rotation": {
+      "R": 1.0,
+      "p95_strict": 171.036,
+      "p95": 168.3275,
+      "shift_s": 11.991,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S4.translation": {
+      "R": 59.92,
+      "p95_strict": 0.9443,
+      "p95": 0.9004,
+      "shift_s": 1.828,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S5.translation": {
+      "R": 59.92,
+      "p95_strict": 0.9443,
+      "p95": 0.9004,
+      "shift_s": 1.828,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S5.rotation": {
+      "R": 1.0,
+      "p95_strict": 108.063,
+      "p95": 103.0436,
+      "shift_s": 1.828,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S8.translation": {
+      "R": 59.92,
+      "p95_strict": 0.9443,
+      "p95": 0.9004,
+      "shift_s": 1.828,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe-pick": {
+     "Clock:S0.translation": {
+      "R": 65.956,
+      "p95_strict": 0.9441,
+      "p95": 0.8995,
+      "shift_s": 5.378,
+      "samples": 584,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S1.translation": {
+      "R": 65.956,
+      "p95_strict": 0.9441,
+      "p95": 0.8995,
+      "shift_s": 5.378,
+      "samples": 584,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S1.rotation": {
+      "R": 1.0,
+      "p95_strict": 166.2866,
+      "p95": 161.873,
+      "shift_s": 0.419,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S2.translation": {
+      "R": 65.956,
+      "p95_strict": 0.9441,
+      "p95": 0.8995,
+      "shift_s": 5.378,
+      "samples": 584,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S2.rotation": {
+      "R": 1.0,
+      "p95_strict": 162.1645,
+      "p95": 154.5024,
+      "shift_s": 5.378,
+      "samples": 584,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S3.translation": {
+      "R": 65.956,
+      "p95_strict": 0.9441,
+      "p95": 0.8995,
+      "shift_s": 5.378,
+      "samples": 584,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S4.translation": {
+      "R": 65.956,
+      "p95_strict": 0.9441,
+      "p95": 0.8995,
+      "shift_s": 5.378,
+      "samples": 584,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S4.rotation": {
+      "R": 1.0,
+      "p95_strict": 108.1096,
+      "p95": 103.0016,
+      "shift_s": 5.378,
+      "samples": 584,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S5.translation": {
+      "R": 65.956,
+      "p95_strict": 0.9441,
+      "p95": 0.8995,
+      "shift_s": 5.378,
+      "samples": 584,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S6.translation": {
+      "R": 65.956,
+      "p95_strict": 0.9441,
+      "p95": 0.8995,
+      "shift_s": 5.378,
+      "samples": 584,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S6.rotation": {
+      "R": 1.0,
+      "p95_strict": 129.7316,
+      "p95": 123.6019,
+      "shift_s": 5.378,
+      "samples": 584,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S7.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.9221,
+      "p95": 0.8971,
+      "shift_s": 0.091,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S8.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.9221,
+      "p95": 0.8971,
+      "shift_s": 0.091,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S9.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.9221,
+      "p95": 0.8971,
+      "shift_s": 0.091,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S10.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.9221,
+      "p95": 0.8971,
+      "shift_s": 0.091,
+      "samples": 585,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S11.translation": {
+      "R": 57.9613,
+      "p95_strict": 0.9441,
+      "p95": 0.8995,
+      "shift_s": 5.378,
+      "samples": 584,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S12.translation": {
+      "R": 13.9907,
+      "p95_strict": 0.9441,
+      "p95": 0.8995,
+      "shift_s": 5.378,
+      "samples": 584,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "Clock:S13.translation": {
+      "R": 65.956,
+      "p95_strict": 0.9441,
+      "p95": 0.8995,
+      "shift_s": 5.378,
+      "samples": 584,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe-switch": {
+     "Timer:Red.whichChoice#0": {
+      "R": 1.0,
+      "p95_strict": 0.6543,
+      "p95": 0.6543,
+      "shift_s": -0.35,
+      "samples": 243,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "hold": 0.0,
+      "observable": false,
+      "caught": true
+     },
+     "Timer:Green.whichChoice#1": {
+      "R": 1.0,
+      "p95_strict": 0.1811,
+      "p95": 0.1811,
+      "shift_s": -0.35,
+      "samples": 243,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:Blue.whichChoice#2": {
+      "R": 1.0,
+      "p95_strict": 0.1031,
+      "p95": 0.1031,
+      "shift_s": 0.345,
+      "samples": 223,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe-timer": {
+     "T:Ball3.translation": {
+      "R": 3.0,
+      "p95_strict": 0.6453,
+      "p95": 0.6453,
+      "shift_s": -0.405,
+      "samples": 181,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe-turn": {
+     "Timer:TurnA.rotation": {
+      "R": 1.0,
+      "p95_strict": 170.0257,
+      "p95": 170.0257,
+      "shift_s": -0.305,
+      "samples": 299,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:TurnB.rotation": {
+      "R": 1.0,
+      "p95_strict": 170.0257,
+      "p95": 170.0257,
+      "shift_s": -0.305,
+      "samples": 299,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:TurnC.rotation": {
+      "R": 1.0,
+      "p95_strict": 164.1062,
+      "p95": 164.1062,
+      "shift_s": -0.351,
+      "samples": 299,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:MoveD.translation": {
+      "R": 4.4811,
+      "p95_strict": 0.9754,
+      "p95": 0.9754,
+      "shift_s": -0.255,
+      "samples": 299,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe-world": {
+     "Roll:Ball.translation": {
+      "R": 11.592,
+      "p95_strict": 0.9468,
+      "p95": 0.9468,
+      "shift_s": 7.257,
+      "samples": 574,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "probe": {
+     "Timer:A.rotation": {
+      "R": 1.0,
+      "p95_strict": 130.8665,
+      "p95": 130.8665,
+      "shift_s": -0.199,
+      "samples": 182,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:A.translation": {
+      "R": 1.7321,
+      "p95_strict": 0.8939,
+      "p95": 0.8939,
+      "shift_s": -0.246,
+      "samples": 182,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:D.visible": {
+      "R": 1.0,
+      "p95_strict": 0.1923,
+      "p95": 0.1923,
+      "shift_s": -0.345,
+      "samples": 182,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "Timer:APaint.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.7292,
+      "p95": 0.7292,
+      "shift_s": -0.235,
+      "samples": 182,
+      "grade": "FAR",
+      "unit": "colour units",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "route-demo": {
+     "SceneTimer:OB_Spinner.rotation": {
+      "R": 1.0,
+      "p95_strict": 175.8886,
+      "p95": 175.103,
+      "shift_s": 1.36,
+      "samples": 578,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     },
+     "SceneTimer:OB_Spinner.scale": {
+      "R": 0.001,
+      "p95_strict": 0.0,
+      "p95": 0.0,
+      "shift_s": 0.0,
+      "samples": 575,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "observable": false,
+      "caught": false
+     },
+     "TT_Door:OB_Door.translation": {
+      "R": 2.3,
+      "p95_strict": 0.2221,
+      "p95": 0.2221,
+      "shift_s": -0.405,
+      "samples": 569,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "TourTimer:TourRig.translation": {
+      "R": 20.7425,
+      "p95_strict": 0.7159,
+      "p95": 0.7159,
+      "shift_s": -0.35,
+      "samples": 541,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "TourTimer:TourRig.rotation": {
+      "R": 1.0,
+      "p95_strict": 158.0779,
+      "p95": 158.0779,
+      "shift_s": 0.219,
+      "samples": 533,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "snake": {
+     "Clock:Head.translation": {
+      "R": 7.5249,
+      "p95_strict": 0.4578,
+      "p95": 0.4579,
+      "shift_s": 2.609,
+      "samples": 573,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "timer-only": {
+     "Clock:Mover.translation": {
+      "R": 4.0942,
+      "p95_strict": 0.4827,
+      "p95": 0.4827,
+      "shift_s": 0.271,
+      "samples": 271,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "touch-still": {
+     "Clock:Box.translation": {
+      "R": 1.0,
+      "p95_strict": 0.6832,
+      "p95": 0.6832,
+      "shift_s": -0.405,
+      "samples": 183,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "turntable": {
+     "Clock:Table.rotation": {
+      "R": 1.0,
+      "p95_strict": 169.5824,
+      "p95": 169.5824,
+      "shift_s": 0.029,
+      "samples": 509,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "wired-script": {
+     "Clock:Pad.translation": {
+      "R": 2.0,
+      "p95_strict": 0.6973,
+      "p95": 0.6973,
+      "shift_s": -0.405,
+      "samples": 181,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "axes-tumble": {
+     "T:Tumble.rotation": {
+      "R": 1.0,
+      "p95_strict": 127.9086,
+      "p95": 123.2096,
+      "shift_s": 3.838,
+      "samples": 509,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "click-loop-spin": {
+     "T:Spin.rotation": {
+      "R": 1.0,
+      "p95_strict": 171.378,
+      "p95": 171.378,
+      "shift_s": -0.335,
+      "samples": 385,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "click-once-asym": {
+     "T:Slide.translation": {
+      "R": 6.3225,
+      "p95_strict": 0.5765,
+      "p95": 0.5765,
+      "shift_s": -0.405,
+      "samples": 183,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "grow-saw": {
+     "T:Grow.scale": {
+      "R": 1.8365,
+      "p95_strict": 0.5428,
+      "p95": 0.5278,
+      "shift_s": 1.6,
+      "samples": 267,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "keys-inside": {
+     "T:Hold.translation": {
+      "R": 4.1231,
+      "p95_strict": 1.0,
+      "p95": 1.0,
+      "shift_s": -0.35,
+      "samples": 242,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "nested-target": {
+     "T:Inner.translation": {
+      "R": 3.9646,
+      "p95_strict": 0.4859,
+      "p95": 0.4792,
+      "shift_s": 0.251,
+      "samples": 327,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "one-clock-two-targets": {
+     "T:Mv.translation": {
+      "R": 3.1496,
+      "p95_strict": 0.9423,
+      "p95": 0.9423,
+      "shift_s": 0.028,
+      "samples": 389,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "observable": true,
+      "caught": true
+     },
+     "T:Rt.rotation": {
+      "R": 1.0,
+      "p95_strict": 161.3249,
+      "p95": 161.3249,
+      "shift_s": 0.028,
+      "samples": 389,
+      "grade": "FAR",
+      "unit": "deg",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "two-buttons": {
+     "TA:A.translation": {
+      "R": 2.5,
+      "p95_strict": 0.5873,
+      "p95": 0.5873,
+      "shift_s": -0.405,
+      "samples": 181,
+      "grade": "FAR",
+      "unit": "fraction of R",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     },
+     "TB:Bx.rotation": {
+      "R": 1.0,
+      "p95_strict": 100.657,
+      "p95": 100.657,
+      "shift_s": -0.405,
+      "samples": 170,
+      "grade": "FAR",
+      "unit": "deg",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "blink-click": {
+     "T:Lamp.visible": {
+      "R": 1.0,
+      "p95_strict": 0.3503,
+      "p95": 0.3503,
+      "shift_s": -0.32,
+      "samples": 177,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "colour-wrap": {
+     "T:Paint.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 1.0,
+      "p95": 1.0,
+      "shift_s": 0.0,
+      "samples": 381,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "fade-and-tint": {
+     "T:M.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.7527,
+      "p95": 0.7527,
+      "shift_s": 2.2,
+      "samples": 509,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "glow-click": {
+     "T:Glow.emissiveFactor": {
+      "R": 1.0,
+      "p95_strict": 0.9048,
+      "p95": 0.9048,
+      "shift_s": -0.345,
+      "samples": 183,
+      "grade": "FAR",
+      "unit": "colour units",
+      "hold": 0.0,
+      "observable": true,
+      "caught": true
+     }
+    },
+    "physical-fade": {
+     "T:P.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.8,
+      "p95": 0.8,
+      "shift_s": 0.0,
+      "samples": 447,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "shared-material": {
+     "T:Same.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.7931,
+      "p95": 0.7931,
+      "shift_s": 0.001,
+      "samples": 267,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "switch-cycle": {
+     "T:x3d_2463.whichChoice#0": {
+      "R": 1.0,
+      "p95_strict": 0.7542,
+      "p95": 0.7352,
+      "shift_s": 0.75,
+      "samples": 389,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "observable": true,
+      "caught": true
+     },
+     "T:x3d_2467.whichChoice#1": {
+      "R": 1.0,
+      "p95_strict": 0.4737,
+      "p95": 0.4576,
+      "shift_s": 0.0,
+      "samples": 389,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "observable": true,
+      "caught": true
+     },
+     "T:x3d_2471.whichChoice#2": {
+      "R": 1.0,
+      "p95_strict": 0.3198,
+      "p95": 0.2725,
+      "shift_s": 0.78,
+      "samples": 389,
+      "grade": "FAR",
+      "unit": "share of samples",
+      "observable": true,
+      "caught": true
+     }
+    },
+    "unlit-tint": {
+     "T:U.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.8503,
+      "p95": 0.8515,
+      "shift_s": 0.05,
+      "samples": 329,
+      "grade": "FAR",
+      "unit": "colour units",
+      "observable": true,
+      "caught": true
+     }
+    }
+   },
+   "caught": "80 of 80 observable channels"
+  },
+  "recordings-wgpu-run1-hue0.json": {
+   "control": null,
+   "rig": {
+    "chromium": "153.0.8010.12",
+    "xite": {
+     "name": "X_ITE",
+     "version": "16.6.0"
+    },
+    "babylon": "x3d.wgpu 42448e5-dirty (x3d-view 0.5.1)"
+   },
+   "scenes": {
+    "ColorInterpolator": {
+     "T:M.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.0005,
+      "p95": 0.0005,
+      "shift_s": 1.6,
+      "samples": 269,
+      "grade": "AGREE",
+      "unit": "colour units"
+     }
+    },
+    "OrientationInterpolator": {
+     "T:X.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.0743,
+      "p95": 0.0703,
+      "shift_s": 0.197,
+      "samples": 269,
+      "grade": "AGREE",
+      "unit": "deg"
+     }
+    },
+    "PositionInterpolator": {
+     "T:X.translation": {
+      "R": 1.7173,
+      "p95_strict": 0.0005,
+      "p95": 0.0005,
+      "shift_s": 0.833,
+      "samples": 269,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "ScalarInterpolator": {
+     "T:M.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.002,
+      "p95": 0.002,
+      "shift_s": 1.227,
+      "samples": 271,
+      "grade": "AGREE",
+      "unit": "colour units"
+     }
+    },
+    "door": {
+     "Timer:Door.translation": {
+      "R": 2.5,
+      "p95_strict": 0.0101,
+      "p95": 0.0101,
+      "shift_s": 0.086,
+      "samples": 229,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     }
+    },
+    "loop-20s": {
+     "Clock:Slider.translation": {
+      "R": 9.99,
+      "p95_strict": 0.0002,
+      "p95": 0.0002,
+      "shift_s": 3.859,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "loops-3-5-7": {
+     "Clock3:Mover3.translation": {
+      "R": 3.9813,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 0.913,
+      "samples": 580,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock5:Turner5.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.2268,
+      "p95": 0.2263,
+      "shift_s": 3.913,
+      "samples": 580,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock7:Grower7.scale": {
+      "R": 1.7286,
+      "p95_strict": 0.0009,
+      "p95": 0.0009,
+      "shift_s": 3.913,
+      "samples": 580,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "near-still": {
+     "Clock:Still.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.0003,
+      "p95": 0.0,
+      "shift_s": 0.29,
+      "samples": 511,
+      "grade": "AGREE",
+      "unit": "deg"
+     }
+    },
+    "probe-list-followers": {
+     "Spin:Spinner.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.1817,
+      "p95": 0.2286,
+      "shift_s": 2.3,
+      "samples": 509,
+      "grade": "AGREE",
+      "unit": "deg"
+     }
+    },
+    "probe-pick-geometry": {
+     "Clock:S0.translation": {
+      "R": 59.92,
+      "p95_strict": 0.0006,
+      "p95": 0.0006,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S0.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.212,
+      "p95": 0.2096,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S1.translation": {
+      "R": 59.92,
+      "p95_strict": 0.0006,
+      "p95": 0.0006,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S2.translation": {
+      "R": 59.92,
+      "p95_strict": 0.0006,
+      "p95": 0.0006,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S2.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.1109,
+      "p95": 0.1094,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S3.translation": {
+      "R": 59.92,
+      "p95_strict": 0.0006,
+      "p95": 0.0006,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S3.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.1437,
+      "p95": 0.1417,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S4.translation": {
+      "R": 59.92,
+      "p95_strict": 0.0006,
+      "p95": 0.0006,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S5.translation": {
+      "R": 59.92,
+      "p95_strict": 0.0006,
+      "p95": 0.0006,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S5.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.0735,
+      "p95": 0.0704,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S8.translation": {
+      "R": 59.92,
+      "p95_strict": 0.0006,
+      "p95": 0.0006,
+      "shift_s": 2.357,
+      "samples": 585,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "probe-pick": {
+     "Clock:S0.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S1.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S1.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.5021,
+      "p95": 0.5005,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S2.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S2.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.2524,
+      "p95": 0.252,
+      "shift_s": 5.918,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S3.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S4.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S4.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.1663,
+      "p95": 0.1654,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S5.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S6.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S6.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.1989,
+      "p95": 0.1968,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "deg"
+     },
+     "Clock:S7.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S8.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S9.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S10.translation": {
+      "R": 15.9947,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S11.translation": {
+      "R": 57.9613,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S12.translation": {
+      "R": 13.9907,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "Clock:S13.translation": {
+      "R": 65.956,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 5.916,
+      "samples": 584,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "probe-switch": {
+     "Timer:Red.whichChoice#0": {
+      "R": 1.0,
+      "p95_strict": 0.0,
+      "p95": 0.0,
+      "shift_s": -0.065,
+      "samples": 243,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "hold": 0.0
+     },
+     "Timer:Green.whichChoice#1": {
+      "R": 1.0,
+      "p95_strict": 0.0,
+      "p95": 0.0,
+      "shift_s": 0.025,
+      "samples": 242,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "hold": 0.0
+     },
+     "Timer:Blue.whichChoice#2": {
+      "R": 1.0,
+      "p95_strict": 0.0,
+      "p95": 0.0,
+      "shift_s": 0.025,
+      "samples": 242,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "hold": 0.0
+     }
+    },
+    "probe-timer": {
+     "T:Ball3.translation": {
+      "R": 3.0,
+      "p95_strict": 0.0065,
+      "p95": 0.0065,
+      "shift_s": 0.134,
+      "samples": 175,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     }
+    },
+    "probe-turn": {
+     "Timer:TurnA.rotation": {
+      "R": 1.0,
+      "p95_strict": 2.2421,
+      "p95": 2.2421,
+      "shift_s": 0.149,
+      "samples": 290,
+      "grade": "NEAR",
+      "unit": "deg",
+      "hold": 0.0
+     },
+     "Timer:TurnB.rotation": {
+      "R": 1.0,
+      "p95_strict": 2.2421,
+      "p95": 2.2421,
+      "shift_s": 0.149,
+      "samples": 290,
+      "grade": "NEAR",
+      "unit": "deg",
+      "hold": 0.0
+     },
+     "Timer:TurnC.rotation": {
+      "R": 1.0,
+      "p95_strict": 2.221,
+      "p95": 2.221,
+      "shift_s": 0.154,
+      "samples": 290,
+      "grade": "NEAR",
+      "unit": "deg",
+      "hold": 0.0
+     },
+     "Timer:MoveD.translation": {
+      "R": 4.4811,
+      "p95_strict": 0.007,
+      "p95": 0.007,
+      "shift_s": 0.149,
+      "samples": 290,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     }
+    },
+    "probe-world": {
+     "Roll:Ball.translation": {
+      "R": 11.592,
+      "p95_strict": 0.0181,
+      "p95": 0.0181,
+      "shift_s": 7.442,
+      "samples": 574,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "probe": {
+     "Timer:A.rotation": {
+      "R": 1.0,
+      "p95_strict": 1.5086,
+      "p95": 1.5086,
+      "shift_s": 0.091,
+      "samples": 176,
+      "grade": "AGREE",
+      "unit": "deg",
+      "hold": 0.0
+     },
+     "Timer:A.translation": {
+      "R": 1.7321,
+      "p95_strict": 0.0141,
+      "p95": 0.0141,
+      "shift_s": 0.093,
+      "samples": 176,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     },
+     "Timer:D.visible": {
+      "R": 1.0,
+      "p95_strict": 0.0,
+      "p95": 0.0,
+      "shift_s": 0.08,
+      "samples": 177,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "hold": 0.0
+     },
+     "Timer:APaint.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.0219,
+      "p95": 0.0219,
+      "shift_s": 0.09,
+      "samples": 176,
+      "grade": "NEAR",
+      "unit": "colour units",
+      "hold": 0.0
+     }
+    },
+    "route-demo": {
+     "SceneTimer:OB_Spinner.rotation": {
+      "R": 1.0,
+      "p95_strict": 7.4268,
+      "p95": 2.5818,
+      "shift_s": 0.659,
+      "samples": 575,
+      "grade": "NEAR",
+      "unit": "deg"
+     },
+     "SceneTimer:OB_Spinner.scale": {
+      "R": 0.001,
+      "p95_strict": 0.0001,
+      "p95": 0.0001,
+      "shift_s": 0.0,
+      "samples": 575,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "TT_Door:OB_Door.translation": {
+      "R": 2.3,
+      "p95_strict": 0.0092,
+      "p95": 0.0092,
+      "shift_s": 0.148,
+      "samples": 564,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     },
+     "TourTimer:TourRig.translation": {
+      "R": 20.7425,
+      "p95_strict": 0.0011,
+      "p95": 0.0011,
+      "shift_s": 0.006,
+      "samples": 541,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     },
+     "TourTimer:TourRig.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.2785,
+      "p95": 0.2785,
+      "shift_s": 0.006,
+      "samples": 541,
+      "grade": "AGREE",
+      "unit": "deg",
+      "hold": 0.0
+     }
+    },
+    "snake": {
+     "Clock:Head.translation": {
+      "R": 7.5249,
+      "p95_strict": 0.004,
+      "p95": 0.004,
+      "shift_s": 2.449,
+      "samples": 574,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "timer-only": {
+     "Clock:Mover.translation": {
+      "R": 4.0942,
+      "p95_strict": 0.0037,
+      "p95": 0.0037,
+      "shift_s": 0.756,
+      "samples": 271,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "touch-still": {
+     "Clock:Box.translation": {
+      "R": 1.0,
+      "p95_strict": 0.0018,
+      "p95": 0.0018,
+      "shift_s": 0.05,
+      "samples": 180,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     }
+    },
+    "turntable": {
+     "Clock:Table.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.2599,
+      "p95": 0.256,
+      "shift_s": 3.711,
+      "samples": 509,
+      "grade": "AGREE",
+      "unit": "deg"
+     }
+    },
+    "wired-script": {
+     "Clock:Pad.translation": {
+      "R": 2.0,
+      "p95_strict": 0.0029,
+      "p95": 0.0029,
+      "shift_s": 0.059,
+      "samples": 178,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     }
+    },
+    "axes-tumble": {
+     "T:Tumble.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.2046,
+      "p95": 0.2095,
+      "shift_s": 0.227,
+      "samples": 509,
+      "grade": "AGREE",
+      "unit": "deg"
+     }
+    },
+    "click-loop-spin": {
+     "T:Spin.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.7444,
+      "p95": 0.7444,
+      "shift_s": 0.063,
+      "samples": 381,
+      "grade": "AGREE",
+      "unit": "deg",
+      "hold": 0.0
+     }
+    },
+    "click-once-asym": {
+     "T:Slide.translation": {
+      "R": 6.3225,
+      "p95_strict": 0.0024,
+      "p95": 0.0024,
+      "shift_s": 0.019,
+      "samples": 182,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     }
+    },
+    "grow-saw": {
+     "T:Grow.scale": {
+      "R": 1.8365,
+      "p95_strict": 0.0039,
+      "p95": 0.0039,
+      "shift_s": 0.238,
+      "samples": 269,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "keys-inside": {
+     "T:Hold.translation": {
+      "R": 4.1231,
+      "p95_strict": 0.0014,
+      "p95": 0.0014,
+      "shift_s": 0.017,
+      "samples": 241,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     }
+    },
+    "nested-target": {
+     "T:Inner.translation": {
+      "R": 3.9646,
+      "p95_strict": 0.0023,
+      "p95": 0.0025,
+      "shift_s": 0.697,
+      "samples": 327,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     }
+    },
+    "one-clock-two-targets": {
+     "T:Mv.translation": {
+      "R": 3.1496,
+      "p95_strict": 0.0011,
+      "p95": 0.0011,
+      "shift_s": 1.563,
+      "samples": 389,
+      "grade": "AGREE",
+      "unit": "fraction of R"
+     },
+     "T:Rt.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.193,
+      "p95": 0.193,
+      "shift_s": 1.563,
+      "samples": 389,
+      "grade": "AGREE",
+      "unit": "deg"
+     }
+    },
+    "two-buttons": {
+     "TA:A.translation": {
+      "R": 2.5,
+      "p95_strict": 0.0037,
+      "p95": 0.0037,
+      "shift_s": 0.043,
+      "samples": 179,
+      "grade": "AGREE",
+      "unit": "fraction of R",
+      "hold": 0.0
+     },
+     "TB:Bx.rotation": {
+      "R": 1.0,
+      "p95_strict": 0.3788,
+      "p95": 0.3788,
+      "shift_s": 0.036,
+      "samples": 168,
+      "grade": "AGREE",
+      "unit": "deg",
+      "hold": 0.0
+     }
+    },
+    "blink-click": {
+     "T:Lamp.visible": {
+      "R": 1.0,
+      "p95_strict": 0.0123,
+      "p95": 0.0123,
+      "shift_s": 0.23,
+      "samples": 163,
+      "grade": "AGREE",
+      "unit": "share of samples",
+      "hold": 0.0
+     }
+    },
+    "colour-wrap": {
+     "T:Paint.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.0097,
+      "p95": 0.0092,
+      "shift_s": 2.643,
+      "samples": 383,
+      "grade": "AGREE",
+      "unit": "colour units"
+     }
+    },
+    "fade-and-tint": {
+     "T:M.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.0015,
+      "p95": 0.0015,
+      "shift_s": 2.403,
+      "samples": 511,
+      "grade": "AGREE",
+      "unit": "colour units"
+     }
+    },
+    "glow-click": {
+     "T:Glow.emissiveFactor": {
+      "R": 1.0,
+      "p95_strict": 0.2358,
+      "p95": 0.2358,
+      "shift_s": 0.106,
+      "samples": 177,
+      "grade": "FAR",
+      "unit": "colour units",
+      "hold": 0.0
+     }
+    },
+    "physical-fade": {
+     "T:P.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.0059,
+      "p95": 0.0044,
+      "shift_s": 1.983,
+      "samples": 447,
+      "grade": "AGREE",
+      "unit": "colour units"
+     }
+    },
+    "shared-material": {
+     "T:Same.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.018,
+      "p95": 0.0177,
+      "shift_s": 0.568,
+      "samples": 265,
+      "grade": "AGREE",
+      "unit": "colour units"
+     }
+    },
+    "switch-cycle": {
+     "T:x3d_2463.whichChoice#0": {
+      "R": 1.0,
+      "p95_strict": 0.0024,
+      "p95": 0.0,
+      "shift_s": 1.245,
+      "samples": 389,
+      "grade": "AGREE",
+      "unit": "share of samples"
+     },
+     "T:x3d_2467.whichChoice#1": {
+      "R": 1.0,
+      "p95_strict": 0.0,
+      "p95": 0.0,
+      "shift_s": 1.25,
+      "samples": 389,
+      "grade": "AGREE",
+      "unit": "share of samples"
+     },
+     "T:x3d_2471.whichChoice#2": {
+      "R": 1.0,
+      "p95_strict": 0.0071,
+      "p95": 0.0051,
+      "shift_s": 1.24,
+      "samples": 391,
+      "grade": "AGREE",
+      "unit": "share of samples"
+     }
+    },
+    "unlit-tint": {
+     "T:U.baseColorFactor": {
+      "R": 1.0,
+      "p95_strict": 0.3661,
+      "p95": 0.3661,
+      "shift_s": 2.198,
+      "samples": 329,
+      "grade": "FAR",
+      "unit": "colour units"
+     }
+    }
+   }
+  }
+ }
+}

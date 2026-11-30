@@ -1,0 +1,70 @@
+{
+ "seed1": {
+  "scenes": 200,
+  "seed": 1,
+  "mutant": null,
+  "dt_ms": 16.666666666666668,
+  "dur_ms": 6000,
+  "samples_compared": 359013,
+  "samples_skipped_near_edges": 904,
+  "scenes_failing": 0,
+  "worst_error_over_tolerance": 0.7434539299033815,
+  "tolerances": {
+   "m_or_colour": 0.0001,
+   "deg": 0.01,
+   "edge_skip_fraction": 0.0001
+  }
+ },
+ "seed2": {
+  "scenes": 200,
+  "seed": 2,
+  "mutant": null,
+  "dt_ms": 16.666666666666668,
+  "dur_ms": 6000,
+  "samples_compared": 362965,
+  "samples_skipped_near_edges": 923,
+  "scenes_failing": 0,
+  "worst_error_over_tolerance": 0.8915653316066141,
+  "tolerances": {
+   "m_or_colour": 0.0001,
+   "deg": 0.01,
+   "edge_skip_fraction": 0.0001
+  }
+ },
+ "mutants_seed1": {
+  "rgb": {
+   "scenes_failing": 88,
+   "caught_of_observable": "88 of 88",
+   "failing_not_observable": 0,
+   "missed": []
+  },
+  "longarc": {
+   "scenes_failing": 37,
+   "caught_of_observable": "37 of 37",
+   "failing_not_observable": 0,
+   "missed": []
+  },
+  "seqnext": {
+   "scenes_failing": 126,
+   "caught_of_observable": "126 of 128",
+   "failing_not_observable": 0,
+   "missed": [
+    "fuzz-094",
+    "fuzz-187"
+   ]
+  },
+  "clickfromload": {
+   "scenes_failing": 110,
+   "caught_of_observable": "110 of 110",
+   "failing_not_observable": 0,
+   "missed": []
+  }
+ },
+ "note": "seqnext misses fuzz-094 and fuzz-187: their sequencer changes value only at a repeated key, where the mutant returns the same value",
+ "commands": [
+  "tools/behaviour_fuzz.py OUT --n 200 --seed 1",
+  "tools/behaviour_fuzz.py OUT --n 200 --seed 2",
+  "tools/behaviour_fuzz.py OUT --n 200 --seed 1 --mutant NAME",
+  "docs/behaviour/scripts/mutants_observable.py OUT"
+ ]
+}

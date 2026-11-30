@@ -1,0 +1,37 @@
+X3D_REQUIRE_GPU=1 cargo test -j 1 --workspace --no-fail-fast -- --test-threads=1   (llvmpipe, Mesa 25.2.8, LLVM 20.1.2; nothing skipped)
+     Running unittests src/lib.rs (target/debug/deps/x3d_render-f90bd4984dc1c175)
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+     Running unittests src/main.rs (target/debug/deps/x3d_view-8aebc3c37ace6083)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+     Running tests/conformance.rs (target/debug/deps/conformance-c843704bff2aecd9)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+     Running tests/golden.rs (target/debug/deps/golden-564575cca02495fb)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+     Running tests/render.rs (target/debug/deps/render-f1102e33ad10a0f2)
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+     Running unittests src/lib.rs (target/debug/deps/x3d_scene-3f35868ef736a8f4)
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+     Running tests/animation.rs (target/debug/deps/animation-e05651691ef7436a)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+     Running tests/behaviour.rs (target/debug/deps/behaviour-7197d5c8e9668037)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+     Running tests/fog_and_pixel_texture.rs (target/debug/deps/fog_and_pixel_texture-8a5aa74c7c9a5733)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+     Running tests/inline_and_textures.rs (target/debug/deps/inline_and_textures-54891f7980afeefc)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+     Running tests/load.rs (target/debug/deps/load-4bbe67372f7de5ae)
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+     Running tests/silent_drops.rs (target/debug/deps/silent_drops-67d28cc3c7d8b193)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+     Running unittests src/lib.rs (target/debug/deps/x3d_web-f01e30c7e11aa47f)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+   Doc-tests x3d_render
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+   Doc-tests x3d_scene
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+   Doc-tests x3d_web
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+total: 148 passed, 0 failed, 0 ignored
+cargo clippy --workspace --all-targets -- -D warnings: clean
+cargo fmt --all --check: clean
+cargo build -p x3d-render --no-default-features: ok

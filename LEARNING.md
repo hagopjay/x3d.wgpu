@@ -89,7 +89,7 @@ know you're done. They're independent; pick what looks fun.
 
 **R1 ✅ Inline** — *done in 0.2.* Read `Loader::inline` and `InlineState`: a `&mut` lent down through each nested load (a reborrow), a stack for cycles, an `Arc<Scene>` cache so a file Inlined twice is parsed once, and `Scene::splice` renumbering LOD groups and light scopes. **Follow-up ★★:** `IMPORT`/`EXPORT` (Giza uses them to wire animations across files); they matter once there are ROUTEs to run.
 
-**R1b ✅ Animation** — *done.* Read `runtime.rs`: `Scene::advance(t)` ticks every TimeSensor, pushes events into a queue, and follows ROUTEs, firing each route at most once per timestamp (X3D's loop breaking). `Changes` tells the renderer what to re-upload. **Follow-ups:** ★★ TouchSensor + picking (G10) so the Gobbler reacts to clicks; ★★★ a `Script` node with a tiny expression language; ★★★ ParticleSystem on the GPU with a compute shader.
+**R1b ✅ Animation** — *done.* Read `runtime.rs`: `Scene::advance(t)` ticks every TimeSensor, pushes events into a queue, and follows ROUTEs, firing each route at most once per timestamp (X3D's loop breaking). `Changes` tells the renderer what to re-upload. **Follow-ups:** ★★ picking (G10) so the viewer feeds `Scene::press`/`release` and the Gobbler reacts to clicks (TouchSensor itself runs: `x3d-view behaviour --click`, `probe.rs`); ★★★ a `Script` node with a tiny expression language; ★★★ ParticleSystem on the GPU with a compute shader.
 
 **R1c ✅ ComposedShader** — *done.* Read `glsl.rs` then `custom.rs`. **Follow-up ★★:** the `shaders --show` output is GLSL 450; ask naga to write it back out as WGSL and read what your shader became.
 

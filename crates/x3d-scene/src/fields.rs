@@ -139,17 +139,36 @@ impl FieldValue for Vec4 {
 }
 
 /// SFRotation is `axisX axisY axisZ angle` (radians), stored as a quaternion.
+/// 🎨 SFRotation is read in f64 and turned into a quaternion *before* it is
+/// rounded to f32. `0 1 0 3.14159265` is just under π, so its quaternion's w
+/// is +1.8e-9 and the shortest arc from identity turns forward; rounded to f32
+/// first, the angle becomes 3.1415927 (just over π), w turns negative and a
+/// shortest-arc slerp spins the other way (found by the behaviour judge).
 impl FieldValue for Quat {
     fn parse_field(s: &str) -> Result<Self, FieldError> {
-        let [x, y, z, angle] = fixed::<4>(s)?;
-        Ok(rotation(Vec3::new(x, y, z), angle))
+        let [x, y, z, angle] = fixed_f64::<4>(s)?;
+        Ok(rotation_f64(glam::DVec3::new(x, y, z), angle))
     }
 }
 
 /// Axis-angle → quaternion, tolerating a zero axis (common in exported files).
 pub fn rotation(axis: Vec3, angle: f32) -> Quat {
-    // 🦀 `try_normalize` returns `Option<Vec3>`: `None` for a zero-length axis.
-    axis.try_normalize().map_or(Quat::IDENTITY, |a| Quat::from_axis_angle(a, angle))
+    rotation_f64(axis.as_dvec3(), f64::from(angle))
+}
+
+/// [`rotation`] from f64 values: the quaternion is computed in f64, then rounded.
+pub fn rotation_f64(axis: glam::DVec3, angle: f64) -> Quat {
+    // 🦀 `try_normalize` returns `Option<DVec3>`: `None` for a zero-length axis.
+    axis.try_normalize().map_or(Quat::IDENTITY, |a| glam::DQuat::from_axis_angle(a, angle).as_quat())
+}
+
+fn doubles(s: &str) -> Result<Vec<f64>, FieldError> {
+    tokens(s).map(|t| t.parse::<f64>().map_err(|_| FieldError::BadNumber(t.to_owned()))).collect()
+}
+
+/// [`fixed`] in f64.
+pub fn fixed_f64<const N: usize>(s: &str) -> Result<[f64; N], FieldError> {
+    <[f64; N]>::try_from(doubles(s)?).map_err(|v| FieldError::WrongCount { expected: N, found: v.len() })
 }
 
 impl FieldValue for Vec<f32> {
@@ -191,7 +210,11 @@ impl FieldValue for f64 {
 /// MFRotation: groups of four (axis x y z, angle).
 impl FieldValue for Vec<Quat> {
     fn parse_field(s: &str) -> Result<Self, FieldError> {
-        Ok(grouped::<4>(s)?.into_iter().map(|[x, y, z, a]| rotation(Vec3::new(x, y, z), a)).collect())
+        let v = doubles(s)?;
+        if v.len() % 4 != 0 {
+            return Err(FieldError::NotAMultiple { group: 4, found: v.len() });
+        }
+        Ok(v.chunks_exact(4).map(|r| rotation_f64(glam::DVec3::new(r[0], r[1], r[2]), r[3])).collect())
     }
 }
 
@@ -245,6 +268,17 @@ mod tests {
     #[test]
     fn zero_axis_rotation_is_identity() {
         assert_eq!(Quat::parse_field("0 0 0 1.57").unwrap(), Quat::IDENTITY);
+    }
+
+    #[test]
+    fn rotations_keep_the_side_of_pi_they_were_written_on() {
+        // 3.14159265 < π < 3.1415927 (its nearest f32): w keeps its sign.
+        let under = Quat::parse_field("0 1 0 3.14159265").unwrap();
+        let over = Quat::parse_field("0 1 0 3.141593").unwrap();
+        assert!(under.w > 0.0 && over.w < 0.0, "{under} {over}");
+        let v: Vec<Quat> = FieldValue::parse_field("0 1 0 0, 0 1 0 3.14159265").unwrap();
+        assert!(v[0].dot(v[1]) > 0.0, "identity → just under π is a forward turn");
+        assert!(Vec::<Quat>::parse_field("0 1 0").is_err());
     }
 
     #[test]
