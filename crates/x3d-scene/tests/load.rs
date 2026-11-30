@@ -116,7 +116,9 @@ fn unsupported_nodes_are_reported_not_dropped_silently() {
          <Shape><Appearance><ImageTexture url='\"a.png\"'/><Material/></Appearance><Box/></Shape>"))
     .unwrap();
     assert_eq!(s.report.unsupported.get("Text"), Some(&1));
-    assert_eq!(s.report.ignored.get("ROUTE from TouchSensor"), Some(&1), "{:?}", s.report.ignored);
+    // A ROUTEd TouchSensor runs, but only from `x3d-view behaviour --click` (no picking): approximated.
+    assert!(s.report.approximated.keys().any(|k| k.starts_with("TouchSensor ")), "{:?}", s.report.approximated);
+    assert_eq!(s.report.stats.routes, 1);
     assert!(s.report.unsupported.keys().any(|k| k.starts_with("ImageTexture")));
     assert_eq!(s.draws.len(), 1, "the box still draws, untextured");
 }

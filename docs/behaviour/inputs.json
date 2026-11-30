@@ -1,0 +1,25 @@
+{
+ "trs": {
+  "from": "/tmp/bfin2 (x3d.loom x3d.export behaviour judge run, X_ITE vs Babylon)",
+  "recordings.json": "4f0bc3c7038a22bdd43416b5e53f732920d65dacec524ae34f096efb182a0144",
+  "behaviour.json": "11e5146210466cc17d3fac3342fff2bf4c579a4e77aec70cf808dc7bef0b0574",
+  "babylon_grades": "/tmp/bfin2/behaviour-judge.json 1da45c999bdc28533ebd5ab0bfb5dc024b32a5f44bdbaaec3fae1018905edc00"
+ },
+ "pointer": {
+  "from": "/tmp/bptr-final (READY)",
+  "recordings.json": "152ec9b5ec187b9300b6e67174bdae9c5aead8c94b8b844dbc205cb74f8e4c36",
+  "behaviour.json": "4b66be8e1ded711e99347fa77d12a6d07f23de9a6561ace4a34cb2add57859e8"
+ },
+ "grader": {
+  "path": "x3d.loom x3d.export/tools/behaviour_judge.py, unmodified",
+  "sha256_final_grades": "181be00398c988967ae14120de9cd05fba6ed1a1b9b8510177502182ab357f44",
+  "sha256_at_first_runs": "9815184fee9676b4369612ffe0df302a4cacd8e00a2c8de91aa13c2ff7e06501",
+  "difference": "181be003\u2026 adds: control runs do not count channels already FAR in the first file graded; grades themselves unchanged. All files here were graded with 181be003\u2026, main run first."
+ },
+ "x3d.wgpu": {
+  "base": "42448e5",
+  "binary": "target/debug/x3d-view (dev profile)",
+  "dt_ms": 16.666666666666668
+ },
+ "rig_of_the_xite_side": "X_ITE 16.6.0 in Chromium 153.0.8010.12 headless (recordings.json)"
+}

@@ -6,6 +6,7 @@
 //! x3d-view render scenes/still_life.x3d --sheet -o sheet.png   # all 6 debug views
 //! x3d-view info   scenes/still_life.x3d            # what was kept / skipped
 //! x3d-view adapters                                # which GPUs wgpu can see
+//! x3d-view behaviour door.x3d --targets Door --dur-ms 4600 --click Button@588   # JSON samples, no GPU
 //! ```
 //!
 //! 🦀 `clap`'s derive API: the CLI *is* these structs. Doc comments become
@@ -122,6 +123,36 @@ enum Command {
         /// Print the translated GLSL 4.50 too.
         #[arg(long)]
         show: bool,
+    },
+    /// Run the animation on a virtual clock and print every sample as JSON
+    /// (the rows the cross-engine behaviour judge grades). Needs no GPU.
+    Behaviour {
+        file: PathBuf,
+        /// Transforms to sample, by DEF (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        targets: Vec<String>,
+        /// Pointer channels: a JSON array (or @file) of objects with `id`,
+        /// `kind` ("mat" or "vis"), `def`, `field` ("baseColorFactor",
+        /// "emissiveFactor", "whichChoice", "visible"), and for a Switch `eq`
+        /// and `childVisible`, for a material `matType`.
+        #[arg(long)]
+        ptr: Option<String>,
+        /// How long to run, in ms after loading.
+        #[arg(long, default_value_t = 5000.0)]
+        dur_ms: f64,
+        /// Sample spacing in ms (60 Hz by default).
+        #[arg(long, default_value_t = 1000.0 / 60.0)]
+        dt_ms: f64,
+        /// A click on the geometry of the node DEFed DEF at MS after loading:
+        /// `DEF@MS`. Repeatable; reaches the TouchSensors beside it.
+        #[arg(long, value_name = "DEF@MS")]
+        click: Vec<String>,
+        /// Write the JSON here (default: stdout).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Also load Inlines marked load='false'.
+        #[arg(long)]
+        load_all_inlines: bool,
     },
     /// List the GPU adapters wgpu can see.
     Adapters {
@@ -540,6 +571,33 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Behaviour { file, targets, ptr, dur_ms, dt_ms, click, output, load_all_inlines } => {
+            if !(dt_ms > 0.0 && dur_ms >= 0.0) {
+                bail!("--dt-ms must be > 0 and --dur-ms ≥ 0");
+            }
+            let opts = LoadOptions { load_all_inlines, ..Default::default() };
+            let mut scene =
+                x3d_scene::load_with(&file, &opts).with_context(|| format!("loading {}", file.display()))?;
+            let ptr = match ptr {
+                None => serde_json::Value::Array(Vec::new()),
+                Some(text) => {
+                    let text = match text.strip_prefix('@') {
+                        Some(path) => std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?,
+                        None => text,
+                    };
+                    serde_json::from_str(&text).context("--ptr is not JSON")?
+                }
+            };
+            let clicks = click.iter().map(|c| parse_click(c)).collect::<Result<Vec<_>>>()?;
+            let targets: Vec<String> = targets.into_iter().filter(|t| !t.is_empty()).collect();
+            let out = behaviour(&mut scene, &targets, &ptr, &clicks, dur_ms, dt_ms)?;
+            let text = serde_json::to_string(&out)?;
+            match output {
+                Some(p) => std::fs::write(&p, text).with_context(|| format!("writing {}", p.display()))?,
+                None => println!("{text}"),
+            }
+            Ok(())
+        }
         Command::Adapters { backend, budget, profile } => {
             let adapters = x3d_render::gpu::list_adapters(backend);
             if adapters.is_empty() {
@@ -557,9 +615,144 @@ fn main() -> Result<()> {
     }
 }
 
+/// `Door@588.2` → a click on `Door` 0.5882 s after loading.
+fn parse_click(spec: &str) -> Result<x3d_scene::probe::Click> {
+    let (group, ms) = spec.rsplit_once('@').context("a click is DEF@MS, e.g. Button@500")?;
+    let ms: f64 = ms.trim().parse().with_context(|| format!("`{ms}` is not a time in ms"))?;
+    if group.is_empty() || !ms.is_finite() || ms < 0.0 {
+        bail!("a click is DEF@MS with MS ≥ 0, got `{spec}`");
+    }
+    Ok(x3d_scene::probe::Click { group: group.to_owned(), at: ms / 1e3 })
+}
+
+/// One pointer-channel spec (behaviour.json's `kind: mat | vis` channels) → a probe.
+fn ptr_probe(p: &serde_json::Value) -> Result<(String, x3d_scene::probe::Probe)> {
+    use x3d_scene::probe::Probe;
+    let s = |k: &str| p.get(k).and_then(serde_json::Value::as_str);
+    let (Some(id), Some(def), Some(field)) = (s("id"), s("def"), s("field")) else {
+        bail!("a --ptr entry needs `id`, `def` and `field`: {p}");
+    };
+    let probe = match s("kind") {
+        Some("mat") => Probe::Material {
+            def: def.to_owned(),
+            emissive: field == "emissiveFactor",
+            unlit: s("matType") == Some("UnlitMaterial"),
+        },
+        Some("vis") => match p.get("eq").and_then(serde_json::Value::as_i64) {
+            Some(eq) => Probe::SwitchChild {
+                def: def.to_owned(),
+                child: i32::try_from(eq)?,
+                child_visible: p.get("childVisible").and_then(serde_json::Value::as_bool).unwrap_or(true),
+            },
+            None => Probe::Visible { def: def.to_owned() },
+        },
+        other => bail!("--ptr kind must be \"mat\" or \"vis\", got {other:?}"),
+    };
+    Ok((id.to_owned(), probe))
+}
+
+/// Record and format as the judge's rows: `{ t: ms, DEF: { translation,
+/// rotation: [x, y, z, angle], quat: [x, y, z, w], scale }, "ptr:ID": { value } }`.
+fn behaviour(
+    scene: &mut x3d_scene::Scene,
+    targets: &[String],
+    ptr: &serde_json::Value,
+    clicks: &[x3d_scene::probe::Click],
+    dur_ms: f64,
+    dt_ms: f64,
+) -> Result<serde_json::Value> {
+    use serde_json::json;
+    use x3d_scene::probe::{Probe, Reading, record};
+    let mut keys: Vec<String> = targets.to_vec();
+    let mut probes: Vec<Probe> = targets.iter().map(|d| Probe::Transform { def: d.clone() }).collect();
+    for p in ptr.as_array().context("--ptr must be a JSON array")? {
+        let (id, probe) = ptr_probe(p)?;
+        keys.push(format!("ptr:{id}"));
+        probes.push(probe);
+    }
+    let rec = record(scene, &probes, clicks, dur_ms / 1e3, dt_ms / 1e3);
+    let samples: Vec<serde_json::Value> = (rec.times.iter().zip(&rec.rows))
+        .map(|(t, row)| {
+            let mut o = serde_json::Map::new();
+            o.insert("t".into(), json!(t * 1e3));
+            for (key, r) in keys.iter().zip(row) {
+                let v = match r {
+                    Some(Reading::Trs { translation: a, rotation: q, scale: s }) => {
+                        let (axis, angle) = q.to_axis_angle();
+                        json!({ "translation": a.to_array(), "rotation": [axis.x, axis.y, axis.z, angle],
+                                "quat": q.to_array(), "scale": s.to_array() })
+                    }
+                    Some(r) => json!({ "value": r.values() }),
+                    None => continue,
+                };
+                o.insert(key.clone(), v);
+            }
+            serde_json::Value::Object(o)
+        })
+        .collect();
+    // A probe that never read anything: its DEF is not an event-graph node of that kind.
+    let missing: Vec<&String> =
+        keys.iter().enumerate().filter(|(i, _)| rec.rows.iter().all(|r| r[*i].is_none())).map(|(_, k)| k).collect();
+    let names = &scene.animation.names;
+    let r = &scene.report;
+    Ok(json!({
+        "schema": "x3d-wgpu-behaviour/1",
+        "engine": "x3d.wgpu",
+        "version": env!("CARGO_PKG_VERSION"),
+        "clock": "virtual: sample k at exactly k·dt after load; each click at its exact time (press, then release)",
+        "dt_ms": dt_ms,
+        "dur_ms": dur_ms,
+        "samples": samples,
+        "clicks": rec.clicks.iter().map(|c| c.at * 1e3).collect::<Vec<_>>(),
+        "delivered": rec.clicks.iter().map(|c| json!({ "group": c.group, "at_ms": c.at * 1e3,
+            "sensors": c.sensors.iter().map(|&i| names[i as usize].as_str()).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+        "missing": missing,
+        "routes": r.stats.routes,
+        "report": { "ignored": r.ignored, "approximated": r.approximated, "unsupported": r.unsupported },
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicks_parse() {
+        let c = parse_click("Door@588.25").unwrap();
+        assert_eq!((c.group.as_str(), c.at), ("Door", 0.58825));
+        assert!(parse_click("Door").is_err());
+        assert!(parse_click("@5").is_err());
+        assert!(parse_click("Door@-1").is_err());
+    }
+
+    #[test]
+    fn behaviour_rows_have_the_judge_shape() {
+        let mut scene = x3d_scene::parse_str(
+            "<X3D><Scene><Transform DEF='Box'><TouchSensor DEF='T'/><Shape><Appearance><Material DEF='M'/>
+             </Appearance><Box/></Shape></Transform>
+             <TimeSensor DEF='C' cycleInterval='1'/><PositionInterpolator DEF='P' key='0 1' keyValue='0 0 0 1 0 0'/>
+             <ScalarInterpolator DEF='F' key='0 1' keyValue='0 1'/>
+             <ROUTE fromNode='T' fromField='touchTime' toNode='C' toField='startTime'/>
+             <ROUTE fromNode='C' fromField='fraction_changed' toNode='P' toField='set_fraction'/>
+             <ROUTE fromNode='C' fromField='fraction_changed' toNode='F' toField='set_fraction'/>
+             <ROUTE fromNode='F' fromField='value_changed' toNode='M' toField='transparency'/>
+             <ROUTE fromNode='P' fromField='value_changed' toNode='Box' toField='translation'/></Scene></X3D>",
+        )
+        .unwrap();
+        let ptr = serde_json::json!([{ "id": "M.baseColorFactor", "kind": "mat", "def": "M",
+                                       "field": "baseColorFactor", "matType": "Material" }]);
+        let clicks = [parse_click("Box@500").unwrap()];
+        let out = behaviour(&mut scene, &["Box".into(), "Nope".into()], &ptr, &clicks, 1000.0, 250.0).unwrap();
+        let rows = out["samples"].as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[3]["t"], 750.0);
+        assert_eq!(rows[3]["Box"]["translation"][0], 0.25);
+        assert_eq!(rows[3]["Box"]["quat"], serde_json::json!([0.0, 0.0, 0.0, 1.0]));
+        assert_eq!(rows[3]["ptr:M.baseColorFactor"]["value"][3], 0.75);
+        assert_eq!(out["clicks"], serde_json::json!([500.0]));
+        assert_eq!(out["delivered"][0]["sensors"], serde_json::json!(["T"]));
+        assert_eq!(out["missing"], serde_json::json!(["Nope"]));
+    }
 
     #[test]
     fn sizes_parse() {

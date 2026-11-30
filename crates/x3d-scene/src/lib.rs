@@ -30,6 +30,7 @@ pub mod error;
 pub mod fields;
 pub mod geometry;
 mod parse;
+pub mod probe;
 pub mod report;
 pub mod runtime;
 pub mod scene;

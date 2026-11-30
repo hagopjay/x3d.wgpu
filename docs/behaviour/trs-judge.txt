@@ -1,0 +1,338 @@
+recordings-wgpu.json main {'AGREE': 58, 'NEAR': 8}
+  OrientationInterpolator T:X.rotation                       AGREE  p95 0.0818 deg shift 0.953 hold -
+  PositionInterpolator T:X.translation                    AGREE  p95 0.0004 fraction of R shift 1.546 hold -
+  door             Timer:Door.translation             AGREE  p95 0.0053 fraction of R shift 0.065 hold 0.0
+  loop-20s         Clock:Slider.translation           AGREE  p95 0.0002 fraction of R shift 8.626 hold -
+  loops-3-5-7      Clock3:Mover3.translation          AGREE  p95 0.0009 fraction of R shift 1.56 hold -
+  loops-3-5-7      Clock5:Turner5.rotation            AGREE  p95 0.1013 deg shift 4.56 hold -
+  loops-3-5-7      Clock7:Grower7.scale               AGREE  p95 0.0004 fraction of R shift 6.56 hold -
+  near-still       Clock:Still.rotation               AGREE  p95 0.0 deg shift 0.0 hold -
+  probe-list-followers Spin:Spinner.rotation              AGREE  p95 0.1359 deg shift 1.978 hold -
+  probe-pick-geometry Clock:S0.translation               AGREE  p95 0.0005 fraction of R shift 3.378 hold -
+  probe-pick-geometry Clock:S0.rotation                  AGREE  p95 0.1542 deg shift 3.378 hold -
+  probe-pick-geometry Clock:S1.translation               AGREE  p95 0.0005 fraction of R shift 3.378 hold -
+  probe-pick-geometry Clock:S2.translation               AGREE  p95 0.0005 fraction of R shift 3.378 hold -
+  probe-pick-geometry Clock:S2.rotation                  AGREE  p95 0.0836 deg shift 3.378 hold -
+  probe-pick-geometry Clock:S3.translation               AGREE  p95 0.0005 fraction of R shift 3.378 hold -
+  probe-pick-geometry Clock:S3.rotation                  AGREE  p95 0.1039 deg shift 3.378 hold -
+  probe-pick-geometry Clock:S4.translation               AGREE  p95 0.0005 fraction of R shift 3.378 hold -
+  probe-pick-geometry Clock:S5.translation               AGREE  p95 0.0005 fraction of R shift 3.378 hold -
+  probe-pick-geometry Clock:S5.rotation                  AGREE  p95 0.0569 deg shift 3.376 hold -
+  probe-pick-geometry Clock:S8.translation               AGREE  p95 0.0005 fraction of R shift 3.378 hold -
+  probe-pick       Clock:S0.translation               AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S1.translation               AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S1.rotation                  AGREE  p95 0.2529 deg shift 5.565 hold -
+  probe-pick       Clock:S2.translation               AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S2.rotation                  AGREE  p95 0.1337 deg shift 5.565 hold -
+  probe-pick       Clock:S3.translation               AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S4.translation               AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S4.rotation                  AGREE  p95 0.084 deg shift 5.565 hold -
+  probe-pick       Clock:S5.translation               AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S6.translation               AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S6.rotation                  AGREE  p95 0.1007 deg shift 5.565 hold -
+  probe-pick       Clock:S7.translation               AGREE  p95 0.0015 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S8.translation               AGREE  p95 0.0015 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S9.translation               AGREE  p95 0.0015 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S10.translation              AGREE  p95 0.0015 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S11.translation              AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S12.translation              AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S13.translation              AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-timer      T:Ball3.translation                AGREE  p95 0.0089 fraction of R shift 0.143 hold 0.0
+  probe-turn       Timer:TurnA.rotation               NEAR   p95 2.7725 deg shift 0.085 hold 0.0
+  probe-turn       Timer:TurnB.rotation               NEAR   p95 2.7724 deg shift 0.085 hold 0.0
+  probe-turn       Timer:TurnC.rotation               NEAR   p95 2.3042 deg shift 0.08 hold 0.0
+  probe-turn       Timer:MoveD.translation            AGREE  p95 0.0086 fraction of R shift 0.085 hold 0.0
+  probe-world      Roll:Ball.translation              NEAR   p95 0.0205 fraction of R shift 7.011 hold -
+  probe            Timer:A.rotation                   NEAR   p95 2.4894 deg shift 0.039 hold 0.0
+  probe            Timer:A.translation                NEAR   p95 0.0217 fraction of R shift 0.04 hold 0.0
+  route-demo       SceneTimer:OB_Spinner.rotation     AGREE  p95 0.6697 deg shift 1.076 hold -
+  route-demo       SceneTimer:OB_Spinner.scale        AGREE  p95 0.0001 fraction of R shift 0.0 hold -
+  route-demo       TT_Door:OB_Door.translation        NEAR   p95 0.0746 fraction of R shift 0.201 hold 0.0
+  route-demo       TourTimer:TourRig.translation      AGREE  p95 0.0006 fraction of R shift 0.01 hold 0.0
+  route-demo       TourTimer:TourRig.rotation         AGREE  p95 0.1179 deg shift 0.01 hold 0.0
+  snake            Clock:Head.translation             AGREE  p95 0.0015 fraction of R shift 3.95 hold -
+  timer-only       Clock:Mover.translation            AGREE  p95 0.0011 fraction of R shift 0.97 hold -
+  touch-still      Clock:Box.translation              AGREE  p95 0.0016 fraction of R shift 0.019 hold 0.0
+  turntable        Clock:Table.rotation               AGREE  p95 0.151 deg shift 1.754 hold -
+  wired-script     Clock:Pad.translation              NEAR   p95 0.0294 fraction of R shift 0.203 hold 0.0
+  axes-tumble      T:Tumble.rotation                  AGREE  p95 0.2192 deg shift 0.306 hold -
+  click-loop-spin  T:Spin.rotation                    AGREE  p95 0.3973 deg shift 0.019 hold 0.0
+  click-once-asym  T:Slide.translation                AGREE  p95 0.0005 fraction of R shift 0.021 hold 0.0
+  grow-saw         T:Grow.scale                       AGREE  p95 0.0041 fraction of R shift 1.713 hold -
+  keys-inside      T:Hold.translation                 AGREE  p95 0.0016 fraction of R shift 0.051 hold 0.0
+  nested-target    T:Inner.translation                AGREE  p95 0.002 fraction of R shift 1.103 hold -
+  one-clock-two-targets T:Mv.translation                   AGREE  p95 0.0018 fraction of R shift 2.507 hold -
+  one-clock-two-targets T:Rt.rotation                      AGREE  p95 0.3053 deg shift 2.507 hold -
+  two-buttons      TA:A.translation                   AGREE  p95 0.003 fraction of R shift 0.022 hold 0.0
+  two-buttons      TB:Bx.rotation                     AGREE  p95 0.4316 deg shift 0.044 hold 0.0
+recordings-wgpu-reverse.json reverse {'FAR': 49, 'AGREE': 15, 'NEAR': 2}
+   caught 48 of 48 observable channels
+  OrientationInterpolator T:X.rotation                       FAR    p95 40.1165 deg shift 1.92 hold -
+  PositionInterpolator T:X.translation                    FAR    p95 0.4704 fraction of R shift 0.579 hold -
+  door             Timer:Door.translation             AGREE  p95 0.0053 fraction of R shift 0.065 hold 0.0
+  loop-20s         Clock:Slider.translation           AGREE  p95 0.0002 fraction of R shift 8.626 hold -
+  loops-3-5-7      Clock3:Mover3.translation          AGREE  p95 0.0009 fraction of R shift 1.56 hold -
+  loops-3-5-7      Clock5:Turner5.rotation            FAR    p95 169.1734 deg shift 1.71 hold -
+  loops-3-5-7      Clock7:Grower7.scale               AGREE  p95 0.0004 fraction of R shift 6.56 hold -
+  near-still       Clock:Still.rotation               AGREE  p95 0.0001 deg shift 1.62 hold -
+  probe-list-followers Spin:Spinner.rotation              FAR    p95 168.0495 deg shift 0.11 hold -
+  probe-pick-geometry Clock:S0.translation               FAR    p95 0.4658 fraction of R shift 9.391 hold -
+  probe-pick-geometry Clock:S0.rotation                  FAR    p95 159.9684 deg shift 9.393 hold -
+  probe-pick-geometry Clock:S1.translation               FAR    p95 0.4658 fraction of R shift 9.391 hold -
+  probe-pick-geometry Clock:S2.translation               FAR    p95 0.4658 fraction of R shift 9.391 hold -
+  probe-pick-geometry Clock:S2.rotation                  FAR    p95 79.9539 deg shift 9.391 hold -
+  probe-pick-geometry Clock:S3.translation               FAR    p95 0.4658 fraction of R shift 9.391 hold -
+  probe-pick-geometry Clock:S3.rotation                  FAR    p95 106.6456 deg shift 9.393 hold -
+  probe-pick-geometry Clock:S4.translation               FAR    p95 0.4658 fraction of R shift 9.391 hold -
+  probe-pick-geometry Clock:S5.translation               FAR    p95 0.4658 fraction of R shift 9.391 hold -
+  probe-pick-geometry Clock:S5.rotation                  FAR    p95 53.3026 deg shift 9.391 hold -
+  probe-pick-geometry Clock:S8.translation               FAR    p95 0.4658 fraction of R shift 9.391 hold -
+  probe-pick       Clock:S0.translation               FAR    p95 0.4658 fraction of R shift 11.208 hold -
+  probe-pick       Clock:S1.translation               FAR    p95 0.4658 fraction of R shift 11.208 hold -
+  probe-pick       Clock:S1.rotation                  FAR    p95 160.0706 deg shift 11.808 hold -
+  probe-pick       Clock:S2.translation               FAR    p95 0.4658 fraction of R shift 11.208 hold -
+  probe-pick       Clock:S2.rotation                  FAR    p95 79.9664 deg shift 11.208 hold -
+  probe-pick       Clock:S3.translation               FAR    p95 0.4658 fraction of R shift 11.208 hold -
+  probe-pick       Clock:S4.translation               FAR    p95 0.4658 fraction of R shift 11.208 hold -
+  probe-pick       Clock:S4.rotation                  FAR    p95 53.3109 deg shift 11.208 hold -
+  probe-pick       Clock:S5.translation               FAR    p95 0.4658 fraction of R shift 11.208 hold -
+  probe-pick       Clock:S6.translation               FAR    p95 0.4658 fraction of R shift 11.208 hold -
+  probe-pick       Clock:S6.rotation                  FAR    p95 63.9731 deg shift 11.208 hold -
+  probe-pick       Clock:S7.translation               AGREE  p95 0.0015 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S8.translation               AGREE  p95 0.0015 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S9.translation               AGREE  p95 0.0015 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S10.translation              AGREE  p95 0.0015 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S11.translation              FAR    p95 0.4658 fraction of R shift 11.208 hold -
+  probe-pick       Clock:S12.translation              FAR    p95 0.4658 fraction of R shift 11.208 hold -
+  probe-pick       Clock:S13.translation              FAR    p95 0.4658 fraction of R shift 11.208 hold -
+  probe-timer      T:Ball3.translation                FAR    p95 1.0 fraction of R shift -0.35 hold 0.0
+  probe-turn       Timer:TurnA.rotation               NEAR   p95 2.7725 deg shift 0.085 hold 0.0
+  probe-turn       Timer:TurnB.rotation               NEAR   p95 2.7721 deg shift 0.085 hold 0.0
+  probe-turn       Timer:TurnC.rotation               FAR    p95 166.9499 deg shift 0.1 hold 0.0
+  probe-turn       Timer:MoveD.translation            AGREE  p95 0.0086 fraction of R shift 0.085 hold 0.0
+  probe-world      Roll:Ball.translation              FAR    p95 0.4729 fraction of R shift 2.683 hold -
+  probe            Timer:A.rotation                   FAR    p95 68.7549 deg shift -0.18 hold 0.0
+  probe            Timer:A.translation                FAR    p95 0.5342 fraction of R shift 0.351 hold 0.0
+  route-demo       SceneTimer:OB_Spinner.rotation     FAR    p95 171.3362 deg shift 1.899 hold -
+  route-demo       SceneTimer:OB_Spinner.scale        AGREE  p95 0.0001 fraction of R shift 0.0 hold -
+  route-demo       TT_Door:OB_Door.translation        FAR    p95 1.0 fraction of R shift -0.35 hold 0.0
+  route-demo       TourTimer:TourRig.translation      FAR    p95 0.5875 fraction of R shift -0.35 hold 0.0
+  route-demo       TourTimer:TourRig.rotation         FAR    p95 163.0486 deg shift 0.037 hold 0.0
+  snake            Clock:Head.translation             FAR    p95 0.2749 fraction of R shift 0.863 hold -
+  timer-only       Clock:Mover.translation            AGREE  p95 0.0011 fraction of R shift 0.97 hold -
+  touch-still      Clock:Box.translation              FAR    p95 1.0 fraction of R shift -0.35 hold 0.0
+  turntable        Clock:Table.rotation               AGREE  p95 0.151 deg shift 1.754 hold -
+  wired-script     Clock:Pad.translation              FAR    p95 1.0 fraction of R shift -0.35 hold 0.0
+  axes-tumble      T:Tumble.rotation                  FAR    p95 72.3033 deg shift 3.096 hold -
+  click-loop-spin  T:Spin.rotation                    FAR    p95 166.7066 deg shift -0.215 hold 0.0
+  click-once-asym  T:Slide.translation                FAR    p95 0.9621 fraction of R shift -0.35 hold 0.0
+  grow-saw         T:Grow.scale                       AGREE  p95 0.0041 fraction of R shift 1.713 hold -
+  keys-inside      T:Hold.translation                 FAR    p95 1.0 fraction of R shift -0.35 hold 0.0
+  nested-target    T:Inner.translation                AGREE  p95 0.002 fraction of R shift 1.103 hold -
+  one-clock-two-targets T:Mv.translation                   FAR    p95 0.4697 fraction of R shift 1.069 hold -
+  one-clock-two-targets T:Rt.rotation                      FAR    p95 80.2005 deg shift 1.069 hold -
+  two-buttons      TA:A.translation                   FAR    p95 1.0 fraction of R shift -0.35 hold 0.0
+  two-buttons      TB:Bx.rotation                     FAR    p95 143.2394 deg shift -0.35 hold 0.0
+recordings-wgpu-speed2.json speed2 {'FAR': 64, 'AGREE': 2}
+   caught 64 of 64 observable channels
+  OrientationInterpolator T:X.rotation                       FAR    p95 39.9095 deg shift 1.949 hold -
+  PositionInterpolator T:X.translation                    FAR    p95 0.4722 fraction of R shift 0.549 hold -
+  door             Timer:Door.translation             FAR    p95 0.8808 fraction of R shift 0.378 hold 0.0
+  loop-20s         Clock:Slider.translation           FAR    p95 0.7041 fraction of R shift 10.741 hold -
+  loops-3-5-7      Clock3:Mover3.translation          FAR    p95 0.7112 fraction of R shift 0.401 hold -
+  loops-3-5-7      Clock5:Turner5.rotation            FAR    p95 166.2296 deg shift 2.301 hold -
+  loops-3-5-7      Clock7:Grower7.scale               FAR    p95 0.7099 fraction of R shift 2.233 hold -
+  near-still       Clock:Still.rotation               AGREE  p95 0.0001 deg shift 1.877 hold -
+  probe-list-followers Spin:Spinner.rotation              FAR    p95 168.8398 deg shift 3.956 hold -
+  probe-pick-geometry Clock:S0.translation               FAR    p95 0.4532 fraction of R shift 9.358 hold -
+  probe-pick-geometry Clock:S0.rotation                  FAR    p95 154.7619 deg shift 9.058 hold -
+  probe-pick-geometry Clock:S1.translation               FAR    p95 0.4532 fraction of R shift 9.358 hold -
+  probe-pick-geometry Clock:S2.translation               FAR    p95 0.4532 fraction of R shift 9.358 hold -
+  probe-pick-geometry Clock:S2.rotation                  FAR    p95 77.7924 deg shift 9.358 hold -
+  probe-pick-geometry Clock:S3.translation               FAR    p95 0.4532 fraction of R shift 9.358 hold -
+  probe-pick-geometry Clock:S3.rotation                  FAR    p95 103.6226 deg shift 9.353 hold -
+  probe-pick-geometry Clock:S4.translation               FAR    p95 0.4532 fraction of R shift 9.358 hold -
+  probe-pick-geometry Clock:S5.translation               FAR    p95 0.4532 fraction of R shift 9.358 hold -
+  probe-pick-geometry Clock:S5.rotation                  FAR    p95 51.8616 deg shift 9.358 hold -
+  probe-pick-geometry Clock:S8.translation               FAR    p95 0.4532 fraction of R shift 9.358 hold -
+  probe-pick       Clock:S0.translation               FAR    p95 0.4529 fraction of R shift 11.537 hold -
+  probe-pick       Clock:S1.translation               FAR    p95 0.4529 fraction of R shift 11.537 hold -
+  probe-pick       Clock:S1.rotation                  FAR    p95 154.6746 deg shift 11.363 hold -
+  probe-pick       Clock:S2.translation               FAR    p95 0.4529 fraction of R shift 11.537 hold -
+  probe-pick       Clock:S2.rotation                  FAR    p95 77.7396 deg shift 11.537 hold -
+  probe-pick       Clock:S3.translation               FAR    p95 0.4529 fraction of R shift 11.537 hold -
+  probe-pick       Clock:S4.translation               FAR    p95 0.4529 fraction of R shift 11.537 hold -
+  probe-pick       Clock:S4.rotation                  FAR    p95 51.8264 deg shift 11.537 hold -
+  probe-pick       Clock:S5.translation               FAR    p95 0.4529 fraction of R shift 11.537 hold -
+  probe-pick       Clock:S6.translation               FAR    p95 0.4529 fraction of R shift 11.537 hold -
+  probe-pick       Clock:S6.rotation                  FAR    p95 62.1917 deg shift 11.537 hold -
+  probe-pick       Clock:S7.translation               FAR    p95 0.6754 fraction of R shift 0.601 hold -
+  probe-pick       Clock:S8.translation               FAR    p95 0.6754 fraction of R shift 0.601 hold -
+  probe-pick       Clock:S9.translation               FAR    p95 0.6754 fraction of R shift 0.601 hold -
+  probe-pick       Clock:S10.translation              FAR    p95 0.6754 fraction of R shift 0.601 hold -
+  probe-pick       Clock:S11.translation              FAR    p95 0.4529 fraction of R shift 11.537 hold -
+  probe-pick       Clock:S12.translation              FAR    p95 0.4529 fraction of R shift 11.537 hold -
+  probe-pick       Clock:S13.translation              FAR    p95 0.4529 fraction of R shift 11.537 hold -
+  probe-timer      T:Ball3.translation                FAR    p95 0.3509 fraction of R shift 0.356 hold 0.0
+  probe-turn       Timer:TurnA.rotation               FAR    p95 140.8171 deg shift 0.405 hold 0.0
+  probe-turn       Timer:TurnB.rotation               FAR    p95 140.817 deg shift 0.405 hold 0.0
+  probe-turn       Timer:TurnC.rotation               FAR    p95 93.8777 deg shift 0.405 hold 0.0
+  probe-turn       Timer:MoveD.translation            FAR    p95 0.4377 fraction of R shift 0.405 hold 0.0
+  probe-world      Roll:Ball.translation              FAR    p95 0.4863 fraction of R shift 2.61 hold -
+  probe            Timer:A.rotation                   FAR    p95 88.7243 deg shift 0.385 hold 0.0
+  probe            Timer:A.translation                FAR    p95 0.6018 fraction of R shift 0.385 hold 0.0
+  route-demo       SceneTimer:OB_Spinner.rotation     FAR    p95 171.7039 deg shift 1.709 hold -
+  route-demo       SceneTimer:OB_Spinner.scale        AGREE  p95 0.0001 fraction of R shift 0.0 hold -
+  route-demo       TT_Door:OB_Door.translation        FAR    p95 0.1577 fraction of R shift 0.405 hold 0.0
+  route-demo       TourTimer:TourRig.translation      FAR    p95 0.8153 fraction of R shift -0.35 hold 0.0
+  route-demo       TourTimer:TourRig.rotation         FAR    p95 165.2409 deg shift -0.001 hold 0.0
+  snake            Clock:Head.translation             FAR    p95 0.7537 fraction of R shift 5.603 hold -
+  timer-only       Clock:Mover.translation            FAR    p95 0.7042 fraction of R shift 0.17 hold -
+  touch-still      Clock:Box.translation              FAR    p95 0.2902 fraction of R shift 0.37 hold 0.0
+  turntable        Clock:Table.rotation               FAR    p95 126.8225 deg shift 2.213 hold -
+  wired-script     Clock:Pad.translation              FAR    p95 0.3778 fraction of R shift 0.375 hold 0.0
+  axes-tumble      T:Tumble.rotation                  FAR    p95 96.0027 deg shift 2.3 hold -
+  click-loop-spin  T:Spin.rotation                    FAR    p95 151.9141 deg shift 0.051 hold 0.0
+  click-once-asym  T:Slide.translation                FAR    p95 0.3773 fraction of R shift 0.379 hold 0.0
+  grow-saw         T:Grow.scale                       FAR    p95 0.5057 fraction of R shift 0.671 hold -
+  keys-inside      T:Hold.translation                 FAR    p95 0.411 fraction of R shift 0.39 hold 0.0
+  nested-target    T:Inner.translation                FAR    p95 0.5372 fraction of R shift 2.161 hold -
+  one-clock-two-targets T:Mv.translation                   FAR    p95 0.4738 fraction of R shift 2.494 hold -
+  one-clock-two-targets T:Rt.rotation                      FAR    p95 80.9016 deg shift 2.494 hold -
+  two-buttons      TA:A.translation                   FAR    p95 0.2208 fraction of R shift 0.36 hold 0.0
+  two-buttons      TB:Bx.rotation                     FAR    p95 41.177 deg shift 0.405 hold 0.0
+recordings-wgpu-nostart.json nostart {'FAR': 64, 'AGREE': 2}
+   caught 64 of 64 observable channels
+  OrientationInterpolator T:X.rotation                       FAR    p95 80.0775 deg shift 0.867 hold -
+  PositionInterpolator T:X.translation                    FAR    p95 0.9397 fraction of R shift 0.01 hold -
+  door             Timer:Door.translation             FAR    p95 1.0 fraction of R shift -0.35 hold 0.0
+  loop-20s         Clock:Slider.translation           FAR    p95 0.4705 fraction of R shift 0.941 hold -
+  loops-3-5-7      Clock3:Mover3.translation          FAR    p95 0.9405 fraction of R shift 1.259 hold -
+  loops-3-5-7      Clock5:Turner5.rotation            FAR    p95 166.2169 deg shift 1.767 hold -
+  loops-3-5-7      Clock7:Grower7.scale               FAR    p95 0.9486 fraction of R shift 0.001 hold -
+  near-still       Clock:Still.rotation               AGREE  p95 0.0003 deg shift 0.02 hold -
+  probe-list-followers Spin:Spinner.rotation              FAR    p95 168.9284 deg shift 3.7 hold -
+  probe-pick-geometry Clock:S0.translation               FAR    p95 0.9008 fraction of R shift 2.968 hold -
+  probe-pick-geometry Clock:S0.rotation                  FAR    p95 162.8297 deg shift 9.86 hold -
+  probe-pick-geometry Clock:S1.translation               FAR    p95 0.9008 fraction of R shift 2.968 hold -
+  probe-pick-geometry Clock:S2.translation               FAR    p95 0.9008 fraction of R shift 2.968 hold -
+  probe-pick-geometry Clock:S2.rotation                  FAR    p95 154.633 deg shift 2.969 hold -
+  probe-pick-geometry Clock:S3.translation               FAR    p95 0.9008 fraction of R shift 2.968 hold -
+  probe-pick-geometry Clock:S3.rotation                  FAR    p95 168.5451 deg shift 0.998 hold -
+  probe-pick-geometry Clock:S4.translation               FAR    p95 0.9008 fraction of R shift 2.968 hold -
+  probe-pick-geometry Clock:S5.translation               FAR    p95 0.9008 fraction of R shift 2.968 hold -
+  probe-pick-geometry Clock:S5.rotation                  FAR    p95 103.0791 deg shift 2.968 hold -
+  probe-pick-geometry Clock:S8.translation               FAR    p95 0.9008 fraction of R shift 2.968 hold -
+  probe-pick       Clock:S0.translation               FAR    p95 0.9001 fraction of R shift 5.148 hold -
+  probe-pick       Clock:S1.translation               FAR    p95 0.9001 fraction of R shift 5.148 hold -
+  probe-pick       Clock:S1.rotation                  FAR    p95 162.3861 deg shift 0.15 hold -
+  probe-pick       Clock:S2.translation               FAR    p95 0.9001 fraction of R shift 5.148 hold -
+  probe-pick       Clock:S2.rotation                  FAR    p95 154.5249 deg shift 5.149 hold -
+  probe-pick       Clock:S3.translation               FAR    p95 0.9001 fraction of R shift 5.148 hold -
+  probe-pick       Clock:S4.translation               FAR    p95 0.9001 fraction of R shift 5.148 hold -
+  probe-pick       Clock:S4.rotation                  FAR    p95 103.0073 deg shift 5.148 hold -
+  probe-pick       Clock:S5.translation               FAR    p95 0.9001 fraction of R shift 5.148 hold -
+  probe-pick       Clock:S6.translation               FAR    p95 0.9001 fraction of R shift 5.148 hold -
+  probe-pick       Clock:S6.rotation                  FAR    p95 123.6087 deg shift 5.148 hold -
+  probe-pick       Clock:S7.translation               FAR    p95 0.8996 fraction of R shift 11.867 hold -
+  probe-pick       Clock:S8.translation               FAR    p95 0.8996 fraction of R shift 11.867 hold -
+  probe-pick       Clock:S9.translation               FAR    p95 0.8996 fraction of R shift 11.867 hold -
+  probe-pick       Clock:S10.translation              FAR    p95 0.8996 fraction of R shift 11.867 hold -
+  probe-pick       Clock:S11.translation              FAR    p95 0.9001 fraction of R shift 5.148 hold -
+  probe-pick       Clock:S12.translation              FAR    p95 0.9001 fraction of R shift 5.148 hold -
+  probe-pick       Clock:S13.translation              FAR    p95 0.9001 fraction of R shift 5.148 hold -
+  probe-timer      T:Ball3.translation                FAR    p95 0.6432 fraction of R shift -0.405 hold 0.0
+  probe-turn       Timer:TurnA.rotation               FAR    p95 167.6655 deg shift -0.296 hold 0.0
+  probe-turn       Timer:TurnB.rotation               FAR    p95 167.6655 deg shift -0.296 hold 0.0
+  probe-turn       Timer:TurnC.rotation               FAR    p95 163.9309 deg shift -0.18 hold 0.0
+  probe-turn       Timer:MoveD.translation            FAR    p95 0.9639 fraction of R shift -0.346 hold 0.0
+  probe-world      Roll:Ball.translation              FAR    p95 0.9609 fraction of R shift 0.03 hold -
+  probe            Timer:A.rotation                   FAR    p95 131.3344 deg shift -0.346 hold 0.0
+  probe            Timer:A.translation                FAR    p95 0.9122 fraction of R shift -0.326 hold 0.0
+  route-demo       SceneTimer:OB_Spinner.rotation     FAR    p95 175.3741 deg shift 0.614 hold -
+  route-demo       SceneTimer:OB_Spinner.scale        AGREE  p95 0.0 fraction of R shift 0.0 hold -
+  route-demo       TT_Door:OB_Door.translation        FAR    p95 0.1294 fraction of R shift -0.405 hold 0.0
+  route-demo       TourTimer:TourRig.translation      FAR    p95 0.7159 fraction of R shift -0.35 hold 0.0
+  route-demo       TourTimer:TourRig.rotation         FAR    p95 157.9664 deg shift 0.206 hold 0.0
+  snake            Clock:Head.translation             FAR    p95 0.4578 fraction of R shift 0.631 hold -
+  timer-only       Clock:Mover.translation            FAR    p95 0.4787 fraction of R shift 1.68 hold -
+  touch-still      Clock:Box.translation              FAR    p95 0.6982 fraction of R shift -0.405 hold 0.0
+  turntable        Clock:Table.rotation               FAR    p95 169.4971 deg shift 3.471 hold -
+  wired-script     Clock:Pad.translation              FAR    p95 0.6069 fraction of R shift -0.405 hold 0.0
+  axes-tumble      T:Tumble.rotation                  FAR    p95 123.7564 deg shift 3.96 hold -
+  click-loop-spin  T:Spin.rotation                    FAR    p95 171.342 deg shift -0.319 hold 0.0
+  click-once-asym  T:Slide.translation                FAR    p95 0.5739 fraction of R shift -0.405 hold 0.0
+  grow-saw         T:Grow.scale                       FAR    p95 0.544 fraction of R shift 0.36 hold -
+  keys-inside      T:Hold.translation                 FAR    p95 1.0 fraction of R shift -0.35 hold 0.0
+  nested-target    T:Inner.translation                FAR    p95 0.4779 fraction of R shift 0.67 hold -
+  one-clock-two-targets T:Mv.translation                   FAR    p95 0.9454 fraction of R shift 0.02 hold -
+  one-clock-two-targets T:Rt.rotation                      FAR    p95 161.4461 deg shift 0.037 hold -
+  two-buttons      TA:A.translation                   FAR    p95 0.5961 fraction of R shift -0.405 hold 0.0
+  two-buttons      TB:Bx.rotation                     FAR    p95 99.1438 deg shift -0.405 hold 0.0
+recordings-wgpu-run1-f32-rotations.json main {'AGREE': 57, 'FAR': 2, 'NEAR': 7}
+  OrientationInterpolator T:X.rotation                       AGREE  p95 0.0818 deg shift 0.953 hold -
+  PositionInterpolator T:X.translation                    AGREE  p95 0.0004 fraction of R shift 1.546 hold -
+  door             Timer:Door.translation             AGREE  p95 0.0053 fraction of R shift 0.065 hold 0.0
+  loop-20s         Clock:Slider.translation           AGREE  p95 0.0002 fraction of R shift 8.626 hold -
+  loops-3-5-7      Clock3:Mover3.translation          AGREE  p95 0.0009 fraction of R shift 1.56 hold -
+  loops-3-5-7      Clock5:Turner5.rotation            AGREE  p95 0.0998 deg shift 4.56 hold -
+  loops-3-5-7      Clock7:Grower7.scale               AGREE  p95 0.0004 fraction of R shift 6.56 hold -
+  near-still       Clock:Still.rotation               AGREE  p95 0.0 deg shift 0.0 hold -
+  probe-list-followers Spin:Spinner.rotation              AGREE  p95 0.1366 deg shift 1.978 hold -
+  probe-pick-geometry Clock:S0.translation               AGREE  p95 0.0005 fraction of R shift 3.378 hold -
+  probe-pick-geometry Clock:S0.rotation                  AGREE  p95 0.1542 deg shift 3.378 hold -
+  probe-pick-geometry Clock:S1.translation               AGREE  p95 0.0005 fraction of R shift 3.378 hold -
+  probe-pick-geometry Clock:S2.translation               AGREE  p95 0.0005 fraction of R shift 3.378 hold -
+  probe-pick-geometry Clock:S2.rotation                  AGREE  p95 0.0836 deg shift 3.378 hold -
+  probe-pick-geometry Clock:S3.translation               AGREE  p95 0.0005 fraction of R shift 3.378 hold -
+  probe-pick-geometry Clock:S3.rotation                  AGREE  p95 0.1039 deg shift 3.378 hold -
+  probe-pick-geometry Clock:S4.translation               AGREE  p95 0.0005 fraction of R shift 3.378 hold -
+  probe-pick-geometry Clock:S5.translation               AGREE  p95 0.0005 fraction of R shift 3.378 hold -
+  probe-pick-geometry Clock:S5.rotation                  AGREE  p95 0.0569 deg shift 3.376 hold -
+  probe-pick-geometry Clock:S8.translation               AGREE  p95 0.0005 fraction of R shift 3.378 hold -
+  probe-pick       Clock:S0.translation               AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S1.translation               AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S1.rotation                  AGREE  p95 0.2529 deg shift 5.565 hold -
+  probe-pick       Clock:S2.translation               AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S2.rotation                  AGREE  p95 0.1337 deg shift 5.565 hold -
+  probe-pick       Clock:S3.translation               AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S4.translation               AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S4.rotation                  AGREE  p95 0.084 deg shift 5.565 hold -
+  probe-pick       Clock:S5.translation               AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S6.translation               AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S6.rotation                  AGREE  p95 0.1028 deg shift 5.565 hold -
+  probe-pick       Clock:S7.translation               AGREE  p95 0.0015 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S8.translation               AGREE  p95 0.0015 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S9.translation               AGREE  p95 0.0015 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S10.translation              AGREE  p95 0.0015 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S11.translation              AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S12.translation              AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-pick       Clock:S13.translation              AGREE  p95 0.0007 fraction of R shift 5.565 hold -
+  probe-timer      T:Ball3.translation                AGREE  p95 0.0089 fraction of R shift 0.143 hold 0.0
+  probe-turn       Timer:TurnA.rotation               FAR    p95 154.774 deg shift -0.029 hold 0.0
+  probe-turn       Timer:TurnB.rotation               NEAR   p95 2.7724 deg shift 0.085 hold 0.0
+  probe-turn       Timer:TurnC.rotation               NEAR   p95 2.3041 deg shift 0.08 hold 0.0
+  probe-turn       Timer:MoveD.translation            AGREE  p95 0.0086 fraction of R shift 0.085 hold 0.0
+  probe-world      Roll:Ball.translation              NEAR   p95 0.0205 fraction of R shift 7.011 hold -
+  probe            Timer:A.rotation                   NEAR   p95 2.4894 deg shift 0.039 hold 0.0
+  probe            Timer:A.translation                NEAR   p95 0.0217 fraction of R shift 0.04 hold 0.0
+  route-demo       SceneTimer:OB_Spinner.rotation     AGREE  p95 0.6701 deg shift 1.076 hold -
+  route-demo       SceneTimer:OB_Spinner.scale        AGREE  p95 0.0001 fraction of R shift 0.0 hold -
+  route-demo       TT_Door:OB_Door.translation        NEAR   p95 0.0746 fraction of R shift 0.201 hold 0.0
+  route-demo       TourTimer:TourRig.translation      AGREE  p95 0.0006 fraction of R shift 0.01 hold 0.0
+  route-demo       TourTimer:TourRig.rotation         AGREE  p95 0.1206 deg shift 0.01 hold 0.0
+  snake            Clock:Head.translation             AGREE  p95 0.0015 fraction of R shift 3.95 hold -
+  timer-only       Clock:Mover.translation            AGREE  p95 0.0011 fraction of R shift 0.97 hold -
+  touch-still      Clock:Box.translation              AGREE  p95 0.0016 fraction of R shift 0.019 hold 0.0
+  turntable        Clock:Table.rotation               FAR    p95 158.9901 deg shift 0.621 hold -
+  wired-script     Clock:Pad.translation              NEAR   p95 0.0294 fraction of R shift 0.203 hold 0.0
+  axes-tumble      T:Tumble.rotation                  AGREE  p95 0.2192 deg shift 0.306 hold -
+  click-loop-spin  T:Spin.rotation                    AGREE  p95 0.3973 deg shift 0.019 hold 0.0
+  click-once-asym  T:Slide.translation                AGREE  p95 0.0005 fraction of R shift 0.021 hold 0.0
+  grow-saw         T:Grow.scale                       AGREE  p95 0.0041 fraction of R shift 1.713 hold -
+  keys-inside      T:Hold.translation                 AGREE  p95 0.0016 fraction of R shift 0.051 hold 0.0
+  nested-target    T:Inner.translation                AGREE  p95 0.002 fraction of R shift 1.103 hold -
+  one-clock-two-targets T:Mv.translation                   AGREE  p95 0.0018 fraction of R shift 2.507 hold -
+  one-clock-two-targets T:Rt.rotation                      AGREE  p95 0.3053 deg shift 2.507 hold -
+  two-buttons      TA:A.translation                   AGREE  p95 0.003 fraction of R shift 0.022 hold 0.0
+  two-buttons      TB:Bx.rotation                     AGREE  p95 0.4316 deg shift 0.044 hold 0.0

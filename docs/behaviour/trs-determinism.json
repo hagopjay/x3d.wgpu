@@ -1,0 +1,6 @@
+{
+ "wgpu_samples_sha256_run_a": "c18bd83e470c50867c6def12fd78f8247106b709a78f2cde04c9a938a29286d8",
+ "wgpu_samples_sha256_run_b": "c18bd83e470c50867c6def12fd78f8247106b709a78f2cde04c9a938a29286d8",
+ "identical": true,
+ "what": "sha256 of json.dumps({scene: babylon-slot samples+clicks}, sort_keys=True) for two runs of tools/behaviour_wgpu.py"
+}

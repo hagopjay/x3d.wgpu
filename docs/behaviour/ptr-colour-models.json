@@ -1,0 +1,37 @@
+{
+ "ColorInterpolator": {
+  "wgpu-hue0": 0.0006,
+  "other-hue": 0.0006,
+  "rgb": 0.2495
+ },
+ "colour-wrap": {
+  "wgpu-hue0": 0.0032,
+  "other-hue": 0.0032,
+  "rgb": 0.4562
+ },
+ "glow-click": {
+  "wgpu-hue0": 0.2349,
+  "other-hue": 0.0109,
+  "rgb": 0.2196
+ },
+ "physical-fade": {
+  "wgpu-hue0": 0.0018,
+  "other-hue": 0.0018,
+  "rgb": 0.3792
+ },
+ "fade-and-tint": {
+  "wgpu-hue0": 0.0023,
+  "other-hue": 0.0023,
+  "rgb": 0.2862
+ },
+ "shared-material": {
+  "wgpu-hue0": 0.0145,
+  "other-hue": 0.0145,
+  "rgb": 0.3835
+ },
+ "unlit-tint": {
+  "wgpu-hue0": 0.3647,
+  "other-hue": 0.0022,
+  "rgb": 0.0224
+ }
+}

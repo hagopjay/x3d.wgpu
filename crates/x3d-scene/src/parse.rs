@@ -263,6 +263,10 @@ struct Loader<'a, 'i> {
     switch_guards: Vec<SwitchGuard>,
     /// DEF names some ROUTE writes to: only those Switches stay dynamic.
     route_targets: HashSet<&'a str>,
+    /// DEF names some ROUTE writes `visible` to: only those keep hidden children.
+    visible_targets: HashSet<&'a str>,
+    /// X3D node → the pseudo-switches its `visible` events flip.
+    visibility: HashMap<NodeId, Vec<u32>>,
     /// (Appearance, lines-or-points) → index into `Scene::materials`.
     material_ids: HashMap<(Option<NodeId>, bool), u32>,
     /// Which scene parts each X3D node turned into, for ROUTE targets.
@@ -282,6 +286,11 @@ impl<'a, 'i> Loader<'a, 'i> {
         scene.nodes.push(TransformNode::root());
         let route_targets =
             doc.descendants().filter(|n| n.has_tag_name("ROUTE")).filter_map(|n| n.attribute("toNode")).collect();
+        let visible_targets = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("ROUTE") && n.attribute("toField").is_some_and(|f| field_name(f) == "visible"))
+            .filter_map(|n| n.attribute("toNode"))
+            .collect();
         Self {
             defs,
             opts,
@@ -297,6 +306,8 @@ impl<'a, 'i> Loader<'a, 'i> {
             node_stack: vec![0],
             switch_guards: Vec::new(),
             route_targets,
+            visible_targets,
+            visibility: HashMap::new(),
             material_ids: HashMap::new(),
             users: HashMap::new(),
             texture_transforms: HashMap::new(),
@@ -358,9 +369,26 @@ impl<'a, 'i> Loader<'a, 'i> {
         }
         let n = self.resolve(n)?;
         // X3D 4: grouping nodes and Shape have `visible`.
-        if !n.field_or("visible", true)? {
+        let visible = n.field_or("visible", true)?;
+        if n.attribute("DEF").is_some_and(|d| self.visible_targets.contains(d)) {
+            // A ROUTE can change `visible`: keep the subtree behind a
+            // pseudo-switch (0 = shown, −1 = hidden), the way an animated
+            // Switch keeps every child.
+            let id = self.scene.switches.len() as u32;
+            self.scene.switches.push(if visible { 0 } else { -1 });
+            self.visibility.entry(n.id()).or_default().push(id);
+            self.switch_guards.push(SwitchGuard { switch: id, child: 0 });
+            let result = self.visit_node(n, world, depth);
+            self.switch_guards.pop();
+            return result;
+        }
+        if !visible {
             return Ok(());
         }
+        self.visit_node(n, world, depth)
+    }
+
+    fn visit_node(&mut self, n: Node<'a, 'i>, world: Mat4, depth: usize) -> Result<()> {
         let name = n.name();
         match name {
             "Transform" => {
@@ -1384,7 +1412,8 @@ impl<'a, 'i> Loader<'a, 'i> {
             if name == "Scene" || !name.starts_with(|c: char| c.is_ascii_uppercase()) || name.starts_with("Proto") {
                 continue;
             }
-            if static_support(name) == Support::Skipped {
+            // A TouchSensor that no ROUTE reads (so not reported as run) is counted too.
+            if static_support(name) == Support::Skipped || name == "TouchSensor" {
                 *seen.entry(name.to_owned()).or_default() += 1;
             }
         }
@@ -1417,6 +1446,13 @@ impl<'a, 'i> Loader<'a, 'i> {
             let kind = |def: &str| self.defs.get(def).map_or("?", |n| n.tag_name().name());
             let (from_kind, to_kind) = (kind(from), kind(to));
             match (self.anim_node(from), self.anim_node(to)) {
+                // A node kept only for its `visible` events takes nothing else.
+                (Some(_), Some(to))
+                    if matches!(self.scene.animation.nodes[to as usize], AnimNode::Target(Target::Visible(_)))
+                        && field_name(to_field) != "visible" =>
+                {
+                    self.scene.report.ignored(&format!("ROUTE to {to_kind}.{}", field_name(to_field)));
+                }
                 (Some(from), Some(to)) => self.scene.animation.routes.push(Route {
                     from,
                     from_field: field_name(from_field).to_owned(),
@@ -1473,7 +1509,38 @@ impl<'a, 'i> Loader<'a, 'i> {
                 "BooleanToggle" => AnimNode::Behaviour(Behaviour::BooleanToggle {
                     state: n.field_or("toggle", false).unwrap_or(false),
                 }),
-                "Transform" => AnimNode::Target(Target::Transform(users)),
+                "TimeTrigger" => AnimNode::Behaviour(Behaviour::TimeTrigger),
+                "BooleanTrigger" => AnimNode::Behaviour(Behaviour::BooleanTrigger),
+                "IntegerTrigger" => {
+                    AnimNode::Behaviour(Behaviour::IntegerTrigger { key: n.field_or("integerKey", -1).unwrap_or(-1) })
+                }
+                "TouchSensor" => {
+                    // The grouping nodes around it, nearest first: a click on
+                    // a group's geometry reaches the sensors beside it.
+                    let groups = n
+                        .ancestors()
+                        .skip(1)
+                        .filter(|a| {
+                            a.is_element()
+                                && (GROUPS.contains(&a.tag_name().name())
+                                    || matches!(a.tag_name().name(), "Transform" | "Switch" | "LOD" | "Billboard"))
+                        })
+                        .map(|a| a.attribute("DEF").unwrap_or_default().to_owned())
+                        .collect();
+                    self.scene
+                        .report
+                        .approximated("TouchSensor (clicks only from `x3d-view behaviour --click`; no picking)");
+                    AnimNode::Behaviour(Behaviour::TouchSensor {
+                        enabled: n.field_or("enabled", true).unwrap_or(true),
+                        over: false,
+                        active: false,
+                        groups,
+                    })
+                }
+                "Transform" => AnimNode::Target(Target::Transform {
+                    nodes: users,
+                    visible: self.visibility.get(&n.id()).cloned().unwrap_or_default(),
+                }),
                 "Material" | "UnlitMaterial" | "PhysicalMaterial" | "TwoSidedMaterial" => {
                     AnimNode::Target(Target::Material(users))
                 }
@@ -1486,6 +1553,10 @@ impl<'a, 'i> Loader<'a, 'i> {
                 "TextureTransform" => {
                     let (materials, fields) = self.texture_transforms.get(&n.id()).cloned()?;
                     AnimNode::Target(Target::TextureTransform { materials, fields })
+                }
+                // Any other node drawn under a `visible` ROUTE (Group, Shape, …).
+                _ if self.visibility.contains_key(&n.id()) => {
+                    AnimNode::Target(Target::Visible(self.visibility[&n.id()].clone()))
                 }
                 _ => return None,
             }

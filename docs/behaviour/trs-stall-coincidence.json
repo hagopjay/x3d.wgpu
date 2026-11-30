@@ -1,0 +1,30 @@
+{
+ "probe-turn": {
+  "xite_gaps_over_90ms": 3,
+  "with_a_babylon_gap_over_45ms_covering_half": 0
+ },
+ "probe": {
+  "xite_gaps_over_90ms": 1,
+  "with_a_babylon_gap_over_45ms_covering_half": 0
+ },
+ "route-demo": {
+  "xite_gaps_over_90ms": 111,
+  "with_a_babylon_gap_over_45ms_covering_half": 109
+ },
+ "wired-script": {
+  "xite_gaps_over_90ms": 2,
+  "with_a_babylon_gap_over_45ms_covering_half": 0
+ },
+ "probe-world": {
+  "xite_gaps_over_90ms": 65,
+  "with_a_babylon_gap_over_45ms_covering_half": 0
+ },
+ "door": {
+  "xite_gaps_over_90ms": 2,
+  "with_a_babylon_gap_over_45ms_covering_half": 0
+ },
+ "touch-still": {
+  "xite_gaps_over_90ms": 0,
+  "with_a_babylon_gap_over_45ms_covering_half": 0
+ }
+}

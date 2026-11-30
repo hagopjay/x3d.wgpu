@@ -34,7 +34,7 @@ see [below](#a-hard-one-giza-v21)) and the **animated, custom-shaded Gobbler 3**
 | Per-vertex | Coordinate, Color, ColorRGBA, Normal, `creaseAngle`, `ccw`, `solid`, `colorPerVertex`, `normalPerVertex`, index fields |
 | Lights | DirectionalLight, PointLight, SpotLight: X3D attenuation, radius, beam, and **scoping** (`global='false'` lights only light their own group); up to 16 |
 | Lines & points | IndexedLineSet, LineSet, PointSet drawn as screen-space quads, so **LineProperties `linewidthScaleFactor`** and **PointProperties** sizes work (and lines behind the camera clip cleanly) |
-| Animation | **TimeSensor**, Scalar / Position / Position2D / Color (HSV) / Orientation (slerp) interpolators, Integer & Boolean sequencers, BooleanFilter, BooleanToggle, **ROUTEs** into Transforms, Materials, Lights, Switches, TextureTransforms, shader fields; Viewpoint `bindTime` |
+| Animation | **TimeSensor**, Scalar / Position / Position2D / Color (HSV) / Orientation (slerp) interpolators, Integer & Boolean sequencers, BooleanFilter, BooleanToggle, Time / Boolean / Integer triggers, **TouchSensor** (clicks from `x3d-view behaviour`; no picking yet), **ROUTEs** into Transforms, Materials, Lights, Switches, TextureTransforms, shader fields and X3D 4 `visible`; Viewpoint `bindTime` |
 | Shaders | **ComposedShader** with GLSL ShaderParts (X_ITE's GLSL ES 300 dialect, inline CDATA, `data:` or files), translated to Vulkan GLSL and validated by **naga**; `field`s become a uniform block, plus X_ITE's built-ins (`x3d_ModelViewMatrix`, `x3d_Viewport`, …) and point sprites |
 | Environment | Viewpoint, NavigationInfo `headlight`, Background (zenith colour), **Fog** (LINEAR and EXPONENTIAL from the eye, 19775-1 24.2.1; found missing by the cross-engine render oracle), **EnvironmentLight** (X3D 4.1 image-based lighting from a `ComposedCubeMapTexture`: SH9 irradiance + GGX-prefiltered mips + multiple-scattering compensation; matches X_ITE's white-furnace measurements to the byte with `--encode gamma22`, see [RESEARCH-ibl.md](RESEARCH-ibl.md)) |
 | Images | files, and `data:…;base64` urls (no folder needed) |
@@ -65,6 +65,7 @@ warnings:
 | `shaders FILE [--show]` | Lists each ComposedShader and whether it compiles; `--show` prints the translated GLSL. |
 | `adapters [--backend vulkan] [--budget] [--profile weak]` | Lists the GPUs wgpu can see; `--budget` prints every setting this GPU gets and the limit or feature it came from. |
 | `bench FILE [--frames 60] [--cull cpu\|gpu\|off]` | N frames off-screen: GPU ms per pass (shadow, cull, scene, bloom, tone map) from timestamp queries (`null` where unsupported, never a CPU stand-in), CPU ms, culling counts, pipeline-cache effect. |
+| `behaviour FILE --targets A,B [--ptr spec.json] [--dur-ms 5000] [--dt-ms 16.667] [--click DEF@MS]` | Runs the animation on a **virtual clock** (sample k at exactly k·dt, each click at its exact time) and prints every Transform / material / visibility sample as JSON, in the rows of x3d.loom's behaviour judge. No GPU. See [below](#behaviour-a-third-runtime-under-the-judge). |
 | `conform [conformance] [--receipt r.json]` | Renders scenes whose expected pixels were measured in X_ITE (Loom record) and validated by x3d_mcp; writes a receipt where every number names its source. |
 
 Shared options: `--backend auto|vulkan|metal|dx12|gl`, `--size 1920x1080`, `--msaa 1|4`,
@@ -137,7 +138,35 @@ How the shaders get through (`glsl.rs`, `custom.rs`): loose `uniform`s are gathe
 and *reflects* the result, so the Rust side knows every field's byte offset. A shape is blended
 only if X_ITE would blend it: a transparent material, a texture with alpha, or `ColorRGBA`.
 
-Not run yet: TouchSensor and ParticleSystem (counted in `info`).
+Not run yet: ParticleSystem, and picking for TouchSensor in the viewer (counted in `info`).
+
+## Behaviour: a third runtime under the judge
+
+x3d.loom's behaviour judge (`x3d.export/tools/behaviour_judge.py`) records X_ITE playing an X3D scene and Babylon playing
+its glTF + KHR_interactivity, and grades the motion frame by frame against thresholds registered before the first run.
+`x3d-view behaviour` gives it a third runtime with an exact clock, and `tools/behaviour_wgpu.py` writes x3d.wgpu's samples
+where the grader expects Babylon's. Each scene is clicked at the time X_ITE's page stamped its own click. The grader is not changed.
+
+```sh
+python3 tools/behaviour_wgpu.py JUDGE_DIR --bin target/debug/x3d-view       # → JUDGE_DIR/recordings-wgpu.json
+python3 x3d.loom/x3d.export/tools/behaviour_judge.py JUDGE_DIR recordings-wgpu.json
+python3 tools/behaviour_wgpu.py JUDGE_DIR --control reverse|speed2|nostart   # planted faults, on the X3D side
+python3 tools/behaviour_fuzz.py OUT --n 200 --seed 1                         # random graphs vs an independent spec reading
+```
+
+| x3d.wgpu vs X_ITE 16.6.0 (receipts in [docs/behaviour/](docs/behaviour)) | AGREE | NEAR | FAR |
+|---|--:|--:|--:|
+| translation / rotation / scale, 66 channels in 27 scenes (`trs-judge.txt`) | 58 | 8 | 0 |
+| colour, opacity, Switch and `visible`, 83 channels in 38 scenes (`ptr-judge.txt`) | 78 | 5 | 0 |
+
+The first runs found three bugs here. They gave 2 FAR in each corpus (`trs-judge.txt`, `ptr-judge.txt`, the `run1` lines), and each is now fixed with a test:
+- SFRotation was parsed in f32. `0 1 0 3.14159265` then rounds to just over π, and the slerp turned the wrong way.
+- A white or black ColorInterpolator key took hue 0. It now takes the other end's hue, the rule that fits X_ITE on 7 of 7 colour scenes (`ptr-colour-models.json`).
+- Once rotations were exact, a straight-down Viewpoint showed that the orbit camera took its heading from rounding noise near the poles (`camera.rs` tests).
+
+Every NEAR comes from an X_ITE recording whose frames stalled (frame p95 ≥ 50.8 ms against a median of 25.2 ms for AGREE channels, `trs-grades-vs-frames.json`).
+The planted faults are caught on 48/48, 64/64 and 64/64 observable TRS channels and on 58/61, 79/80 and 80/80 pointer channels; the misses and their reasons are in the judge files.
+Two runs give byte-identical samples (`trs-determinism.json`).
 
 ## Image-based lighting
 
@@ -218,7 +247,7 @@ copes with sRGB swapchain formats, by handing them linear values.
 ## Testing
 
 ```sh
-cargo test --workspace          # 117 tests: unit, integration, property, doc, GPU pixel, golden, conformance
+cargo test --workspace          # 148 tests (docs/behaviour/tests.txt): unit, integration, property, doc, GPU pixel, golden, conformance
 X3D_REQUIRE_GPU=1 cargo test --workspace   # what CI runs: no adapter is a failure, not a skip
 X3D_BLESS=1 cargo test -p x3d-render --test golden   # re-bless golden images on this adapter
 cargo clippy --workspace --all-targets -- -D warnings

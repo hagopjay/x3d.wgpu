@@ -4,3 +4,4 @@
 screenshot-*.png
 /renders
 web/dist/
+__pycache__/

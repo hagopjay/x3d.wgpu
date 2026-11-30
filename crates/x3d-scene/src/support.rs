@@ -93,6 +93,9 @@ const DRAWN: &[&str] = &[
     "BooleanSequencer",
     "BooleanFilter",
     "BooleanToggle",
+    "TimeTrigger",
+    "BooleanTrigger",
+    "IntegerTrigger",
     "ComposedShader",
     "ShaderPart",
     "ROUTE",
@@ -105,12 +108,14 @@ const SILENT: &[&str] =
     &["WorldInfo", "ProtoDeclare", "ExternProtoDeclare", "IMPORT", "EXPORT", "IS", "connect", "field", "fieldValue"];
 
 /// Conditional: BooleanToggle and PositionInterpolator2D need a ROUTE;
+/// TouchSensor needs a ROUTE and a click (`x3d-view behaviour --click`);
 /// ComposedCubeMapTexture is read only by an EnvironmentLight; and these three
 /// are approximated only in some cases, so the report says so only then:
 /// MultiTextureCoordinate (when there is a second set), TextureCoordinateGenerator
 /// (when the mode is not COORD), TwoSidedMaterial (when the back colours differ).
 const CONDITIONAL: &[&str] = &[
     "BooleanToggle",
+    "TouchSensor",
     "PositionInterpolator2D",
     "ComposedCubeMapTexture",
     "MultiTextureCoordinate",
