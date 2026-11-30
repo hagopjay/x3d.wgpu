@@ -541,6 +541,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let animated = !self.scene.animation.is_empty();
                 let t = s.clock.now();
                 if animated {
+                    s.renderer.advance_particles(&self.scene, t);
                     let changes = self.scene.advance(t);
                     s.renderer.update(&self.scene, &changes);
                 }

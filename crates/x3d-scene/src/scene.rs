@@ -581,6 +581,8 @@ impl Background {
 #[derive(Debug, Clone, Default)]
 pub struct Scene {
     pub draws: Vec<Draw>,
+    /// ParticleSystems (drawn on GPUs with compute).
+    pub particles: Vec<ParticleSystem>,
     pub lights: Vec<Light>,
     pub viewpoints: Vec<Viewpoint>,
     pub background: Background,
@@ -609,6 +611,34 @@ pub struct Scene {
     pub shader_fields: Vec<Value>,
     /// TimeSensors, interpolators and ROUTEs.
     pub animation: Animation,
+}
+
+/// An X3D `ParticleSystem`, reduced to what one GPU kernel needs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParticleSystem {
+    /// The transform node it hangs from.
+    pub node: u32,
+    pub count: u32,
+    pub life: f32,
+    pub life_variation: f32,
+    pub position: Vec3,
+    /// Unit emitter axis; `cos_cone` = cos of the cone's half angle (−1 = every direction).
+    pub direction: Vec3,
+    pub cos_cone: f32,
+    pub speed: f32,
+    pub variation: f32,
+    /// Sum of force / mass.
+    pub acceleration: Vec3,
+    pub wind: Vec3,
+    /// How fast the velocity follows the wind, 1/s (0 = no wind).
+    pub drag: f32,
+    /// Bottom of a BoundedPhysicsModel Box (its top is minus this; the sides are not walls here).
+    pub floor: Option<f32>,
+    pub size: glam::Vec2,
+    pub color: Vec3,
+    pub alpha: f32,
+    /// (colorKey, colour) pairs over a particle's life; at most 8.
+    pub ramp: Vec<(f32, Vec3)>,
 }
 
 impl Scene {

@@ -68,7 +68,10 @@ struct Draw {
 // EnvironmentLight: the GGX-prefiltered cube (mip = roughness) and its sampler.
 @group(0) @binding(4) var env_cube: texture_cube<f32>;
 @group(0) @binding(5) var env_sampler: sampler;
-@group(1) @binding(0) var<uniform> draw: Draw;
+// Up to BATCH draws that share a mesh sit side by side: one draw call, told apart by instance_index.
+const BATCH = 48u;
+@group(1) @binding(0) var<uniform> draws: array<Draw, 48>;
+var<private> draw: Draw;   // this invocation's own entry, set first in every entry point
 @group(2) @binding(0) var t_base: texture_2d<f32>;
 @group(2) @binding(1) var t_normal: texture_2d<f32>;
 @group(2) @binding(2) var t_metal_rough: texture_2d<f32>;
@@ -97,10 +100,12 @@ struct VsOut {
     @location(2) color: vec4f,
     @location(3) view_depth: f32,
     @location(4) uv: vec2f,
+    @location(5) @interpolate(flat) inst: u32,
 }
 
 @vertex
-fn vs_main(in: VsIn) -> VsOut {
+fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
+    draw = draws[inst];
     let world = draw.model * vec4f(in.position, 1.0);
     var out: VsOut;
     out.clip = frame.view_proj * world;
@@ -109,6 +114,7 @@ fn vs_main(in: VsIn) -> VsOut {
     out.color = in.color;
     out.view_depth = -(frame.view * world).z;
     out.uv = (draw.texture_matrix * vec4f(in.texcoord, 1.0)).xy;
+    out.inst = inst;
     return out;
 }
 
@@ -130,6 +136,7 @@ struct SegmentIn {
 
 @vertex
 fn vs_wide(@builtin(vertex_index) vi: u32, in: SegmentIn) -> VsOut {
+    draw = draws[0];   // instances are segments here, and wide meshes are never batched
     // Two triangles: (x = which end, −1 a / +1 b; y = which side).
     var corners = array(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
                         vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0));
@@ -312,7 +319,8 @@ struct ShadowPass { index: vec4u }
 @group(3) @binding(0) var<uniform> shadow_pass: ShadowPass;
 
 @vertex
-fn vs_shadow(@location(0) position: vec3f) -> @builtin(position) vec4f {
+fn vs_shadow(@location(0) position: vec3f, @builtin(instance_index) inst: u32) -> @builtin(position) vec4f {
+    draw = draws[inst];
     return frame.shadow_mats[shadow_pass.index.x] * draw.model * vec4f(position, 1.0);
 }
 
@@ -461,6 +469,7 @@ const VIEW_UV: u32 = 6u;
 
 @fragment
 fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    draw = draws[in.inst];
     // Texture sampling and derivatives must happen in *uniform control flow*
     // (every pixel of a 2×2 quad together), so do them all first, before
     // any branch that depends on per-pixel values.

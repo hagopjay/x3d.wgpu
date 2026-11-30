@@ -150,6 +150,13 @@ pub fn render_scene(gpu: &Gpu, scene: &Scene, shot: &Shot) -> Result<RgbaImage, 
     let camera = camera_for(scene, shot.viewpoint);
     let target = Offscreen::new(&gpu.device, shot.size, renderer.color_format());
     log::debug!("render_scene phase=render");
+    // A still of a particle system: let it run for 3 seconds first.
+    if !scene.particles.is_empty() {
+        for k in 0..180 {
+            renderer.advance_particles(scene, f64::from(k) / 60.0);
+            renderer.render(&target.view, shot.size, &camera, &shot.settings);
+        }
+    }
     renderer.render(&target.view, shot.size, &camera, &shot.settings);
     log::debug!("render_scene phase=readback");
     let image = target.read(gpu)?;

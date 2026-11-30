@@ -16,8 +16,11 @@
 
 use wasm_bindgen::prelude::*;
 use x3d_render::headless::camera_for;
+use x3d_render::renderer::FrameStats;
 use x3d_render::{Gpu, OrbitCamera, Profile, RenderSettings, Renderer, ToneMap};
 use x3d_scene::Scene;
+use x3d_scene::probe::{Probe, Reading};
+use x3d_scene::runtime::{AnimNode, Behaviour};
 
 fn js_err(msg: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&msg.to_string())
@@ -35,7 +38,19 @@ pub struct Viewer {
     settings: RenderSettings,
     backend: &'static str,
     msaa: u32,
+    /// The clock of the last frame: a click lands then.
+    now: f64,
+    /// What the page watches: a probe with its event-graph index, and its TimeSensor's.
+    watched: Vec<(Probe, Option<u32>, Option<u32>)>,
+    stats: FrameStats,
 }
+
+fn index_of(scene: &Scene, name: &str) -> Option<u32> {
+    scene.animation.names.iter().position(|n| n == name).map(|i| i as u32)
+}
+
+/// Floats per watched channel in [`Viewer::readings`].
+const STRIDE: usize = 12;
 
 #[wasm_bindgen(start)]
 pub fn start() {
@@ -97,6 +112,9 @@ impl Viewer {
             settings: RenderSettings::default(),
             backend: name,
             msaa,
+            now: 0.0,
+            watched: Vec::new(),
+            stats: FrameStats::default(),
         })
     }
 
@@ -115,11 +133,15 @@ impl Viewer {
             scene.animation.routes.len()
         );
         self.scene = scene;
+        self.now = 0.0;
+        self.watched.clear();
         Ok(line)
     }
 
     /// Draw one frame; `seconds` is the animation clock.
     pub fn frame(&mut self, seconds: f64) -> Result<(), JsValue> {
+        self.now = seconds;
+        self.renderer.advance_particles(&self.scene, seconds);
         if !self.scene.animation.is_empty() {
             let changes = self.scene.advance(seconds);
             self.renderer.update(&self.scene, &changes);
@@ -132,9 +154,105 @@ impl Viewer {
             }
         };
         let view = frame.texture.create_view(&Default::default());
-        self.renderer.render(&view, (self.config.width, self.config.height), &self.camera, &self.settings);
+        self.stats = self.renderer.render(&view, (self.config.width, self.config.height), &self.camera, &self.settings);
         self.gpu.queue.present(frame);
         Ok(())
+    }
+
+    /// A click on the TouchSensor `DEF`ed `def`, or on the geometry of the node of that name, at the last frame's time.
+    /// Returns how many TouchSensors it reached.
+    pub fn click(&mut self, def: &str) -> u32 {
+        let named = index_of(&self.scene, def).filter(|&i| {
+            matches!(
+                self.scene.animation.nodes.get(i as usize),
+                Some(AnimNode::Behaviour(Behaviour::TouchSensor { .. }))
+            )
+        });
+        let sensors = named.map_or_else(|| self.scene.touch_sensors(def), |i| vec![i]);
+        let changes = self.scene.click(&sensors, self.now);
+        self.renderer.update(&self.scene, &changes);
+        sensors.len() as u32
+    }
+
+    /// Watch channels, one per line, tab separated: the TimeSensor's DEF, then
+    /// `trs DEF translation|rotation|scale`, `mat DEF base|emissive lit|unlit`,
+    /// `switch DEF child` or `visible DEF`.
+    /// Returns how many of them this scene's event graph has.
+    pub fn watch(&mut self, spec: &str) -> u32 {
+        self.watched = (spec.lines())
+            .filter_map(|line| {
+                let f: Vec<&str> = line.split('\t').collect();
+                let def = (*f.get(2)?).to_string();
+                let third = f.get(3).copied().unwrap_or("");
+                let probe = match f[1] {
+                    "mat" => Probe::Material { def, emissive: third == "emissive", unlit: f.get(4) == Some(&"unlit") },
+                    "switch" => Probe::SwitchChild { def, child: third.parse().ok()?, child_visible: true },
+                    "visible" => Probe::Visible { def },
+                    _ => Probe::Transform { def },
+                };
+                let at = index_of(&self.scene, probe.def());
+                Some((probe, at, index_of(&self.scene, f[0])))
+            })
+            .collect();
+        self.watched.iter().filter(|(_, at, _)| at.is_some()).count() as u32
+    }
+
+    /// The watched channels now, 12 floats each: clock fraction (−1 = not running), 1 if it
+    /// could be read, then translation (3) rotation quaternion (4) scale (3), or a colour or 0/1.
+    pub fn readings(&self) -> Vec<f32> {
+        let nodes = &self.scene.animation.nodes;
+        let mut out = Vec::with_capacity(self.watched.len() * STRIDE);
+        for (probe, at, clock) in &self.watched {
+            let fraction = match clock.and_then(|c| nodes.get(c as usize)) {
+                Some(AnimNode::Behaviour(Behaviour::TimeSensor { cycle, looping, start, active: true, .. })) => {
+                    let f =
+                        (x3d_scene::runtime::LOAD_TIME + self.now - start.max(x3d_scene::runtime::LOAD_TIME)) / cycle;
+                    if *looping { f.rem_euclid(1.0) as f32 } else { f.clamp(0.0, 1.0) as f32 }
+                }
+                _ => -1.0,
+            };
+            let mut row = [0.0f32; STRIDE];
+            row[0] = fraction;
+            match at.and_then(|i| nodes.get(i as usize)).and_then(|n| probe.read_at(n, &self.scene)) {
+                Some(Reading::Trs { translation, rotation, scale }) => {
+                    row[1] = 1.0;
+                    row[2..5].copy_from_slice(&translation.to_array());
+                    row[5..9].copy_from_slice(&rotation.to_array());
+                    row[9..12].copy_from_slice(&scale.to_array());
+                }
+                Some(Reading::Value(v, _)) => {
+                    row[1] = 1.0;
+                    row[2..6].copy_from_slice(&v);
+                }
+                None => {}
+            }
+            out.extend_from_slice(&row);
+        }
+        out
+    }
+
+    /// [draw calls, draws that shared another's call, culled, lights, particles, CPU ms, GPU scene ms or −1].
+    pub fn stats(&self) -> Vec<f32> {
+        let s = &self.stats;
+        let gpu = s.gpu.and_then(|g| g[x3d_render::timing::SCENE]).map_or(-1.0, |ms| ms as f32);
+        vec![
+            s.draw_calls as f32,
+            s.instanced as f32,
+            s.culled as f32,
+            s.lights as f32,
+            s.particles as f32,
+            s.cpu_ms,
+            gpu,
+        ]
+    }
+
+    pub fn supports_particles(&self) -> bool {
+        self.renderer.supports_particles()
+    }
+
+    /// What this engine could not draw in the scene, one per line.
+    pub fn losses(&self) -> String {
+        self.scene.report.unsupported.iter().map(|(k, n)| format!("{n} × {k}")).collect::<Vec<_>>().join("\n")
     }
 
     /// Call when the canvas's pixel size changed.
@@ -159,6 +277,7 @@ impl Viewer {
     /// can read [`Viewer::budget`]).
     pub fn set_option(&mut self, key: &str, value: f64) -> Result<(), JsValue> {
         match key {
+            "headlight" => self.settings.headlight = if value < 0.0 { None } else { Some(value != 0.0) },
             "shadows" => self.settings.shadows = value != 0.0,
             "bloom" => self.settings.bloom = value as f32,
             "exposure" => self.settings.exposure = value as f32,

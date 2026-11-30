@@ -54,9 +54,24 @@ impl Probe {
     /// Read it from the scene as it is now; `None` when the scene has no
     /// event-graph node of that DEF and kind (no ROUTE writes to it).
     pub fn read(&self, scene: &Scene) -> Option<Reading> {
+        self.read_at(scene.anim_node(self.def())?, scene)
+    }
+
+    /// The DEF it watches.
+    pub fn def(&self) -> &str {
         match self {
-            Probe::Transform { def } => {
-                let AnimNode::Target(Target::Transform { nodes, .. }) = scene.anim_node(def)? else {
+            Probe::Transform { def }
+            | Probe::Material { def, .. }
+            | Probe::SwitchChild { def, .. }
+            | Probe::Visible { def } => def,
+        }
+    }
+
+    /// [`Probe::read`] with the node already looked up (per-frame readers keep its index).
+    pub fn read_at(&self, node: &AnimNode, scene: &Scene) -> Option<Reading> {
+        match self {
+            Probe::Transform { .. } => {
+                let AnimNode::Target(Target::Transform { nodes, .. }) = node else {
                     return None;
                 };
                 let Local::Trs(t) = scene.nodes.get(*nodes.first()? as usize)?.local else {
@@ -64,8 +79,8 @@ impl Probe {
                 };
                 Some(Reading::Trs { translation: t.translation, rotation: t.rotation, scale: t.scale })
             }
-            Probe::Material { def, emissive, unlit } => {
-                let AnimNode::Target(Target::Material(ids)) = scene.anim_node(def)? else {
+            Probe::Material { emissive, unlit, .. } => {
+                let AnimNode::Target(Target::Material(ids)) = node else {
                     return None;
                 };
                 let m = scene.materials.get(*ids.first()? as usize)?;
@@ -76,16 +91,16 @@ impl Probe {
                     Reading::Value(c.extend(1.0 - m.transparency).to_array(), 4)
                 })
             }
-            Probe::SwitchChild { def, child, child_visible } => {
-                let AnimNode::Target(Target::Switch(ids)) = scene.anim_node(def)? else {
+            Probe::SwitchChild { child, child_visible, .. } => {
+                let AnimNode::Target(Target::Switch(ids)) = node else {
                     return None;
                 };
                 let shown = *child_visible && *scene.switches.get(*ids.first()? as usize)? == *child;
                 Some(Reading::Value([f32::from(u8::from(shown)), 0.0, 0.0, 0.0], 1))
             }
-            Probe::Visible { def } => {
+            Probe::Visible { .. } => {
                 let (AnimNode::Target(Target::Transform { visible: ids, .. }) | AnimNode::Target(Target::Visible(ids))) =
-                    scene.anim_node(def)?
+                    node
                 else {
                     return None;
                 };
