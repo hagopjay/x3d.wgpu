@@ -159,10 +159,16 @@ impl Viewer {
         Ok(())
     }
 
-    /// A click on the geometry of the node `DEF`ed `def`, at the last frame's time.
+    /// A click on the TouchSensor `DEF`ed `def`, or on the geometry of the node of that name, at the last frame's time.
     /// Returns how many TouchSensors it reached.
     pub fn click(&mut self, def: &str) -> u32 {
-        let sensors = self.scene.touch_sensors(def);
+        let named = index_of(&self.scene, def).filter(|&i| {
+            matches!(
+                self.scene.animation.nodes.get(i as usize),
+                Some(AnimNode::Behaviour(Behaviour::TouchSensor { .. }))
+            )
+        });
+        let sensors = named.map_or_else(|| self.scene.touch_sensors(def), |i| vec![i]);
         let changes = self.scene.click(&sensors, self.now);
         self.renderer.update(&self.scene, &changes);
         sensors.len() as u32
