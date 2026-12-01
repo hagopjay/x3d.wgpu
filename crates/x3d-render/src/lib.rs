@@ -32,6 +32,7 @@ pub mod pipeline_cache;
 pub mod post;
 pub mod renderer;
 pub mod shadows;
+pub mod splats;
 pub mod textures;
 pub mod timing;
 pub mod uniforms;

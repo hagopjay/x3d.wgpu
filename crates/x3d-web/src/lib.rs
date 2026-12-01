@@ -307,6 +307,27 @@ impl Viewer {
         ]
     }
 
+    /// Gravity on the GaussianSplats that carry masses: `steps` leapfrog steps of `dt` (G = 1). Returns the bodies moved.
+    pub fn nbody_step(&mut self, dt: f32, steps: u32) -> u32 {
+        let Some((s, device, queue)) = self.renderer.splats_mut() else { return 0 };
+        s.step(device, queue, dt, steps);
+        s.bodies()
+    }
+
+    /// Ask for a copy of the bodies; [`Viewer::nbody_poll`] returns it some frames later.
+    pub fn nbody_request(&mut self) -> bool {
+        self.renderer.splats_mut().is_some_and(|(s, device, queue)| s.request(device, queue))
+    }
+
+    /// Positions (x, y, z, mass) then velocities (x, y, z, 0) of every body; empty until the copy has arrived.
+    pub fn nbody_poll(&mut self) -> Vec<f32> {
+        self.renderer.splats_mut().and_then(|(s, _, _)| s.poll()).unwrap_or_default()
+    }
+
+    pub fn supports_splats(&self) -> bool {
+        self.renderer.splats().is_some()
+    }
+
     pub fn supports_particles(&self) -> bool {
         self.renderer.supports_particles()
     }
@@ -341,6 +362,11 @@ impl Viewer {
             "headlight" => self.settings.headlight = if value < 0.0 { None } else { Some(value != 0.0) },
             "shadows" => self.settings.shadows = value != 0.0,
             "bloom" => self.settings.bloom = value as f32,
+            "splat_brightness" | "splat_min_px" => {
+                if let Some((s, _, _)) = self.renderer.splats_mut() {
+                    *(if key == "splat_min_px" { &mut s.min_px } else { &mut s.brightness }) = value as f32;
+                }
+            }
             "exposure" => self.settings.exposure = value as f32,
             "cull_back_faces" => self.settings.cull_back_faces = value != 0.0,
             "tone_map" => {

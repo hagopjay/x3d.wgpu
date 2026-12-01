@@ -459,6 +459,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             },
             // An X3DShapeNode: a sibling of Shape with its own Appearance, not a geometry inside one.
             "ParticleSystem" => self.particle_system(n),
+            "GaussianSplats" => self.gaussian_splats(n),
             "DirectionalLight" | "PointLight" | "SpotLight" => self.light(n, world),
             "EnvironmentLight" => self.environment_light(n),
             "Viewpoint" | "OrthoViewpoint" => self.viewpoint(n, world),
@@ -865,6 +866,55 @@ impl<'a, 'i> Loader<'a, 'i> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// GaussianSplats (X3D 4.1): positions, orientations, scales, opacities and the degree-0 colour.
+    fn gaussian_splats(&mut self, g: Node<'a, 'i>) -> Result<()> {
+        const SH0: f32 = 0.282_094_8;
+        let position: Vec<Vec3> = g.field_or("positions", Vec::new())?;
+        let orientation: Vec<Vec4> = g.field_or("orientations", Vec::new())?;
+        let scales: Vec<Vec3> = g.field_or("scales", Vec::new())?;
+        let opacity: Vec<f32> = g.field_or("opacities", Vec::new())?;
+        let sh: Vec<Vec3> = g.field_or("sphericalHarmonicsDegree0Coef0", Vec::new())?;
+        if position.is_empty() {
+            return Ok(());
+        }
+        let mut cloud = crate::SplatCloud { node: self.node(), ..Default::default() };
+        for i in 0..position.len() {
+            let s = scales.get(i).copied().unwrap_or(Vec3::ONE);
+            let turn = orientation.get(i).map_or(glam::Quat::IDENTITY, |r| {
+                r.truncate().try_normalize().map_or(glam::Quat::IDENTITY, |a| glam::Quat::from_axis_angle(a, r.w))
+            });
+            let (long, unit) = if s.x >= s.y && s.x >= s.z {
+                (s.x, Vec3::X)
+            } else if s.y >= s.z {
+                (s.y, Vec3::Y)
+            } else {
+                (s.z, Vec3::Z)
+            };
+            let width = ((s.x + s.y + s.z - long) / 2.0).max(1e-9);
+            cloud.axis.push((turn * unit * (long / width)).extend(width).into());
+            // Display-referred colour, as the node's colorSpace default says; the renderer works in linear.
+            let c = sh.get(i).map_or(Vec3::ONE, |c| (Vec3::splat(0.5) + *c * SH0).clamp(Vec3::ZERO, Vec3::ONE));
+            cloud.color.push(c.powf(2.2).extend(opacity.get(i).copied().unwrap_or(1.0)).into());
+        }
+        for m in g.children().filter(|c| c.has_tag_name("MetadataFloat")) {
+            let values: Vec<f32> = m.field_or("value", Vec::new())?;
+            match m.attribute("name") {
+                Some("velocity") => cloud.velocity = values.chunks_exact(3).map(Vec3::from_slice).collect(),
+                Some("mass") => cloud.mass = values,
+                Some("softening") => cloud.softening = values.first().copied().unwrap_or(0.0),
+                Some("stretch") => {
+                    if let [a, b, c] = values[..] {
+                        cloud.stretch = [a, b, c];
+                    }
+                }
+                _ => {}
+            }
+        }
+        cloud.position = position;
+        self.scene.splats.push(cloud);
         Ok(())
     }
 
