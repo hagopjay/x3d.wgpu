@@ -99,6 +99,7 @@ const DRAWN: &[&str] = &[
     "BooleanTrigger",
     "IntegerTrigger",
     "ParticleSystem",
+    "GaussianSplats",
     "PointEmitter",
     "ConeEmitter",
     "ExplosionEmitter",

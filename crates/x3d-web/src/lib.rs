@@ -174,6 +174,67 @@ impl Viewer {
         sensors.len() as u32
     }
 
+    /// The event-graph index of the node `DEF`ed `def`, or −1 (no ROUTE names it): the handle the live edits below take.
+    pub fn handle(&self, def: &str) -> i32 {
+        index_of(&self.scene, def).map_or(-1, |i| i as i32)
+    }
+
+    /// Live edit: translation (3), rotation quaternion (4) and scale (3) of many Transforms, 10 floats a handle, as one
+    /// update of the world matrices and the GPU. Returns how many handles it reached.
+    pub fn set_trs(&mut self, handles: &[i32], values: &[f32]) -> u32 {
+        use x3d_scene::runtime::Value;
+        let (mut all, mut reached) = (x3d_scene::runtime::Changes::default(), 0);
+        for (&h, v) in handles.iter().zip(values.chunks_exact(10)) {
+            let Ok(h) = u32::try_from(h) else { continue };
+            let q = glam::Quat::from_xyzw(v[3], v[4], v[5], v[6]).normalize();
+            let edits = [
+                ("translation", Value::Vec3(glam::Vec3::new(v[0], v[1], v[2]))),
+                ("rotation", Value::Rotation(q)),
+                ("scale", Value::Vec3(glam::Vec3::new(v[7], v[8], v[9]))),
+            ];
+            let mut hit = false;
+            for (field, value) in edits {
+                hit |= self.scene.set_field(h, field, value).transforms;
+            }
+            all.transforms |= hit;
+            reached += u32::from(hit);
+        }
+        self.scene.finish_edits(&all);
+        self.renderer.update(&self.scene, &all);
+        reached
+    }
+
+    /// Live edit: base colour (3), emissive colour (3), metallic and roughness of many PhysicalMaterials, 8 floats a handle.
+    pub fn set_materials(&mut self, handles: &[i32], values: &[f32]) -> u32 {
+        use x3d_scene::runtime::Value;
+        let (mut all, mut reached) = (x3d_scene::runtime::Changes::default(), 0);
+        for (&h, v) in handles.iter().zip(values.chunks_exact(8)) {
+            let Ok(h) = u32::try_from(h) else { continue };
+            let edits = [
+                ("baseColor", Value::Vec3(glam::Vec3::new(v[0], v[1], v[2]))),
+                ("emissiveColor", Value::Vec3(glam::Vec3::new(v[3], v[4], v[5]))),
+                ("metallic", Value::Float(v[6])),
+                ("roughness", Value::Float(v[7])),
+            ];
+            let mut hit = false;
+            for (field, value) in edits {
+                hit |= self.scene.set_field(h, field, value).materials;
+            }
+            all.materials |= hit;
+            reached += u32::from(hit);
+        }
+        self.renderer.update(&self.scene, &all);
+        reached
+    }
+
+    /// Put the camera somewhere: orbit target, distance, yaw and pitch in radians (as x3d-render's orbit camera).
+    pub fn set_camera(&mut self, x: f32, y: f32, z: f32, distance: f32, yaw: f32, pitch: f32) {
+        self.camera.target = glam::Vec3::new(x, y, z);
+        self.camera.distance = distance.max(1e-3);
+        self.camera.yaw = yaw;
+        self.camera.pitch = pitch;
+    }
+
     /// Watch channels, one per line, tab separated: the TimeSensor's DEF, then
     /// `trs DEF translation|rotation|scale`, `mat DEF base|emissive lit|unlit`,
     /// `switch DEF child` or `visible DEF`.
@@ -246,6 +307,27 @@ impl Viewer {
         ]
     }
 
+    /// Gravity on the GaussianSplats that carry masses: `steps` leapfrog steps of `dt` (G = 1). Returns the bodies moved.
+    pub fn nbody_step(&mut self, dt: f32, steps: u32) -> u32 {
+        let Some((s, device, queue)) = self.renderer.splats_mut() else { return 0 };
+        s.step(device, queue, dt, steps);
+        s.bodies()
+    }
+
+    /// Ask for a copy of the bodies; [`Viewer::nbody_poll`] returns it some frames later.
+    pub fn nbody_request(&mut self) -> bool {
+        self.renderer.splats_mut().is_some_and(|(s, device, queue)| s.request(device, queue))
+    }
+
+    /// Positions (x, y, z, mass) then velocities (x, y, z, 0) of every body; empty until the copy has arrived.
+    pub fn nbody_poll(&mut self) -> Vec<f32> {
+        self.renderer.splats_mut().and_then(|(s, _, _)| s.poll()).unwrap_or_default()
+    }
+
+    pub fn supports_splats(&self) -> bool {
+        self.renderer.splats().is_some()
+    }
+
     pub fn supports_particles(&self) -> bool {
         self.renderer.supports_particles()
     }
@@ -280,6 +362,11 @@ impl Viewer {
             "headlight" => self.settings.headlight = if value < 0.0 { None } else { Some(value != 0.0) },
             "shadows" => self.settings.shadows = value != 0.0,
             "bloom" => self.settings.bloom = value as f32,
+            "splat_brightness" | "splat_min_px" => {
+                if let Some((s, _, _)) = self.renderer.splats_mut() {
+                    *(if key == "splat_min_px" { &mut s.min_px } else { &mut s.brightness }) = value as f32;
+                }
+            }
             "exposure" => self.settings.exposure = value as f32,
             "cull_back_faces" => self.settings.cull_back_faces = value != 0.0,
             "tone_map" => {

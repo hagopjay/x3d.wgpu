@@ -42,5 +42,5 @@ pub use parse::{LoadOptions, load, load_with, parse_str, parse_str_with};
 pub use report::{Report, Stats};
 pub use scene::{
     Aabb, Background, CubeMap, Draw, Environment, Fog, Light, LightKind, LodTag, Material, Mesh, ParticleSystem, Pbr,
-    Scene, ShaderSource, SwitchGuard, TextureRef, Textures, Topology, Vertex, Viewpoint,
+    Scene, ShaderSource, SplatCloud, SwitchGuard, TextureRef, Textures, Topology, Vertex, Viewpoint,
 };

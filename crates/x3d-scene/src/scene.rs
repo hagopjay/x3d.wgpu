@@ -583,6 +583,8 @@ pub struct Scene {
     pub draws: Vec<Draw>,
     /// ParticleSystems (drawn on GPUs with compute).
     pub particles: Vec<ParticleSystem>,
+    /// GaussianSplats (drawn on GPUs with compute).
+    pub splats: Vec<SplatCloud>,
     pub lights: Vec<Light>,
     pub viewpoints: Vec<Viewpoint>,
     pub background: Background,
@@ -611,6 +613,26 @@ pub struct Scene {
     pub shader_fields: Vec<Value>,
     /// TimeSensors, interpolators and ROUTEs.
     pub animation: Animation,
+}
+
+/// An X3D 4.1 `GaussianSplats`: base colour only, drawn additively. Masses and velocities, when the node carries them
+/// as `MetadataFloat`s, make it a cloud that gravity can move.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SplatCloud {
+    /// The transform node it hangs from.
+    pub node: u32,
+    pub position: Vec<Vec3>,
+    /// Linear RGB and opacity.
+    pub color: Vec<[f32; 4]>,
+    /// The longest axis, in units of the width, and the width.
+    pub axis: Vec<[f32; 4]>,
+    /// MetadataFloat `velocity` (3 a splat) and `mass` (1 a splat); empty when absent.
+    pub velocity: Vec<Vec3>,
+    pub mass: Vec<f32>,
+    /// MetadataFloat `softening`.
+    pub softening: f32,
+    /// MetadataFloat `stretch`: drawn length = min(max, a + b × speed) widths; zero to use `axis`.
+    pub stretch: [f32; 3],
 }
 
 /// An X3D `ParticleSystem`, reduced to what one GPU kernel needs.

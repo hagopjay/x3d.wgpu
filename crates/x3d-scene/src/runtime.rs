@@ -651,6 +651,8 @@ impl Scene {
                         "diffuseColor" | "baseColor" => v.vec3().map(|c| m.diffuse = c),
                         "specularColor" => v.vec3().map(|c| m.specular = c),
                         "transparency" => v.float().map(|x| m.transparency = x.clamp(0.0, 1.0)),
+                        "metallic" => v.float().zip(m.pbr.as_mut()).map(|(x, p)| p.metallic = x.clamp(0.0, 1.0)),
+                        "roughness" => v.float().zip(m.pbr.as_mut()).map(|(x, p)| p.roughness = x.clamp(0.0, 1.0)),
                         "shininess" => v.float().map(|x| m.shininess = x),
                         "ambientIntensity" => v.float().map(|x| m.ambient_intensity = x),
                         _ => None,
@@ -713,6 +715,28 @@ impl Scene {
                     changes.shader_fields = true;
                 }
             }
+        }
+    }
+
+    /// Write one field of event-graph node `node`, as an SAI client would: no ROUTE, no clock. An editor outside the scene
+    /// (a live link) uses it. World matrices are not recomputed: call [`Scene::finish_edits`] once after a batch.
+    pub fn set_field(&mut self, node: u32, field: &str, v: Value) -> Changes {
+        let mut changes = Changes::default();
+        let mut anim = std::mem::take(&mut self.animation);
+        if let Some(AnimNode::Target(target)) = anim.nodes.get_mut(node as usize) {
+            self.apply(target, field, v, &mut changes);
+        }
+        self.animation = anim;
+        changes
+    }
+
+    /// Recompute what a batch of [`Scene::set_field`] calls moved.
+    pub fn finish_edits(&mut self, changes: &Changes) {
+        if changes.transforms {
+            self.update_worlds();
+        }
+        if changes.transforms || changes.lights {
+            self.update_light_worlds();
         }
     }
 
