@@ -3,7 +3,7 @@
 // (NullEngine: flow graphs need no GPU).
 //
 //   BABYLON_JS=…/babylonjs/babylon.js BABYLON_LOADERS=…/babylonjs-loaders/babylonjs.loaders.min.js \
-//     node traits/tools/judge_khr.cjs traits/Damageable.test.json compiled.gltf
+//     node traits/tools/judge_khr.cjs traits/Damageable.test.json compiled.gltf|packed.glb
 //
 // A pack `set` [DEF, field, value] is notifyCustomEvent('DEF.field', {value}); an `event`
 // expects exactly one 'DEF.field' custom event with that value since the last set, a
@@ -28,11 +28,21 @@ const close = (a, b) => {
 const plain = (v) => (v && typeof v.asArray === 'function' ? Array.from(v.asArray()) : v);
 const toBabylon = (v, t) => (t === 'SFVec3f' || (Array.isArray(v) && v.length === 3) ? new BABYLON.Vector3(v[0], v[1], v[2]) : v);
 
-async function judge(pack, gltf) {
+/** The JSON chunk of a GLB (for its event list). */
+function glbJson(bytes) {
+  if (bytes.readUInt32LE(0) !== 0x46546c67) throw new Error('not a GLB');
+  return JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)).toString('utf8'));
+}
+
+/** `asset` is a glTF object, or the bytes of a .glb (loaded as it is, chunks and extensions included). */
+async function judge(pack, asset) {
+  const glb = Buffer.isBuffer(asset);
+  const gltf = glb ? glbJson(asset) : asset;
   const engine = new BABYLON.NullEngine();
   const scene = new BABYLON.Scene(engine);
   new BABYLON.FreeCamera('judge', BABYLON.Vector3.Zero(), scene);   // render() needs one; nothing is drawn
-  await BABYLON.SceneLoader.AppendAsync('', 'data:' + JSON.stringify(gltf), scene, undefined, '.gltf');
+  if (glb) await BABYLON.SceneLoader.AppendAsync('', 'data:model/gltf-binary;base64,' + asset.toString('base64'), scene, undefined, '.glb');
+  else await BABYLON.SceneLoader.AppendAsync('', 'data:' + JSON.stringify(gltf), scene, undefined, '.gltf');
   scene.render();
   const co = BABYLON.FlowGraphCoordinator.SceneCoordinators.get(scene)[0];
   co.dispatchEventsSynchronously = true;
@@ -63,11 +73,12 @@ async function judge(pack, gltf) {
   return { engine: 'Babylon.js ' + BABYLON.Engine.Version + ' (NullEngine)', judged, wrong, positions };
 }
 
-module.exports = { judge };
+module.exports = { judge, glbJson };
 
 if (require.main === module) {
   const [packFile, gltfFile] = process.argv.slice(2);
-  judge(JSON.parse(fs.readFileSync(packFile, 'utf8')), JSON.parse(fs.readFileSync(gltfFile, 'utf8')))
+  const asset = gltfFile.endsWith('.glb') ? fs.readFileSync(gltfFile) : JSON.parse(fs.readFileSync(gltfFile, 'utf8'));
+  judge(JSON.parse(fs.readFileSync(packFile, 'utf8')), asset)
     .then((v) => { console.log(JSON.stringify(v)); process.exit(v.wrong.length ? 1 : 0); })
     .catch((e) => { console.error(e.stack || e.message); process.exit(2); });
 }

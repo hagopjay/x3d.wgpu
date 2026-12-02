@@ -37,6 +37,8 @@ pub mod runtime;
 pub mod scene;
 #[cfg(feature = "wasm-script")]
 pub mod script;
+#[cfg(feature = "smart-asset")]
+pub mod smart;
 pub mod support;
 
 // 🦀 Re-exports: users write `x3d_scene::Scene`, not `x3d_scene::scene::Scene`.
