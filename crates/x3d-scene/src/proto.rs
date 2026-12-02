@@ -219,6 +219,8 @@ enum Binding<'a, 'i> {
 
 /// One instance being expanded: its interface values and DEF renames.
 struct Ctx<'a, 'i> {
+    /// The PROTO's name, for reports.
+    proto: String,
     fields: HashMap<String, Binding<'a, 'i>>,
     renames: HashMap<String, String>,
     /// Synthetic DEFs given to body nodes with IS but no DEF, by node.
@@ -291,6 +293,20 @@ fn escape(s: &str) -> String {
 }
 
 impl<'n, 'a, 'i> Expander<'n, 'a, 'i> {
+    /// A PROTO body is its own name scope (ISO/IEC 19775-1, 4.4.4.3): a name it uses but does not define is
+    /// not the scene's name of the same spelling. Such a reference is refused and reported, so a
+    /// body reaches the outside only through its interface (IS). Returns true when `name` is inside.
+    fn inside(&mut self, c: &Ctx<'a, 'i>, name: &str, what: &str) -> bool {
+        if c.renames.contains_key(name) {
+            return true;
+        }
+        self.notes.problems.push(format!(
+            "{}: body names '{name}' ({what}), which is outside the instance; refused (use the interface)",
+            c.proto
+        ));
+        false
+    }
+
     /// Build the interface values of `inst` (a ProtoInstance) against `decl`.
     fn ctx(&mut self, inst: Node<'a, 'i>, decl: Node<'a, 'i>) -> Ctx<'a, 'i> {
         let name = decl.attribute("name").unwrap_or("P");
@@ -345,7 +361,7 @@ impl<'n, 'a, 'i> Expander<'n, 'a, 'i> {
                 }
             }
         }
-        Ctx { fields, renames, synth, emitted: Default::default() }
+        Ctx { proto: name.to_owned(), fields, renames, synth, emitted: Default::default() }
     }
 
     /// First pass over the scene: give every instance its context and record
@@ -418,6 +434,11 @@ impl<'n, 'a, 'i> Expander<'n, 'a, 'i> {
                 return;
             }
             if let Some(u) = n.attribute("USE") {
+                if let Some(c) = ctx
+                    && !self.inside(c, u, "USE")
+                {
+                    return;
+                }
                 // USE of an expanded instance: the same first body node.
                 let u = ctx.and_then(|c| c.renames.get(u).cloned()).unwrap_or_else(|| u.to_owned());
                 let first = self.uses.get(&u).cloned();
@@ -444,6 +465,18 @@ impl<'n, 'a, 'i> Expander<'n, 'a, 'i> {
         // Values for a Script's (or shader's) own `<field>` children, set by IS.
         let mut field_values: HashMap<String, String> = HashMap::new();
         if let Some(c) = ctx {
+            if let Some(u) = n.attribute("USE")
+                && !self.inside(c, u, "USE")
+            {
+                return;
+            }
+            if tag == "MetadataString"
+                && n.attribute("name") == Some("bind")
+                && let Some(target) = n.attribute("value").and_then(|v| split_mfstring(v).into_iter().next())
+                && !self.inside(c, &target, "Script bind")
+            {
+                return;
+            }
             for (k, v) in attrs.iter_mut() {
                 if (k == "DEF" || k == "USE") && c.renames.contains_key(v.as_str()) {
                     *v = c.renames[v.as_str()].clone();
@@ -640,6 +673,11 @@ impl<'n, 'a, 'i> Expander<'n, 'a, 'i> {
 
     fn emit_route(&mut self, r: Node<'a, 'i>, out: &mut String, ctx: Option<&Ctx<'a, 'i>>) {
         let get = |k: &str| r.attribute(k).unwrap_or_default().to_owned();
+        if let Some(c) = ctx
+            && !(self.inside(c, &get("fromNode"), "ROUTE fromNode") & self.inside(c, &get("toNode"), "ROUTE toNode"))
+        {
+            return;
+        }
         let ren = |d: String| ctx.and_then(|c| c.renames.get(&d).cloned()).unwrap_or(d);
         let (from, ff, to, tf) = (ren(get("fromNode")), get("fromField"), ren(get("toNode")), get("toField"));
         let ends = |node: &str, field: &str| -> Vec<(String, String)> {

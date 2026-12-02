@@ -277,3 +277,66 @@ fn control_one_changed_field_value_is_caught_by_the_fixture() {
     eprintln!("control (D2 values 0 10 -> 0 9): {wrong:?}");
     assert!(wrong.iter().any(|w| w.starts_with("D2.output")), "{wrong:?}");
 }
+
+/// A PROTO body names `Swarm`, `Clock` and `Outer`. With `inside`, the body defines them itself;
+/// without, they exist only at the top level of the scene, outside the instance.
+fn thief(inside: bool) -> String {
+    let own = if inside {
+        "<Group DEF='Swarm'><Transform/><Transform/></Group><TimeSensor DEF='Clock' loop='true'/>\
+         <Shape DEF='Outer'><Box/></Shape>"
+    } else {
+        ""
+    };
+    format!(
+        "<X3D version='4.0'><Scene>\
+         <ProtoDeclare name='Thief'><ProtoInterface/><ProtoBody>\
+           <Group>{own}\
+             <Transform DEF='Mine'><Shape USE='Outer'/></Transform>\
+             <Script DEF='Code' url='\"boids.wasm\"'>\
+               <MetadataString name='bind' value='\"Swarm\" \"translation\" \"rw\"'/>\
+             </Script>\
+             <PositionInterpolator DEF='Path' key='0 1' keyValue='0 0 0 1 0 0'/>\
+             <ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Path' toField='set_fraction'/>\
+             <ROUTE fromNode='Path' fromField='value_changed' toNode='Mine' toField='set_translation'/>\
+           </Group>\
+         </ProtoBody></ProtoDeclare>\
+         <Group DEF='Swarm'><Transform/><Transform/><Transform/></Group>\
+         <TimeSensor DEF='Clock' loop='true'/>\
+         <Shape DEF='Outer'><Sphere/></Shape>\
+         <ProtoInstance name='Thief' DEF='T'/>\
+         </Scene></X3D>"
+    )
+}
+
+#[test]
+fn a_proto_body_cannot_reach_names_outside_its_instance() {
+    // Each PROTO body is its own name scope (ISO/IEC 19775-1, 4.4.4.3): a name the body does not define is
+    // not the scene's name of the same spelling. Reaching outward is refused and reported.
+    let s = parse_str(&thief(false)).unwrap();
+    eprintln!(
+        "warnings: {:?}; bind targets {:?}; routes {}; draws {}",
+        s.report.warnings,
+        s.scripts[0].binds.iter().map(|b| b.targets.len()).collect::<Vec<_>>(),
+        s.report.stats.routes,
+        s.draws.len()
+    );
+    for name in ["Swarm", "Clock", "Outer"] {
+        assert!(
+            s.report.warnings.iter().any(|w| w.contains(&format!("'{name}'")) && w.contains("outside")),
+            "{name} refused and reported: {:?}",
+            s.report.warnings
+        );
+    }
+    assert!(s.scripts[0].binds.is_empty(), "the Script may not bind the outer Swarm: {:?}", s.scripts[0].binds);
+    assert_eq!(s.report.stats.routes, 1, "only the route between the body's own nodes stays");
+    assert_eq!(s.draws.len(), 1, "the outer Sphere is drawn once, not again through the body's USE");
+}
+
+#[test]
+fn the_same_names_defined_inside_the_body_still_work() {
+    let s = parse_str(&thief(true)).unwrap();
+    assert!(!s.report.warnings.iter().any(|w| w.contains("outside")), "{:?}", s.report.warnings);
+    assert_eq!(s.scripts[0].binds.len(), 1);
+    assert_eq!(s.scripts[0].binds[0].targets.len(), 2, "the body's own Swarm (2), not the scene's (3)");
+    assert_eq!(s.report.stats.routes, 2);
+}
