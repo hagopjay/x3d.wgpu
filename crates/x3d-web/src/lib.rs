@@ -43,6 +43,8 @@ pub struct Viewer {
     /// What the page watches: a probe with its event-graph index, and its TimeSensor's.
     watched: Vec<(Probe, Option<u32>, Option<u32>)>,
     stats: FrameStats,
+    /// Particle-mesh gravity in a periodic box, apart from the scene.
+    pm: Option<x3d_render::pm::ParticleMesh>,
 }
 
 fn index_of(scene: &Scene, name: &str) -> Option<u32> {
@@ -115,6 +117,7 @@ impl Viewer {
             now: 0.0,
             watched: Vec::new(),
             stats: FrameStats::default(),
+            pm: None,
         })
     }
 
@@ -322,6 +325,39 @@ impl Viewer {
     /// Positions (x, y, z, mass) then velocities (x, y, z, 0) of every body; empty until the copy has arrived.
     pub fn nbody_poll(&mut self) -> Vec<f32> {
         self.renderer.splats_mut().and_then(|(s, _, _)| s.poll()).unwrap_or_default()
+    }
+
+    /// Start particle-mesh gravity on an `n`³ grid in a periodic box of side `box_len`, one particle per cell.
+    /// `x` and `p` are 3 floats per particle. Returns an empty string, or why it could not start.
+    pub fn pm_create(&mut self, n: u32, box_len: f32, x: &[f32], p: &[f32]) -> String {
+        match x3d_render::pm::ParticleMesh::new(&self.gpu.device, &self.gpu.queue, n, box_len, x, p) {
+            Ok(pm) => {
+                self.pm = Some(pm);
+                String::new()
+            }
+            Err(e) => e,
+        }
+    }
+
+    /// One kick-drift-kick step: the two kick coefficients (Poisson constant times time weight) and the drift factor.
+    pub fn pm_step(&mut self, kick0: f32, kick1: f32, drift: f32) -> bool {
+        let Some(pm) = &mut self.pm else { return false };
+        pm.step(&self.gpu.device, &self.gpu.queue, [kick0, kick1], drift);
+        true
+    }
+
+    /// Ask for positions then momenta (4 floats each); [`Viewer::pm_poll`] returns them some frames later.
+    pub fn pm_request(&mut self) -> bool {
+        let Some(pm) = &mut self.pm else { return false };
+        pm.request(&self.gpu.device, &self.gpu.queue, false)
+    }
+
+    pub fn pm_poll(&mut self) -> Vec<f32> {
+        self.pm.as_mut().and_then(|pm| pm.poll()).unwrap_or_default()
+    }
+
+    pub fn pm_free(&mut self) {
+        self.pm = None;
     }
 
     pub fn supports_splats(&self) -> bool {

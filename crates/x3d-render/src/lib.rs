@@ -29,6 +29,7 @@ pub mod gpu;
 pub mod headless;
 pub mod particles;
 pub mod pipeline_cache;
+pub mod pm;
 pub mod post;
 pub mod renderer;
 pub mod shadows;
