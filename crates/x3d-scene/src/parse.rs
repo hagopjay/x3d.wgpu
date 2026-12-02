@@ -135,14 +135,31 @@ fn parse_inner(xml: &str, opts: &LoadOptions, dir: Option<&Path>, state: &mut In
                 .into(),
         });
     }
+    // PROTO instances become plain X3D first (see `proto.rs`).
+    let expanded = crate::proto::expand(xml, dir);
+    let xml = expanded.as_ref().map_or(xml, |(text, _)| text.as_str());
     let doc = Document::parse_with_options(xml, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() })?;
     let scene_el = doc.descendants().find(|n| n.has_tag_name("Scene")).ok_or(Error::NoScene)?;
 
     let mut loader = Loader::new(&doc, opts, dir, state);
     loader.children(scene_el, Mat4::IDENTITY, 0)?;
     loader.wire_routes(&doc);
+    // Nodes behind PROTO interfaces join the event graph even when no ROUTE names them, so SAI can reach them.
+    if let Some((_, notes)) = &expanded {
+        for (def, _) in notes.interfaces.values().flatten() {
+            loader.anim_node(def);
+        }
+    }
     loader.count_silent_drops(scene_el);
-    Ok(loader.finish())
+    let mut scene = loader.finish();
+    if let Some((_, notes)) = expanded {
+        scene.report.stats.proto_instances = notes.expanded;
+        scene.proto_fields = notes.interfaces;
+        for p in notes.problems {
+            scene.report.warn(format!("PROTO: {p}"));
+        }
+    }
+    Ok(scene)
 }
 
 // ---------------------------------------------------------------------------

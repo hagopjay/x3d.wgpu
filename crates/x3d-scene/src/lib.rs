@@ -31,6 +31,7 @@ pub mod fields;
 pub mod geometry;
 mod parse;
 pub mod probe;
+pub mod proto;
 pub mod report;
 pub mod runtime;
 pub mod scene;

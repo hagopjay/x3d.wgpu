@@ -505,12 +505,47 @@ impl Scene {
     /// events routed to a Script are dropped.
     pub fn advance_with(&mut self, t: f64, host: Option<&mut dyn ScriptHost>) -> Changes {
         let mut anim = std::mem::take(&mut self.animation);
-        let changes = self.cascade(&mut anim, LOAD_TIME + t.max(0.0), host);
+        let changes = self.cascade(&mut anim, LOAD_TIME + t.max(0.0), Vec::new(), None, host);
         self.animation = anim;
         changes
     }
 
-    fn cascade(&mut self, anim: &mut Animation, now: f64, mut host: Option<&mut dyn ScriptHost>) -> Changes {
+    /// The (DEF, field) pairs an SAI client means by `def.field`: through a PROTO
+    /// instance's interface when `def` is one, else itself. Field in normal form.
+    pub fn interface(&self, def: &str, field: &str) -> Vec<(String, String)> {
+        let f = field_name(field);
+        self.proto_fields
+            .get(&(def.to_owned(), field.to_owned()))
+            .or_else(|| self.proto_fields.get(&(def.to_owned(), f.to_owned())))
+            .map(|v| v.iter().map(|(d, x)| (d.clone(), field_name(x).to_owned())).collect())
+            .unwrap_or_else(|| vec![(def.to_owned(), f.to_owned())])
+    }
+
+    /// Send one event to `def.field` at `t`, as an SAI client's `setValue` would,
+    /// run the cascade, and return every event it caused: (DEF, field, value).
+    pub fn inject(&mut self, def: &str, field: &str, value: Value, t: f64) -> Vec<(String, String, Value)> {
+        let mut anim = std::mem::take(&mut self.animation);
+        let mut to = Vec::new();
+        for (d, f) in self.interface(def, field) {
+            if let Some(i) = anim.names.iter().position(|n| *n == d) {
+                to.push((i as u32, f, value));
+            }
+        }
+        let mut trace = Vec::new();
+        self.cascade(&mut anim, LOAD_TIME + t.max(0.0), to, Some(&mut trace), None);
+        let named = trace.into_iter().map(|(n, f, v)| (anim.names[n as usize].clone(), f, v)).collect();
+        self.animation = anim;
+        named
+    }
+
+    fn cascade(
+        &mut self,
+        anim: &mut Animation,
+        now: f64,
+        inject: Vec<(u32, String, Value)>,
+        mut trace: Option<&mut Vec<(u32, String, Value)>>,
+        mut host: Option<&mut dyn ScriptHost>,
+    ) -> Changes {
         let mut changes = Changes::default();
         // Routes by (source node, source field).
         let mut by_source: HashMap<(u32, &str), Vec<usize>> = HashMap::new();
@@ -612,7 +647,28 @@ impl Scene {
 
         // 2. Events flow along routes until nothing new happens.
         let mut writes: Vec<(u32, String, Value)> = Vec::new();
+        // Events from outside (SAI) arrive first, as if routed in.
+        for (to, field, value) in inject {
+            match &mut anim.nodes[to as usize] {
+                AnimNode::Behaviour(Behaviour::Script { .. }) => {
+                    if let Some(h) = host.as_deref_mut() {
+                        for (out, v) in h.event(to, &field, value, now) {
+                            queue.push_back((to, Cow::Owned(out), v));
+                        }
+                    }
+                }
+                AnimNode::Behaviour(b) => {
+                    for (out, v) in receive(b, &field, value, now) {
+                        queue.push_back((to, Cow::Borrowed(out), v));
+                    }
+                }
+                AnimNode::Target(_) => writes.push((to, field, value)),
+            }
+        }
         while let Some((from, field, value)) = queue.pop_front() {
+            if let Some(t) = trace.as_deref_mut() {
+                t.push((from, field.to_string(), value));
+            }
             let Some(routes) = by_source.get(&(from, &*field)) else {
                 continue;
             };
