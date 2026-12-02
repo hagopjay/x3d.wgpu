@@ -1,0 +1,84 @@
+{
+ "date": "2026-12-02",
+ "packs": {
+  "Activatable": {
+   "graphNodes": 16,
+   "judged": 6,
+   "wrong": [],
+   "positions": {
+    "A1": [
+     0,
+     0,
+     0
+    ],
+    "A2": [
+     0,
+     0,
+     0
+    ]
+   }
+  },
+  "Damageable": {
+   "graphNodes": 50,
+   "judged": 13,
+   "wrong": [],
+   "positions": {
+    "D1": [
+     0,
+     0,
+     0
+    ],
+    "D2": [
+     0,
+     0,
+     0
+    ]
+   }
+  },
+  "Grabbable": {
+   "graphNodes": 30,
+   "judged": 9,
+   "wrong": [],
+   "positions": {
+    "G1": [
+     1,
+     2,
+     3
+    ],
+    "G2": [
+     0,
+     0,
+     0
+    ]
+   }
+  }
+ },
+ "controls": {
+  "mutant (heal clamp min -> max)": {
+   "judged": 13,
+   "wrong": [
+    "step 7: D1.health sent [100], expected one 80",
+    "step 9: D1.health sent [150], expected one 100",
+    "step 11: D1.health sent [150], expected one 100",
+    "step 21: D1.health sent [50], expected one 0",
+    "step 22: D1.isDead sent [], expected one true"
+   ]
+  },
+  "silent (no event/send fires)": {
+   "judged": 13,
+   "wrong": [
+    "step 3: D1.health sent [], expected one 70",
+    "step 7: D1.health sent [], expected one 80",
+    "step 9: D1.health sent [], expected one 100",
+    "step 11: D1.health sent [], expected one 100",
+    "step 13: D2.health sent [], expected one 0",
+    "step 14: D2.isDead sent [], expected one true",
+    "step 21: D1.health sent [], expected one 0",
+    "step 22: D1.isDead sent [], expected one true"
+   ]
+  }
+ },
+ "engine": "Babylon.js 9.32.0 (NullEngine)",
+ "grabbableMovedOnlyG1": true,
+ "ok": true
+}
