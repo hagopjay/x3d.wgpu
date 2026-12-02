@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>S2 Script host check</title>
+<pre id="out">running…</pre>
+<script type="module">
+// The S2 jobs in this browser, each in a module Web Worker. The page is served next to the repo;
+// ?handoff=<path> names the hand-off directory (default /handoff/).
+import { jobs, NAMES, verdict } from './jobs.mjs';
+const base = new URLSearchParams(location.search).get('handoff') ?? '/handoff/';
+const files = Object.fromEntries(await Promise.all(NAMES.map(async (n) => [n, await (await fetch(base + n)).arrayBuffer()])));
+const jsGuest = new URL('../../guests/boids-js/boids.mjs', import.meta.url).href;
+const results = [];
+for (const job of jobs(files, jsGuest)) {
+  const w = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });
+  const res = await new Promise((ok, bad) => { w.onmessage = (e) => ok(e.data); w.onerror = (e) => bad(e.message); w.postMessage(job); });
+  w.terminate();
+  results.push(verdict(job, res));
+}
+window.__s2 = { engine: navigator.userAgent, results, pass: results.every((r) => r.pass) };
+document.getElementById('out').textContent = JSON.stringify(window.__s2, null, 1);
+</script>

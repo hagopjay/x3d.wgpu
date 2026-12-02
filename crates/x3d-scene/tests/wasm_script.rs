@@ -212,9 +212,13 @@ fn control_b_a_guest_that_loops_forever_is_stopped_and_the_scene_goes_on() {
     );
     assert_eq!(r.running, 0, "the guest is suspended");
     assert!(r.receipt.iter().any(|l| l.contains("spent its budget")), "{:?}", r.receipt);
-    // The bound is in fuel, which is deterministic: the stopped tick spent exactly its budget, no more.
+    // The bound is in fuel, which is deterministic: the stopped tick spent its budget and not one
+    // unit more. wasmi charges a whole block's fuel on entry (`Op::ConsumeFuel`) and stops when
+    // what is left is less than the next block's cost, so up to one block's cost can be left over
+    // (the v0 guest happened to land on 0; the v1 guest stops with 1 left).
     let worst = *r.fuel.iter().max().unwrap();
-    assert_eq!(worst, budget, "a runaway spends its budget and not one unit more");
+    assert!(worst <= budget, "a runaway spends its budget and not one unit more: {worst} > {budget}");
+    assert!(budget - worst < 64, "and stops within one block of it: {} left", budget - worst);
     // Time depends on the machine and its load; only a loose sanity bound here.
     assert!(hang_frame < 10.0 * typical + 20.0, "{hang_frame} ms vs typical {typical} ms");
     assert!(after < 1.0, "frames after the stop cost almost nothing: {after} ms");

@@ -24,7 +24,7 @@ sha2 = { workspace = true, optional = true }
 
 [features]
 default = ["gzip"]
-wasm-script = ["dep:wasmi"]
+wasm-script = ["dep:wasmi", "dep:sha2"]
 gzip = ["dep:flate2"]
 smart-asset = ["gzip", "dep:serde_json", "dep:sha2"]
 # Derive bytemuck::Pod on `Vertex` so renderers can upload it without copying.

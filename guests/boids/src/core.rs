@@ -3,6 +3,9 @@
 // the same arithmetic compiled two ways. f32 only, fixed order, no FMA.
 
 pub const MAX: usize = 1024;
+/// Obstacles a flock can avoid (ABI v1, a second, read-only binding).
+#[allow(dead_code)] // used by the guest; the native references include this file too
+pub const MAX_OBST: usize = 64;
 
 pub struct Flock {
     pub n: usize,
@@ -30,7 +33,14 @@ impl Flock {
     }
 
     /// One step over `pos` (3 floats per boid). Returns Some(new alarm state) when it changes.
+    #[allow(dead_code)] // the v1 guest calls step_with; the native reference and older callers call this
     pub fn step(&mut self, pos: &mut [f32], dt: f32) -> Option<bool> {
+        self.step_with(pos, &[], dt)
+    }
+
+    /// As [`Flock::step`], pushed away from `obst` (3 floats per obstacle) within 1 m.
+    /// With no obstacles it does exactly what `step` did before obstacles existed.
+    pub fn step_with(&mut self, pos: &mut [f32], obst: &[f32], dt: f32) -> Option<bool> {
         let n = self.n;
         let (radius2, sep2, max_speed) = (1.5f32 * 1.5, 0.35f32 * 0.35, 1.2f32);
         let mut acc = [0.0f32; 3 * MAX];
@@ -63,6 +73,18 @@ impl Flock {
             if pr2 < nearest {
                 nearest = pr2;
             }
+            let mut ob = [0.0f32; 3];
+            let mut o = 0;
+            while o + 3 <= obst.len() {
+                let e = [xi - obst[o], yi - obst[o + 1], zi - obst[o + 2]];
+                let r2 = e[0] * e[0] + e[1] * e[1] + e[2] * e[2];
+                if r2 < 1.0 {
+                    for q in 0..3 {
+                        ob[q] += 2.0 * e[q] / (r2 + 0.05);
+                    }
+                }
+                o += 3;
+            }
             for q in 0..3 {
                 let mut f = 0.0f32;
                 if k > 0 {
@@ -73,6 +95,9 @@ impl Flock {
                 f -= 0.02 * pos[3 * i + q]; // a soft pull home keeps the flock in view
                 if pr2 < 2.5 * 2.5 {
                     f -= 3.0 * p[q] / (pr2 + 0.05);
+                }
+                if !obst.is_empty() {
+                    f += ob[q];
                 }
                 acc[3 * i + q] = f;
             }
