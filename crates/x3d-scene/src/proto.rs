@@ -265,6 +265,17 @@ fn base_field(f: &str) -> &str {
     f.strip_prefix("set_").or_else(|| f.strip_suffix("_changed")).unwrap_or(f)
 }
 
+/// An MFString value (`"Swarm" "translation" "rw"`) with its first string renamed, if it is a renamed DEF.
+fn rename_first_string(v: &str, renames: &HashMap<String, String>) -> String {
+    let Some(a) = v.find('"') else { return v.to_owned() };
+    let Some(len) = v[a + 1..].find('"') else { return v.to_owned() };
+    let first = &v[a + 1..a + 1 + len];
+    match renames.get(first) {
+        Some(r) => format!("{}\"{r}\"{}", &v[..a], &v[a + 2 + len..]),
+        None => v.to_owned(),
+    }
+}
+
 fn escape(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
@@ -430,11 +441,20 @@ impl<'n, 'a, 'i> Expander<'n, 'a, 'i> {
         let mut nested_values = String::new();
         let mut nested_nodes: Vec<(String, Vec<Node>)> = Vec::new();
         let mut replaced: Vec<String> = Vec::new();
+        // Values for a Script's (or shader's) own `<field>` children, set by IS.
+        let mut field_values: HashMap<String, String> = HashMap::new();
         if let Some(c) = ctx {
             for (k, v) in attrs.iter_mut() {
                 if (k == "DEF" || k == "USE") && c.renames.contains_key(v.as_str()) {
                     *v = c.renames[v.as_str()].clone();
                 }
+            }
+            // A Script's `bind` metadata names a DEF in the body: scope it to this instance.
+            if tag == "MetadataString"
+                && n.attribute("name") == Some("bind")
+                && let Some((_, v)) = attrs.iter_mut().find(|(k, _)| k == "value")
+            {
+                *v = rename_first_string(v, &c.renames);
             }
             if let Some(s) = c.synth.get(&n.id()) {
                 attrs.push(("DEF".into(), s.clone()));
@@ -461,7 +481,13 @@ impl<'n, 'a, 'i> Expander<'n, 'a, 'i> {
                         }
                         continue;
                     }
+                    let own_field = n
+                        .children()
+                        .any(|f| f.has_tag_name("field") && f.attribute("name") == Some(nf));
                     match c.fields.get(pf) {
+                        Some(Binding::Text(v)) if own_field => {
+                            field_values.insert(nf.to_owned(), v.clone());
+                        }
                         Some(Binding::Text(v)) => {
                             attrs.retain(|(k, _)| k != nf);
                             attrs.push((nf.to_owned(), v.clone()));
@@ -497,6 +523,21 @@ impl<'n, 'a, 'i> Expander<'n, 'a, 'i> {
             if child.has_tag_name("fieldValue")
                 && child.attribute("name").is_some_and(|f| replaced.iter().any(|r| r == f))
             {
+                continue;
+            }
+            if child.has_tag_name("field")
+                && let Some(v) = child.attribute("name").and_then(|f| field_values.get(f))
+            {
+                // The field declaration with the instance's value; its children (if any) follow.
+                out.push_str("<field");
+                for a in child.attributes().filter(|a| a.name() != "value") {
+                    let _ = write!(out, " {}=\"{}\"", a.name(), escape(a.value()));
+                }
+                let _ = write!(out, " value=\"{}\">", escape(v));
+                for k in child.children() {
+                    self.emit(k, out, ctx, strip);
+                }
+                out.push_str("</field>");
                 continue;
             }
             self.emit(child, out, ctx, strip);

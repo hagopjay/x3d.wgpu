@@ -524,6 +524,19 @@ impl Scene {
     /// Send one event to `def.field` at `t`, as an SAI client's `setValue` would,
     /// run the cascade, and return every event it caused: (DEF, field, value).
     pub fn inject(&mut self, def: &str, field: &str, value: Value, t: f64) -> Vec<(String, String, Value)> {
+        self.inject_with(def, field, value, t, None)
+    }
+
+    /// [`Scene::inject`] with a host, so an event that reaches a Script (also one
+    /// inside a PROTO instance) is delivered to its guest.
+    pub fn inject_with(
+        &mut self,
+        def: &str,
+        field: &str,
+        value: Value,
+        t: f64,
+        host: Option<&mut dyn ScriptHost>,
+    ) -> Vec<(String, String, Value)> {
         let mut anim = std::mem::take(&mut self.animation);
         let mut to = Vec::new();
         for (d, f) in self.interface(def, field) {
@@ -532,7 +545,7 @@ impl Scene {
             }
         }
         let mut trace = Vec::new();
-        self.cascade(&mut anim, LOAD_TIME + t.max(0.0), to, Some(&mut trace), None);
+        self.cascade(&mut anim, LOAD_TIME + t.max(0.0), to, Some(&mut trace), host);
         let named = trace.into_iter().map(|(n, f, v)| (anim.names[n as usize].clone(), f, v)).collect();
         self.animation = anim;
         named
