@@ -613,6 +613,8 @@ pub struct Scene {
     pub shader_fields: Vec<Value>,
     /// TimeSensors, interpolators and ROUTEs.
     pub animation: Animation,
+    /// Scripts with Wasm code (project extension), run by a `ScriptHost`.
+    pub scripts: Vec<ScriptDecl>,
 }
 
 /// An X3D 4.1 `GaussianSplats`: base colour only, drawn additively. Masses and velocities, when the node carries them
@@ -768,4 +770,39 @@ mod tests {
         assert_eq!(m.vertices.len(), 1);
         assert_eq!(m.indices, [0, 0, 0]);
     }
+}
+
+/// One `<field>` of a Script, as written.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ScriptField {
+    pub name: String,
+    /// X3D type name, e.g. `SFVec3f`.
+    pub ty: String,
+    /// `initializeOnly`, `inputOnly`, `outputOnly` or `inputOutput`.
+    pub access: String,
+    /// The `value` attribute, unparsed (empty when absent).
+    pub value: String,
+}
+
+/// Bulk data a Script reads and writes each tick, declared by
+/// `<MetadataString name='bind' value='"Group DEF" "field" "rw"'/>` in the Script:
+/// the field of every Transform child of that Group, in document order.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ScriptBind {
+    pub field: String,
+    /// The guest may write it back (`rw`), or only read it (`r`).
+    pub writable: bool,
+    /// Event-graph nodes (Transform targets), one per child.
+    pub targets: Vec<u32>,
+}
+
+/// A `Script` whose `url` names Wasm code (`*.wasm` or `data:application/wasm`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ScriptDecl {
+    /// Its event-graph node.
+    pub anim: u32,
+    pub def: String,
+    pub url: Vec<String>,
+    pub fields: Vec<ScriptField>,
+    pub binds: Vec<ScriptBind>,
 }
