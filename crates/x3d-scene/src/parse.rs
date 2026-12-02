@@ -288,6 +288,8 @@ struct Loader<'a, 'i> {
     material_ids: HashMap<(Option<NodeId>, bool), u32>,
     /// Which scene parts each X3D node turned into, for ROUTE targets.
     users: HashMap<NodeId, Vec<u32>>,
+    /// GaussianSplats node → its index in `Scene::splats`, for Script binds.
+    splat_of: HashMap<NodeId, u32>,
     texture_transforms: HashMap<NodeId, (Vec<u32>, TextureTransform2D)>,
     /// X3D node → its node in `Scene::animation`.
     anim_ids: HashMap<NodeId, u32>,
@@ -325,6 +327,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             route_targets,
             visible_targets,
             visibility: HashMap::new(),
+            splat_of: HashMap::new(),
             material_ids: HashMap::new(),
             users: HashMap::new(),
             texture_transforms: HashMap::new(),
@@ -931,6 +934,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
         }
         cloud.position = position;
+        self.splat_of.insert(g.id(), self.scene.splats.len() as u32);
         self.scene.splats.push(cloud);
         Ok(())
     }
@@ -1712,12 +1716,15 @@ impl<'a, 'i> Loader<'a, 'i> {
     /// A Script with Wasm code: its url, fields and bulk bindings. `None` for any other Script.
     fn script_decl(&mut self, n: Node<'a, 'i>, def: &str) -> Option<crate::scene::ScriptDecl> {
         let url: Vec<String> = n.field_or("url", Vec::new()).unwrap_or_default();
-        let wasm = |u: &String| {
+        let code = |u: &String| {
             let u = u.trim();
-            u.ends_with(".wasm") || u.starts_with("data:application/wasm")
+            u.ends_with(".wasm")
+                || u.starts_with("data:application/wasm")
+                || u.ends_with(".wgsl")
+                || u.starts_with("data:text/wgsl")
         };
-        if !url.iter().any(wasm) {
-            self.scene.report.ignored("Script (only Wasm code runs here)");
+        if !url.iter().any(code) {
+            self.scene.report.ignored("Script (only Wasm or WGSL code runs here)");
             return None;
         }
         let fields = elements(n)
@@ -1730,24 +1737,42 @@ impl<'a, 'i> Loader<'a, 'i> {
             })
             .collect();
         let mut binds = Vec::new();
+        let mut meta = Vec::new();
         // `elements` skips metadata, and the binding is metadata: look at the raw children.
-        for m in n.children().filter(|c| c.has_tag_name("MetadataString") && c.attribute("name") == Some("bind")) {
+        for m in n.children().filter(|c| c.has_tag_name("MetadataString")) {
             let v: Vec<String> = m.field_or("value", Vec::new()).unwrap_or_default();
+            if m.attribute("name") != Some("bind") {
+                meta.push((m.attribute("name").unwrap_or_default().to_owned(), v));
+                continue;
+            }
             let (Some(group), Some(field)) = (v.first(), v.get(1)) else { continue };
             let Some(&g) = self.defs.get(group.as_str()) else {
                 self.scene.report.ignored(&format!("Script bind to unknown DEF {group}"));
                 continue;
             };
+            let writable = v.get(2).is_none_or(|a| a.contains('w'));
+            if g.has_tag_name("GaussianSplats") {
+                if !matches!(field.as_str(), "positions" | "velocity" | "mass") {
+                    self.scene
+                        .report
+                        .ignored(&format!("Script bind to GaussianSplats.{field} (only positions, velocity and mass)"));
+                    continue;
+                }
+                let splat = self.splat_of.get(&g.id()).copied();
+                binds.push(crate::scene::ScriptBind { field: field.clone(), writable, targets: Vec::new(), splat });
+                continue;
+            }
             let kids: Vec<Node<'a, 'i>> = elements(g).filter(|c| c.has_tag_name("Transform")).collect();
             let targets = kids.into_iter().filter_map(|c| self.anim_node_of(c, group)).collect();
-            binds.push(crate::scene::ScriptBind {
-                field: field.clone(),
-                writable: v.get(2).is_none_or(|a| a.contains('w')),
-                targets,
-            });
+            binds.push(crate::scene::ScriptBind { field: field.clone(), writable, targets, splat: None });
         }
-        self.scene.report.approximated("Script with Wasm code (project extension; runs only with a ScriptHost)");
-        Some(crate::scene::ScriptDecl { anim: 0, def: def.to_owned(), url, fields, binds })
+        let decl = crate::scene::ScriptDecl { anim: 0, def: def.to_owned(), url, fields, binds, meta };
+        self.scene.report.approximated(if decl.is_wgsl() {
+            "Script with WGSL code (compute ROUTE, project extension; runs only with a GPU host)"
+        } else {
+            "Script with Wasm code (project extension; runs only with a ScriptHost)"
+        });
+        Some(decl)
     }
 
     fn wire_routes(&mut self, doc: &'a Document<'i>) {

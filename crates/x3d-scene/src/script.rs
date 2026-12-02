@@ -131,7 +131,7 @@ impl ScriptRunner {
         let engine = Engine::new(&config);
         let mut me =
             ScriptRunner { guests: Vec::new(), pending: Vec::new(), budget, receipt: ScriptReceipt::default() };
-        for decl in &scene.scripts {
+        for decl in scene.scripts.iter().filter(|d| !d.is_wgsl()) {
             match me.instantiate(&engine, decl, &mut load) {
                 Ok(g) => me.guests.push(g),
                 Err(e) => me.receipt.lines.push(format!("Script {}: not started: {e}", decl.def)),

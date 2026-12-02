@@ -797,9 +797,13 @@ pub struct ScriptBind {
     pub writable: bool,
     /// Event-graph nodes (Transform targets), one per child.
     pub targets: Vec<u32>,
+    /// When the DEF names a `GaussianSplats` instead of a Group: its index in
+    /// [`Scene::splats`] (fields `positions`, `velocity`, `mass`).
+    pub splat: Option<u32>,
 }
 
-/// A `Script` whose `url` names Wasm code (`*.wasm` or `data:application/wasm`).
+/// A `Script` whose `url` names Wasm code (`*.wasm` or `data:application/wasm`)
+/// or a WGSL compute kernel (`*.wgsl`, `data:text/wgsl`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ScriptDecl {
     /// Its event-graph node.
@@ -808,4 +812,16 @@ pub struct ScriptDecl {
     pub url: Vec<String>,
     pub fields: Vec<ScriptField>,
     pub binds: Vec<ScriptBind>,
+    /// The Script's other `MetadataString`s (name, values), e.g. a WGSL Script's `entries`.
+    pub meta: Vec<(String, Vec<String>)>,
+}
+
+impl ScriptDecl {
+    /// Its code is WGSL (a compute kernel, run by a GPU host) rather than Wasm.
+    pub fn is_wgsl(&self) -> bool {
+        self.url.iter().any(|u| {
+            let u = u.trim();
+            u.ends_with(".wgsl") || u.starts_with("data:text/wgsl")
+        })
+    }
 }

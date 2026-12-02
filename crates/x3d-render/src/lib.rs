@@ -19,6 +19,7 @@
 pub mod bench;
 pub mod budget;
 pub mod camera;
+pub mod compute;
 pub mod conform;
 pub mod cull;
 pub mod custom;
