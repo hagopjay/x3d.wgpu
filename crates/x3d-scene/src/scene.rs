@@ -613,6 +613,9 @@ pub struct Scene {
     pub shader_fields: Vec<Value>,
     /// TimeSensors, interpolators and ROUTEs.
     pub animation: Animation,
+    /// PROTO instance fields as an SAI client sees them: (instance DEF, field) →
+    /// the (DEF, field) pairs inside the expanded instance.
+    pub proto_fields: std::collections::BTreeMap<(String, String), Vec<(String, String)>>,
 }
 
 /// An X3D 4.1 `GaussianSplats`: base colour only, drawn additively. Masses and velocities, when the node carries them
