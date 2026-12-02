@@ -89,8 +89,7 @@ fn world(p: impl Fn(&str, &str) -> (String, String)) -> String {
 
 /// The PROTO scene. `connect_cohesion: false` is control A.
 fn proto_scene(connect_cohesion: bool, predator_routes: bool) -> String {
-    let cohesion_connect =
-        if connect_cohesion { "<connect nodeField='cohesion' protoField='cohesion'/>" } else { "" };
+    let cohesion_connect = if connect_cohesion { "<connect nodeField='cohesion' protoField='cohesion'/>" } else { "" };
     let mut w = world(|i, f| (i.to_owned(), f.to_owned()));
     if !predator_routes {
         w = w.replace("toNode='A' toField='predator'", "toNode='PredMark' toField='set_scale'");
@@ -155,9 +154,7 @@ fn anim_of(s: &Scene, def: &str) -> u32 {
 }
 
 fn lamp(s: &Scene, def: &str) -> i32 {
-    let Some(AnimNode::Target(Target::Switch(ids))) = s.animation.nodes.get(anim_of(s, def) as usize) else {
-        panic!()
-    };
+    let Some(AnimNode::Target(Target::Switch(ids))) = s.animation.nodes.get(anim_of(s, def) as usize) else { panic!() };
     s.switches[ids[0] as usize]
 }
 

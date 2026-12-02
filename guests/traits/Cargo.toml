@@ -1,0 +1,26 @@
+# Wasm Script guests for the trait reference PROTOs in /traits (x3d:Damageable/1,
+# x3d:Grabbable/1). One crate, one trait per feature; `mutant` builds the
+# inverted-clamp Damageable the conformance pack must fail.
+# Not a workspace member: build with ../build.sh (target wasm32-unknown-unknown).
+[package]
+name = "x3d-guest-traits"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[features]
+damageable = []
+grabbable = []
+mutant = []
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+codegen-units = 1
+
+[workspace]

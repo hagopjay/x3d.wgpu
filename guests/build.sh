@@ -6,3 +6,13 @@ cargo build --release --target wasm32-unknown-unknown --quiet
 mkdir -p ../../crates/x3d-scene/tests/fixtures
 cp target/wasm32-unknown-unknown/release/x3d_guest_boids.wasm ../../crates/x3d-scene/tests/fixtures/boids.wasm
 ls -l ../../crates/x3d-scene/tests/fixtures/boids.wasm
+
+# Trait guests (see /traits): one wasm per trait, plus the mutant the pack must fail.
+cd ../traits
+remap="--remap-path-prefix=$HOME=~ --remap-path-prefix=$(cd ../.. && pwd)=x3d.wgpu"
+for spec in "damageable damageable" "damageable,mutant damageable-mutant" "grabbable grabbable"; do
+  set -- $spec
+  RUSTFLAGS="$remap" cargo build --release --target wasm32-unknown-unknown --quiet --features "$1"
+  cp target/wasm32-unknown-unknown/release/x3d_guest_traits.wasm "../../traits/$2.wasm"
+done
+ls -l ../../traits/*.wasm

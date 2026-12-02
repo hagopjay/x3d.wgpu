@@ -481,9 +481,7 @@ impl<'n, 'a, 'i> Expander<'n, 'a, 'i> {
                         }
                         continue;
                     }
-                    let own_field = n
-                        .children()
-                        .any(|f| f.has_tag_name("field") && f.attribute("name") == Some(nf));
+                    let own_field = n.children().any(|f| f.has_tag_name("field") && f.attribute("name") == Some(nf));
                     match c.fields.get(pf) {
                         Some(Binding::Text(v)) if own_field => {
                             field_values.insert(nf.to_owned(), v.clone());
@@ -683,4 +681,83 @@ fn strip_attr(s: &str, name: &str) -> String {
         attrs.replace_range(i..q_at + q.len_utf8() + close + q.len_utf8(), "");
     }
     attrs + rest
+}
+
+/// A trait's signature, from a registry of `ExternProtoDeclare`s: (field, type, accessType).
+pub type TraitSignature = Vec<(String, String, String)>;
+
+/// The trait signatures in `registry`: each `ExternProtoDeclare` (or `ProtoDeclare`)
+/// whose `appinfo` is a trait id such as `x3d:Damageable/1`, keyed by that id.
+pub fn trait_signatures(registry: &str) -> Result<HashMap<String, TraitSignature>, String> {
+    let doc =
+        Document::parse_with_options(registry, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() })
+            .map_err(|e| e.to_string())?;
+    let mut out = HashMap::new();
+    for d in doc.descendants().filter(|n| n.has_tag_name("ExternProtoDeclare") || n.has_tag_name("ProtoDeclare")) {
+        for id in d.attribute("appinfo").unwrap_or_default().split_whitespace().filter(|t| is_trait_id(t)) {
+            out.insert(id.to_owned(), interface_fields(d));
+        }
+    }
+    Ok(out)
+}
+
+/// Every `ProtoDeclare` in `xml` that claims a trait (a trait id in its `appinfo`),
+/// checked against the trait's signature: each trait field must be declared with
+/// the same type and accessType (more fields are allowed). Returns
+/// (PROTO name, trait id, problems); an empty problem list means it conforms.
+/// Structure only: behaviour is judged by the trait's conformance pack.
+pub fn trait_check(
+    signatures: &HashMap<String, TraitSignature>,
+    xml: &str,
+) -> Result<Vec<(String, String, Vec<String>)>, String> {
+    let doc = Document::parse_with_options(xml, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for d in doc.descendants().filter(|n| n.has_tag_name("ProtoDeclare")) {
+        let name = d.attribute("name").unwrap_or_default().to_owned();
+        let have = interface_fields(d);
+        for id in d.attribute("appinfo").unwrap_or_default().split_whitespace().filter(|t| is_trait_id(t)) {
+            let mut problems = Vec::new();
+            match signatures.get(id) {
+                None => problems.push(format!("no trait {id} in the registry")),
+                Some(sig) => {
+                    for (f, ty, acc) in sig {
+                        match have.iter().find(|(h, _, _)| h == f) {
+                            None => problems.push(format!("{f} is missing")),
+                            Some((_, hty, hacc)) => {
+                                if hty != ty {
+                                    problems.push(format!("{f} is {hty}, the trait says {ty}"));
+                                }
+                                if hacc != acc {
+                                    problems.push(format!("{f} is {hacc}, the trait says {acc}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            out.push((name.clone(), id.to_owned(), problems));
+        }
+    }
+    Ok(out)
+}
+
+/// `prefix:Name/version`, e.g. `x3d:Grabbable/1`.
+fn is_trait_id(t: &str) -> bool {
+    let Some((ns, rest)) = t.split_once(':') else { return false };
+    let Some((name, ver)) = rest.rsplit_once('/') else { return false };
+    !ns.is_empty() && !name.is_empty() && !ver.is_empty() && ver.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// (name, type, accessType) of a declaration's interface fields.
+fn interface_fields(decl: Node) -> TraitSignature {
+    let iface = decl.children().find(|c| c.has_tag_name("ProtoInterface")).unwrap_or(decl);
+    iface
+        .children()
+        .filter(|c| c.has_tag_name("field"))
+        .map(|f| {
+            let a = |k| f.attribute(k).unwrap_or_default().to_owned();
+            (a("name"), a("type"), a("accessType"))
+        })
+        .collect()
 }
