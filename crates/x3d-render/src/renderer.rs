@@ -31,6 +31,7 @@ use crate::budget::Budget;
 use crate::camera::OrbitCamera;
 use crate::cull::{self, Cull, GpuCull};
 use crate::custom::{self, Primitive, Program};
+use crate::gauss::Gauss;
 use crate::gpu::Gpu;
 use crate::particles::Particles;
 use crate::post::{HDR_FORMAT, Post};
@@ -146,6 +147,8 @@ pub struct RenderSettings {
     pub ibl: IblModel,
     /// How linear light becomes display values (PhysicalMaterial and `linear` mode).
     pub encode: Encode,
+    /// Draw GaussianSplats without sorting (the "no sort" control of the S6 splat witness).
+    pub unsorted_splats: bool,
 }
 
 /// The linear → display curve.
@@ -196,6 +199,7 @@ impl Default for RenderSettings {
             cull: Cull::Cpu,
             ibl: IblModel::Multi,
             encode: Encode::Srgb,
+            unsorted_splats: false,
         }
     }
 }
@@ -358,6 +362,7 @@ pub struct Renderer {
     gpu_cull: Option<GpuCull>,
     particles: Option<Particles>,
     splats: Option<Splats>,
+    gauss: Option<Gauss>,
     /// Did the last frame cull on the GPU? (`gpu_visible` is meaningless otherwise.)
     culled_on_gpu: bool,
     warned_budget: bool,
@@ -527,6 +532,7 @@ impl Renderer {
             timer,
             particles: if budget_particles { Particles::new(&device) } else { None },
             splats: if budget_particles { Splats::new(&device) } else { None },
+            gauss: if budget_particles { Gauss::new(&device) } else { None },
             gpu_cull,
             culled_on_gpu: false,
             warned_budget: false,
@@ -694,6 +700,9 @@ impl Renderer {
         }
         if let Some(s) = &mut self.splats {
             s.set_scene(&self.device, &self.queue, scene);
+        }
+        if let Some(g) = &mut self.gauss {
+            g.set_scene(&self.device, &self.queue, scene);
         }
         self.assign_batches();
         if self.draw_bytes + (BATCH * size_of::<DrawUniform>()) as u64 > self.draw_buffer.size() {
@@ -1217,6 +1226,11 @@ impl Renderer {
             s.prepare(&self.device, &self.queue, camera, size, target);
             stats.particles += s.count();
         }
+        if let Some(g) = &mut self.gauss {
+            g.sort = !settings.unsorted_splats;
+            let target = (if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
+            g.prepare(&self.device, &self.queue, camera, size, target, hdr);
+        }
         let indirect = if gpu_culling { self.gpu_cull.as_ref().and_then(|g| g.args.as_ref()) } else { None };
         {
             // With MSAA we draw into the multisampled texture and *resolve*
@@ -1334,6 +1348,9 @@ impl Renderer {
             if let Some(s) = &self.splats {
                 stats.draw_calls += s.draw(&mut pass);
             }
+            if let Some(g) = &self.gauss {
+                stats.draw_calls += g.draw(&mut pass);
+            }
         } // 🦀 the pass borrows the encoder; it must end (drop) before `finish`
 
         if let Some(post) = self.post.as_ref().filter(|_| hdr) {
@@ -1361,6 +1378,14 @@ impl Renderer {
         if let Some(s) = &mut self.splats {
             s.follow(scene);
         }
+        if let Some(g) = &mut self.gauss {
+            g.follow(scene);
+        }
+    }
+
+    /// The GaussianSplats drawn as 3D Gaussians, where the GPU can draw them.
+    pub fn gauss_mut(&mut self) -> Option<&mut Gauss> {
+        self.gauss.as_mut()
     }
 
     /// The GaussianSplats, where the GPU can draw them.

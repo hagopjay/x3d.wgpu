@@ -620,8 +620,10 @@ pub struct Scene {
     pub proto_fields: std::collections::BTreeMap<(String, String), Vec<(String, String)>>,
 }
 
-/// An X3D 4.1 `GaussianSplats`: base colour only, drawn additively. Masses and velocities, when the node carries them
-/// as `MetadataFloat`s, make it a cloud that gravity can move.
+/// An X3D 4.1 `GaussianSplats`. Drawn as 3D Gaussian splats (sorted, alpha "over"), or additively as glowing
+/// points when it is a gravity cloud (masses as a `MetadataFloat`) or asks for it
+/// (`<MetadataString name='draw' value='"additive"'/>`). Masses and velocities, when the node carries them as
+/// `MetadataFloat`s, make it a cloud that gravity can move.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SplatCloud {
     /// The transform node it hangs from.
@@ -638,6 +640,14 @@ pub struct SplatCloud {
     pub softening: f32,
     /// MetadataFloat `stretch`: drawn length = min(max, a + b × speed) widths; zero to use `axis`.
     pub stretch: [f32; 3],
+    /// `orientations` as unit quaternions x y z w (identity where absent).
+    pub rotation: Vec<[f32; 4]>,
+    /// `scales`, linear (1 1 1 where absent).
+    pub scale: Vec<Vec3>,
+    /// Display-referred colour (0.5 + C0 × SH DC, clamped) and opacity: what 3DGS renderers blend.
+    pub display: Vec<[f32; 4]>,
+    /// Drawn additively (glow) instead of as 3D Gaussians.
+    pub additive: bool,
 }
 
 /// An X3D `ParticleSystem`, reduced to what one GPU kernel needs.

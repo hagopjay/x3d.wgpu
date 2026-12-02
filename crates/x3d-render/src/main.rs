@@ -200,6 +200,9 @@ struct Common {
     /// Fail on the first bad node instead of skipping it.
     #[arg(long)]
     strict: bool,
+    /// Draw GaussianSplats unsorted (a control for the splat witness: the picture must change).
+    #[arg(long)]
+    unsorted_splats: bool,
     /// Also load Inlines marked load='false'.
     #[arg(long)]
     load_all_inlines: bool,
@@ -258,6 +261,7 @@ impl Common {
             cull: self.cull,
             ibl: self.ibl,
             encode: self.encode,
+            unsorted_splats: self.unsorted_splats,
         }
     }
     fn load_options(&self) -> LoadOptions {

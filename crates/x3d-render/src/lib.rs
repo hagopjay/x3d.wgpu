@@ -25,6 +25,7 @@ pub mod cull;
 pub mod custom;
 pub mod diff;
 pub mod environment;
+pub mod gauss;
 pub mod glsl;
 pub mod gpu;
 pub mod headless;

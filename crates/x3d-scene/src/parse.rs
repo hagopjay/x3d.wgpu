@@ -903,9 +903,13 @@ impl<'a, 'i> Loader<'a, 'i> {
         let mut cloud = crate::SplatCloud { node: self.node(), ..Default::default() };
         for i in 0..position.len() {
             let s = scales.get(i).copied().unwrap_or(Vec3::ONE);
-            let turn = orientation.get(i).map_or(glam::Quat::IDENTITY, |r| {
-                r.truncate().try_normalize().map_or(glam::Quat::IDENTITY, |a| glam::Quat::from_axis_angle(a, r.w))
-            });
+            // X3D 4.1 `orientations` is MFQuaternion, x y z w (as X_ITE, glTF KHR_gaussian_splatting).
+            let turn = orientation
+                .get(i)
+                .and_then(|r| r.try_normalize())
+                .map_or(glam::Quat::IDENTITY, |r| glam::Quat::from_xyzw(r.x, r.y, r.z, r.w));
+            cloud.rotation.push(turn.to_array());
+            cloud.scale.push(s);
             let (long, unit) = if s.x >= s.y && s.x >= s.z {
                 (s.x, Vec3::X)
             } else if s.y >= s.z {
@@ -917,7 +921,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             cloud.axis.push((turn * unit * (long / width)).extend(width).into());
             // Display-referred colour, as the node's colorSpace default says; the renderer works in linear.
             let c = sh.get(i).map_or(Vec3::ONE, |c| (Vec3::splat(0.5) + *c * SH0).clamp(Vec3::ZERO, Vec3::ONE));
-            cloud.color.push(c.powf(2.2).extend(opacity.get(i).copied().unwrap_or(1.0)).into());
+            let alpha = opacity.get(i).copied().unwrap_or(1.0);
+            cloud.color.push(c.powf(2.2).extend(alpha).into());
+            cloud.display.push(c.extend(alpha).into());
         }
         for m in g.children().filter(|c| c.has_tag_name("MetadataFloat")) {
             let values: Vec<f32> = m.field_or("value", Vec::new())?;
@@ -933,6 +939,12 @@ impl<'a, 'i> Loader<'a, 'i> {
                 _ => {}
             }
         }
+        let asks = g.children().any(|m| {
+            m.has_tag_name("MetadataString")
+                && m.attribute("name") == Some("draw")
+                && m.attribute("value").is_some_and(|v| v.contains("additive"))
+        });
+        cloud.additive = asks || !cloud.mass.is_empty();
         cloud.position = position;
         self.splat_of.insert(g.id(), self.scene.splats.len() as u32);
         self.scene.splats.push(cloud);
