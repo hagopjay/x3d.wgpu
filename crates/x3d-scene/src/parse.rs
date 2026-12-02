@@ -1692,8 +1692,58 @@ impl<'a, 'i> Loader<'a, 'i> {
         }
     }
 
+    /// A Script with Wasm code: its url, fields and bulk bindings. `None` for any other Script.
+    fn script_decl(&mut self, n: Node<'a, 'i>, def: &str) -> Option<crate::scene::ScriptDecl> {
+        let url: Vec<String> = n.field_or("url", Vec::new()).unwrap_or_default();
+        let wasm = |u: &String| {
+            let u = u.trim();
+            u.ends_with(".wasm") || u.starts_with("data:application/wasm")
+        };
+        if !url.iter().any(wasm) {
+            self.scene.report.ignored("Script (only Wasm code runs here)");
+            return None;
+        }
+        let fields = elements(n)
+            .filter(|c| c.has_tag_name("field"))
+            .map(|c| crate::scene::ScriptField {
+                name: c.attribute("name").unwrap_or_default().to_owned(),
+                ty: c.attribute("type").unwrap_or_default().to_owned(),
+                access: c.attribute("accessType").unwrap_or_default().to_owned(),
+                value: c.attribute("value").unwrap_or_default().to_owned(),
+            })
+            .collect();
+        let mut binds = Vec::new();
+        // `elements` skips metadata, and the binding is metadata: look at the raw children.
+        for m in n.children().filter(|c| c.has_tag_name("MetadataString") && c.attribute("name") == Some("bind")) {
+            let v: Vec<String> = m.field_or("value", Vec::new()).unwrap_or_default();
+            let (Some(group), Some(field)) = (v.first(), v.get(1)) else { continue };
+            let Some(&g) = self.defs.get(group.as_str()) else {
+                self.scene.report.ignored(&format!("Script bind to unknown DEF {group}"));
+                continue;
+            };
+            let kids: Vec<Node<'a, 'i>> = elements(g).filter(|c| c.has_tag_name("Transform")).collect();
+            let targets = kids.into_iter().filter_map(|c| self.anim_node_of(c, group)).collect();
+            binds.push(crate::scene::ScriptBind {
+                field: field.clone(),
+                writable: v.get(2).is_none_or(|a| a.contains('w')),
+                targets,
+            });
+        }
+        self.scene.report.approximated("Script with Wasm code (project extension; runs only with a ScriptHost)");
+        Some(crate::scene::ScriptDecl { anim: 0, def: def.to_owned(), url, fields, binds })
+    }
+
     fn wire_routes(&mut self, doc: &'a Document<'i>) {
         let inside_proto = |n: &Node| n.ancestors().any(|a| a.has_tag_name("ProtoDeclare"));
+        // Every Script with a DEF gets its node, routed or not: it may only tick.
+        let scripts: Vec<&str> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("Script") && !inside_proto(n))
+            .filter_map(|n| n.attribute("DEF"))
+            .collect();
+        for def in scripts {
+            self.anim_node(def);
+        }
         for r in doc.descendants().filter(|n| n.has_tag_name("ROUTE") && !inside_proto(n)) {
             let (Some(from), Some(from_field), Some(to), Some(to_field)) =
                 (r.attribute("fromNode"), r.attribute("fromField"), r.attribute("toNode"), r.attribute("toField"))
@@ -1725,6 +1775,11 @@ impl<'a, 'i> Loader<'a, 'i> {
     /// The event-graph node for a DEF name, created on first use.
     fn anim_node(&mut self, def: &str) -> Option<u32> {
         let n = *self.defs.get(def)?;
+        self.anim_node_of(n, def)
+    }
+
+    /// The event-graph node for element `n` (named `def` in messages), created on first use.
+    fn anim_node_of(&mut self, n: Node<'a, 'i>, def: &str) -> Option<u32> {
         if let Some(&id) = self.anim_ids.get(&n.id()) {
             return Some(id);
         }
@@ -1767,6 +1822,11 @@ impl<'a, 'i> Loader<'a, 'i> {
                     state: n.field_or("toggle", false).unwrap_or(false),
                 }),
                 "TimeTrigger" => AnimNode::Behaviour(Behaviour::TimeTrigger),
+                "Script" => {
+                    let decl = self.script_decl(n, def)?;
+                    self.scene.scripts.push(decl);
+                    AnimNode::Behaviour(Behaviour::Script { slot: self.scene.scripts.len() as u32 - 1 })
+                }
                 "BooleanTrigger" => AnimNode::Behaviour(Behaviour::BooleanTrigger),
                 "IntegerTrigger" => {
                     AnimNode::Behaviour(Behaviour::IntegerTrigger { key: n.field_or("integerKey", -1).unwrap_or(-1) })
@@ -1819,6 +1879,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
         };
         let id = self.scene.animation.nodes.len() as u32;
+        if let AnimNode::Behaviour(Behaviour::Script { slot }) = &node {
+            self.scene.scripts[*slot as usize].anim = id;
+        }
         self.scene.animation.nodes.push(node);
         self.scene.animation.names.push(def.to_owned());
         self.anim_ids.insert(n.id(), id);
