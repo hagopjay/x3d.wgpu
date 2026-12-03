@@ -13,6 +13,8 @@ struct G {
 @group(0) @binding(0) var<uniform> g: G;
 @group(0) @binding(1) var<storage, read> proj: array<vec4f>; // 3 a splat (gpre.wgsl)
 @group(0) @binding(2) var<storage, read> order: array<u32>;  // back to front
+// g.range.w > 0: the ObjectId view (S7 perception): write label g.range.w where the splat is at least half
+// opaque, so the front-most such splat owns the pixel (they are drawn back to front).
 
 struct V {
     @builtin(position) clip: vec4f,
@@ -42,6 +44,11 @@ fn fs(v: V) -> @location(0) vec4f {
     let e = -0.5 * (v.conic.x * v.d.x * v.d.x + v.conic.z * v.d.y * v.d.y) - v.conic.y * v.d.x * v.d.y;
     if e > 0.0 { discard; }
     let alpha = min(0.99, exp(e) * v.color.a);
+    if g.range.w > 0.5 {
+        if alpha < 0.5 { discard; }
+        let id = u32(g.range.w);
+        return vec4f(f32(id & 255u), f32((id >> 8u) & 255u), f32((id >> 16u) & 255u), 255.0) / 255.0;
+    }
     if alpha < 1.0 / 255.0 { discard; }
     return vec4f(v.color.rgb * alpha, alpha);
 }

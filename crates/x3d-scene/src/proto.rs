@@ -34,6 +34,10 @@ pub struct ProtoNotes {
     /// through nested instances: how an SAI client reaches an instance's fields.
     pub interfaces: std::collections::BTreeMap<(String, String), Vec<(String, String)>>,
     pub externs_loaded: usize,
+    /// The instance map (S0-REVISITED 2.2): every expanded instance as (instance name, PROTO name,
+    /// traits from its declaration's appinfo). The first body node carries the same as `x3d-instance`,
+    /// `x3d-proto` and `x3d-appinfo` attributes, so the loader can tell what a drawn node belongs to.
+    pub instances: Vec<(String, String, Vec<String>)>,
     /// Problems, one line each (unknown PROTO names, unresolved externs, depth limit).
     pub problems: Vec<String>,
 }
@@ -652,9 +656,21 @@ impl<'n, 'a, 'i> Expander<'n, 'a, 'i> {
         } else {
             rest.to_owned()
         };
+        // The instance map: mark the first body node (attributes the loader otherwise ignores).
+        let inst_name = inst.attribute("DEF").map_or_else(|| format!("{name}#{}", self.notes.expanded), str::to_owned);
+        let appinfo = decl.attribute("appinfo").unwrap_or_default();
+        let _ = write!(
+            head,
+            " x3d-instance=\"{}\" x3d-proto=\"{}\" x3d-appinfo=\"{}\"",
+            escape(&inst_name),
+            escape(name),
+            escape(appinfo)
+        );
+        let traits = appinfo.split_whitespace().filter(|t| is_trait_id(t)).map(str::to_owned).collect();
+        self.notes.instances.push((inst_name, name.to_owned(), traits));
         out.push_str(&open);
         out.push_str(&head);
-        out.push_str(&rest);
+        out.push_str(&strip_attr(&strip_attr(&strip_attr(&rest, "x3d-instance"), "x3d-proto"), "x3d-appinfo"));
         // Statements (ROUTEs, nested declarations) and the later roots follow the instance as
         // siblings, in its scope. Later roots run but are not drawn (X3D draws only the first).
         for st in &statements {

@@ -353,6 +353,21 @@ pub struct Draw {
     /// most draws. The renderer shows the draw only when, for every tag,
     /// the camera's distance picks that level.
     pub lod: Arc<[LodTag]>,
+    /// Index into [`Scene::labels`]: the named thing this draw belongs to (perception, S7).
+    pub label: u32,
+}
+
+/// A named thing a viewer can see (S7 perception): the nearest DEF above (or on) the Shape or
+/// GaussianSplats, and the PROTO instance it sits in, with the traits that PROTO claims.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Label {
+    /// The nearest DEF on the node or an ancestor ("" when there is none). Inside a PROTO body this is
+    /// the expanded (prefixed) DEF.
+    pub def: String,
+    /// The X3D node type that was drawn (`Shape`, `GaussianSplats`).
+    pub kind: String,
+    /// The innermost PROTO instance it is part of: (instance DEF or a made-up name, PROTO name, traits).
+    pub instance: Option<(String, String, Vec<String>)>,
 }
 
 /// "This draw is under child `child` of Switch number `switch`."
@@ -581,6 +596,8 @@ impl Background {
 #[derive(Debug, Clone, Default)]
 pub struct Scene {
     pub draws: Vec<Draw>,
+    /// The named things draws and splat clouds belong to (S7 perception); `Draw::label` indexes it.
+    pub labels: Vec<Label>,
     /// ParticleSystems (drawn on GPUs with compute).
     pub particles: Vec<ParticleSystem>,
     /// GaussianSplats (drawn on GPUs with compute).
@@ -630,6 +647,8 @@ pub struct SplatCloud {
     pub node: u32,
     /// Its DEF name ("" when it has none): what a deform Script names.
     pub def: String,
+    /// Index into [`Scene::labels`] (perception, S7).
+    pub label: u32,
     pub position: Vec<Vec3>,
     /// Linear RGB and opacity.
     pub color: Vec<[f32; 4]>,
@@ -715,8 +734,11 @@ impl Scene {
         }));
         self.switches.extend(child.switches.iter().copied());
         self.shader_fields.extend(child.shader_fields.iter().copied());
+        let label_offset = self.labels.len() as u32;
+        self.labels.extend(child.labels.iter().cloned());
         self.draws.extend(child.draws.iter().map(|d| {
             Draw {
+                label: d.label + label_offset,
                 transform: m * d.transform,
                 node: d.node + o.nodes,
                 material: shift_shader(&d.material),

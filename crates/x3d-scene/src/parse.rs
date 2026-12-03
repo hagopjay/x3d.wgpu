@@ -290,6 +290,8 @@ struct Loader<'a, 'i> {
     users: HashMap<NodeId, Vec<u32>>,
     /// GaussianSplats node → its index in `Scene::splats`, for Script binds.
     splat_of: HashMap<NodeId, u32>,
+    /// Label → its index in `Scene::labels` (S7).
+    label_ids: HashMap<crate::scene::Label, u32>,
     texture_transforms: HashMap<NodeId, (Vec<u32>, TextureTransform2D)>,
     /// X3D node → its node in `Scene::animation`.
     anim_ids: HashMap<NodeId, u32>,
@@ -303,8 +305,14 @@ impl<'a, 'i> Loader<'a, 'i> {
         let defs = doc.descendants().filter_map(|n| n.attribute("DEF").map(|d| (d, n))).collect();
         let mut scene = Scene { headlight: true, ..Default::default() };
         scene.nodes.push(TransformNode::root());
-        let route_targets =
+        // ROUTE targets get event-graph nodes; so do DEFs a scene shares over the network (S8, a project
+        // extension): <MetadataString name='sync' value='"A" "B"'/> names them, and net.rs edits them.
+        let mut route_targets: HashSet<&'a str> =
             doc.descendants().filter(|n| n.has_tag_name("ROUTE")).filter_map(|n| n.attribute("toNode")).collect();
+        for m in doc.descendants().filter(|n| n.has_tag_name("MetadataString") && n.attribute("name") == Some("sync")) {
+            let v = m.attribute("value").unwrap_or_default();
+            route_targets.extend(v.split('"').skip(1).step_by(2).filter(|d| !d.is_empty()));
+        }
         let visible_targets = doc
             .descendants()
             .filter(|n| n.has_tag_name("ROUTE") && n.attribute("toField").is_some_and(|f| field_name(f) == "visible"))
@@ -328,6 +336,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             visible_targets,
             visibility: HashMap::new(),
             splat_of: HashMap::new(),
+            label_ids: HashMap::new(),
             material_ids: HashMap::new(),
             users: HashMap::new(),
             texture_transforms: HashMap::new(),
@@ -521,7 +530,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             return Ok(());
         };
         let material_id = self.material_id(appearance, &mesh)?;
+        let label = self.label(n, "Shape");
         self.scene.draws.push(Draw {
+            label,
             lod: self.lod.as_slice().into(),
             scopes: self.scopes.as_slice().into(),
             node: self.node(),
@@ -532,6 +543,34 @@ impl<'a, 'i> Loader<'a, 'i> {
             transform: world,
         });
         Ok(())
+    }
+
+    /// The perception label of a drawn node (S7): its nearest DEF and its innermost PROTO instance,
+    /// which expansion marks with `x3d-instance`, `x3d-proto` and `x3d-appinfo` (proto.rs).
+    fn label(&mut self, n: Node<'a, 'i>, kind: &str) -> u32 {
+        let def = n.ancestors().find_map(|a| a.attribute("DEF")).unwrap_or_default().to_owned();
+        let instance = n.ancestors().find(|a| a.attribute("x3d-instance").is_some()).map(|a| {
+            let traits = a
+                .attribute("x3d-appinfo")
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter(|t| t.contains(':') && t.contains('/'))
+                .map(str::to_owned)
+                .collect();
+            (
+                a.attribute("x3d-instance").unwrap_or_default().to_owned(),
+                a.attribute("x3d-proto").unwrap_or_default().to_owned(),
+                traits,
+            )
+        });
+        let l = crate::scene::Label { def, kind: kind.to_owned(), instance };
+        if let Some(&i) = self.label_ids.get(&l) {
+            return i;
+        }
+        let i = self.scene.labels.len() as u32;
+        self.scene.labels.push(l.clone());
+        self.label_ids.insert(l, i);
+        i
     }
 
     fn mesh_for(&mut self, g: Node<'a, 'i>) -> Result<Option<Arc<Mesh>>> {
@@ -897,15 +936,23 @@ impl<'a, 'i> Loader<'a, 'i> {
         let mut scales: Vec<Vec3> = g.field_or("scales", Vec::new())?;
         let mut opacity: Vec<f32> = g.field_or("opacities", Vec::new())?;
         let mut sh: Vec<Vec3> = g.field_or("sphericalHarmonicsDegree0Coef0", Vec::new())?;
-        let mut cloud =
-            crate::SplatCloud { node: self.node(), def: g.attribute("DEF").unwrap_or_default().to_owned(), ..Default::default() };
+        let mut cloud = crate::SplatCloud {
+            node: self.node(),
+            def: g.attribute("DEF").unwrap_or_default().to_owned(),
+            ..Default::default()
+        };
         // Higher SH bands as X3D 4.1 writes them: sphericalHarmonicsDegree{d}Coef{c}, an MFVec3f each.
         let bands: Vec<Vec<Vec3>> = (1..=3u8)
             .flat_map(|d| (0..2 * d as usize + 1).map(move |c| (d, c)))
             .map(|(d, c)| g.field_or(&format!("sphericalHarmonicsDegree{d}Coef{c}"), Vec::new()))
             .collect::<Result<_>>()?;
         let have = bands.iter().take_while(|b| b.len() == position.len() && !position.is_empty()).count();
-        cloud.sh_degree = match have { 15.. => 3, 8.. => 2, 3.. => 1, _ => 0 };
+        cloud.sh_degree = match have {
+            15.. => 3,
+            8.. => 2,
+            3.. => 1,
+            _ => 0,
+        };
         let k = crate::spz_sh_count(cloud.sh_degree);
         if k > 0 {
             cloud.sh = (0..position.len()).flat_map(|i| bands[..k].iter().flat_map(move |b| b[i].to_array())).collect();
@@ -998,6 +1045,7 @@ impl<'a, 'i> Loader<'a, 'i> {
         });
         cloud.additive = asks || !cloud.mass.is_empty();
         cloud.position = position;
+        cloud.label = self.label(g, "GaussianSplats");
         self.splat_of.insert(g.id(), self.scene.splats.len() as u32);
         self.scene.splats.push(cloud);
         Ok(())
@@ -1849,6 +1897,19 @@ impl<'a, 'i> Loader<'a, 'i> {
             .collect();
         for def in scripts {
             self.anim_node(def);
+        }
+        // DEFs shared over the network (S8, `MetadataString name='sync'`) get their node too, routed or not.
+        let synced: Vec<&str> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("MetadataString") && n.attribute("name") == Some("sync") && !inside_proto(n))
+            .flat_map(|m| {
+                m.attribute("value").unwrap_or_default().split('"').skip(1).step_by(2).filter(|d| !d.is_empty())
+            })
+            .collect();
+        for def in synced {
+            if self.anim_node(def).is_none() {
+                self.scene.report.warn(format!("sync: {def} is not a node that can take edits"));
+            }
         }
         for r in doc.descendants().filter(|n| n.has_tag_name("ROUTE") && !inside_proto(n)) {
             let (Some(from), Some(from_field), Some(to), Some(to_field)) =

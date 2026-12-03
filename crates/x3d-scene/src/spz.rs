@@ -100,14 +100,14 @@ pub fn decode(file: &[u8]) -> Result<Spz, String> {
     let sh = &raw[o..o + 3 * k * n];
     let step = 1.0 / (1u32 << frac) as f32;
     let fixed = |b: &[u8]| {
-        let v = (b[0] as i32) | ((b[1] as i32) << 8) | ((b[2] as i32) << 16);
+        let v = i32::from(b[0]) | (i32::from(b[1]) << 8) | (i32::from(b[2]) << 16);
         ((v << 8) >> 8) as f32 * step // sign-extend 24 bits
     };
     let mut out = Spz {
         sh_degree: degree,
         version,
         antialiased: flags & 1 == 1,
-        sh: sh.iter().map(|&c| (c as f32 - 128.0) / 128.0).collect(),
+        sh: sh.iter().map(|&c| (f32::from(c) - 128.0) / 128.0).collect(),
         ..Default::default()
     };
     out.positions.reserve(n);
@@ -115,16 +115,16 @@ pub fn decode(file: &[u8]) -> Result<Spz, String> {
     for i in 0..n {
         let p = &pos[9 * i..9 * i + 9];
         out.positions.push([fixed(&p[0..3]), fixed(&p[3..6]), fixed(&p[6..9])]);
-        out.opacities.push(alpha[i] as f32 / 255.0);
+        out.opacities.push(f32::from(alpha[i]) / 255.0);
         let c = &col[3 * i..3 * i + 3];
-        out.dc.push([0, 1, 2].map(|j| (c[j] as f32 / 255.0 - 0.5) / 0.15));
+        out.dc.push([0, 1, 2].map(|j| (f32::from(c[j]) / 255.0 - 0.5) / 0.15));
         let s = &scl[3 * i..3 * i + 3];
-        out.scales.push([0, 1, 2].map(|j| (s[j] as f32 / 16.0 - 10.0).exp()));
+        out.scales.push([0, 1, 2].map(|j| (f32::from(s[j]) / 16.0 - 10.0).exp()));
         out.rotations.push(if version >= 3 {
             smallest_three(&rot[4 * i..4 * i + 4])
         } else {
             let r = &rot[3 * i..3 * i + 3];
-            let [x, y, z] = [0, 1, 2].map(|j| r[j] as f32 / 127.5 - 1.0);
+            let [x, y, z] = [0, 1, 2].map(|j| f32::from(r[j]) / 127.5 - 1.0);
             [x, y, z, (1.0 - x * x - y * y - z * z).max(0.0).sqrt()]
         });
     }

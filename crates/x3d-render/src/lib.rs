@@ -31,6 +31,7 @@ pub mod glsl;
 pub mod gpu;
 pub mod headless;
 pub mod particles;
+pub mod perception;
 pub mod pipeline_cache;
 pub mod post;
 pub mod renderer;

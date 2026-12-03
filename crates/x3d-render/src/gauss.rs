@@ -6,6 +6,7 @@
 //!    within a bucket); with `exact_sort`, `shaders/gradix.wgsl`, a stable LSD radix sort of the full 32-bit
 //!    depth (8 passes of 4 bits), which matches the CPU sort exactly;
 //! 3. `shaders/gauss.wgsl`: one quad per splat, blended premultiplied "over".
+//!
 //! The CPU sort is kept as the reference the GPU sort is witnessed against (`gpu_sort = false`).
 //!
 //! Clouds marked `additive` (gravity clouds, or `MetadataString draw "additive"`) are left to
@@ -58,6 +59,7 @@ struct Cloud {
     sh_degree: u32,
     sh_words: u32,
     def: String,
+    label: u32,
     deform_uniform: wgpu::Buffer,
     /// The preprocess compiled with a deform Script's WGSL, and that WGSL.
     deform: Option<(String, wgpu::ComputePipeline)>,
@@ -96,7 +98,7 @@ fn f16(x: f32) -> u16 {
     }
     let h = ((exp as u32) << 10) | (man >> 13);
     let round = (man & 0x1fff) > 0x1000 || ((man & 0x1fff) == 0x1000 && (h & 1) == 1);
-    sign | (h + round as u32) as u16
+    sign | (h + u32::from(round)) as u16
 }
 
 /// The 3DGS draw of a scene's (non-additive) GaussianSplats.
@@ -117,13 +119,20 @@ pub struct Gauss {
     pub sh: bool,
     /// Sort with the exact 32-bit radix sort instead of the 16-bit counting sort.
     pub exact_sort: bool,
+    /// Draw labels instead of colours (`DebugView::ObjectId`, S7 perception).
+    pub id_view: bool,
 }
 
 fn e(binding: u32, b: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
     wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }
 }
 
-fn layout_entry(binding: u32, vis: wgpu::ShaderStages, ty: wgpu::BufferBindingType, dynamic: bool) -> wgpu::BindGroupLayoutEntry {
+fn layout_entry(
+    binding: u32,
+    vis: wgpu::ShaderStages,
+    ty: wgpu::BufferBindingType,
+    dynamic: bool,
+) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: vis,
@@ -136,7 +145,8 @@ impl Gauss {
     /// `None` where the vertex stage cannot read storage buffers (WebGL2) or compute is too small.
     pub fn new(device: &wgpu::Device) -> Option<Self> {
         let l = device.limits();
-        if l.max_storage_buffers_per_shader_stage < 6 || l.max_compute_workgroup_size_x < 256
+        if l.max_storage_buffers_per_shader_stage < 6
+            || l.max_compute_workgroup_size_x < 256
             || l.max_compute_workgroup_storage_size < 16384
         {
             return None;
@@ -148,7 +158,12 @@ impl Gauss {
         let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/gauss.wgsl"));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("gaussian splats"),
-            entries: &[layout_entry(0, S::VERTEX, B::Uniform, false), layout_entry(1, S::VERTEX, ro, false), layout_entry(2, S::VERTEX, ro, false)],
+            // The uniform is read by the fragment stage too (the ObjectId view's label, S7).
+            entries: &[
+                layout_entry(0, S::VERTEX | S::FRAGMENT, B::Uniform, false),
+                layout_entry(1, S::VERTEX, ro, false),
+                layout_entry(2, S::VERTEX, ro, false),
+            ],
         });
         let c = S::COMPUTE;
         let pre_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -215,7 +230,7 @@ impl Gauss {
             count_layout,
             pre_layout,
             radix_layout,
-            stride: (l.min_uniform_buffer_offset_alignment as u64).max(16),
+            stride: u64::from(l.min_uniform_buffer_offset_alignment).max(16),
         };
         Some(Self {
             layout,
@@ -228,6 +243,7 @@ impl Gauss {
             gpu_sort: true,
             sh: true,
             exact_sort: false,
+            id_view: false,
         })
     }
 
@@ -274,15 +290,18 @@ impl Gauss {
         queue.write_buffer(&splats, 0, bytemuck::cast_slice(&data));
         // SH above degree 0, as f16 pairs: ceil(3K / 2) words a splat.
         let k = x3d_scene::spz_sh_count(s.sh_degree);
-        let (sh_degree, sh_words) =
-            if k > 0 && s.sh.len() == n * k * 3 { (s.sh_degree as u32, (3 * k as u32).div_ceil(2)) } else { (0, 0) };
+        let (sh_degree, sh_words) = if k > 0 && s.sh.len() == n * k * 3 {
+            (u32::from(s.sh_degree), (3 * k as u32).div_ceil(2))
+        } else {
+            (0, 0)
+        };
         let mut words: Vec<u32> = Vec::with_capacity(n * sh_words as usize);
         if sh_words > 0 {
             for i in 0..n {
                 let c = &s.sh[i * 3 * k..(i + 1) * 3 * k];
                 for w in 0..sh_words as usize {
-                    let lo = f16(c[2 * w]) as u32;
-                    let hi = c.get(2 * w + 1).map_or(0, |&x| f16(x) as u32);
+                    let lo = u32::from(f16(c[2 * w]));
+                    let hi = c.get(2 * w + 1).map_or(0, |&x| u32::from(f16(x)));
                     words.push(lo | (hi << 16));
                 }
             }
@@ -321,10 +340,21 @@ impl Gauss {
         let deform_uniform = buffer("splat deform fields", 256, wgpu::BufferUsages::UNIFORM);
         let pre_group = bind(
             &self.compute.pre_layout,
-            &[e(0, &uniform), e(1, &splats), e(2, &sh), e(3, &proj), e(4, &keys_a), e(5, &order), e(6, &hist16), e(7, &deform_uniform)],
+            &[
+                e(0, &uniform),
+                e(1, &splats),
+                e(2, &sh),
+                e(3, &proj),
+                e(4, &keys_a),
+                e(5, &order),
+                e(6, &hist16),
+                e(7, &deform_uniform),
+            ],
         );
-        let count_group =
-            bind(&self.compute.count_layout, &[e(0, &keys_a), e(1, &order), e(2, &hist16), e(3, &indirect), e(4, &nbuf)]);
+        let count_group = bind(
+            &self.compute.count_layout,
+            &[e(0, &keys_a), e(1, &order), e(2, &hist16), e(3, &indirect), e(4, &nbuf)],
+        );
         let p0 = wgpu::BindGroupEntry {
             binding: 0,
             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -333,8 +363,14 @@ impl Gauss {
                 size: wgpu::BufferSize::new(16),
             }),
         };
-        let ab = bind(&self.compute.radix_layout, &[p0.clone(), e(1, &keys_a), e(2, &order), e(3, &keys_b), e(4, &vals_b), e(5, &hist)]);
-        let ba = bind(&self.compute.radix_layout, &[p0, e(1, &keys_b), e(2, &vals_b), e(3, &keys_a), e(4, &order), e(5, &hist)]);
+        let ab = bind(
+            &self.compute.radix_layout,
+            &[p0.clone(), e(1, &keys_a), e(2, &order), e(3, &keys_b), e(4, &vals_b), e(5, &hist)],
+        );
+        let ba = bind(
+            &self.compute.radix_layout,
+            &[p0, e(1, &keys_b), e(2, &vals_b), e(3, &keys_a), e(4, &order), e(5, &hist)],
+        );
         let centre = s.position.iter().fold(glam::Vec3::ZERO, |a, p| a + *p) / n.max(1) as f32;
         let radius = s.position.iter().map(|p| p.distance(centre)).fold(0.0f32, f32::max);
         Cloud {
@@ -357,6 +393,7 @@ impl Gauss {
             sh_degree,
             sh_words,
             def: s.def.clone(),
+            label: s.label,
             deform_uniform,
             deform: None,
         }
@@ -364,7 +401,14 @@ impl Gauss {
 
     /// Apply a deform Script (deform.rs) to the clouds DEFed `target`: compile its WGSL into this cloud's
     /// preprocess (once per new source) and upload its fields. Returns how many clouds it reached.
-    pub fn set_deform(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &str, source: &str, slots: &[[f32; 4]; 16]) -> u32 {
+    pub fn set_deform(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &str,
+        source: &str,
+        slots: &[[f32; 4]; 16],
+    ) -> u32 {
         let mut hits = 0;
         for c in self.clouds.iter_mut().filter(|c| c.def == target) {
             hits += 1;
@@ -412,6 +456,7 @@ impl Gauss {
     }
 
     /// Preprocess, sort, upload the camera; called once a frame before the scene pass.
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -444,10 +489,25 @@ impl Gauss {
             let u = G {
                 mv: mv.to_cols_array_2d(),
                 proj: proj.to_cols_array_2d(),
-                vp: [size.0 as f32, size.1 as f32, proj.x_axis.x * size.0 as f32 / 2.0, proj.y_axis.y * size.1 as f32 / 2.0],
-                flags: [if linear { 1.0 } else { 0.0 }, if self.sh { c.sh_degree as f32 } else { 0.0 }, c.sh_words as f32, c.n as f32],
+                vp: [
+                    size.0 as f32,
+                    size.1 as f32,
+                    proj.x_axis.x * size.0 as f32 / 2.0,
+                    proj.y_axis.y * size.1 as f32 / 2.0,
+                ],
+                flags: [
+                    if linear { 1.0 } else { 0.0 },
+                    if self.sh { c.sh_degree as f32 } else { 0.0 },
+                    c.sh_words as f32,
+                    c.n as f32,
+                ],
                 cam: c.model.inverse().transform_point3(camera.eye()).extend(1.0).to_array(),
-                range: [near, 65535.0 / (far - near).max(1e-6), if fast { 1.0 } else { 0.0 }, 0.0],
+                range: [
+                    near,
+                    65535.0 / (far - near).max(1e-6),
+                    if fast { 1.0 } else { 0.0 },
+                    if self.id_view { (c.label + 1) as f32 } else { 0.0 },
+                ],
             };
             queue.write_buffer(&c.uniform, 0, bytemuck::bytes_of(&u));
             if fast {
@@ -466,7 +526,10 @@ impl Gauss {
             depths.push(mv.transform_point3(c.centre).z);
         }
         {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("splats"), timestamp_writes: timestamps });
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("splats"),
+                timestamp_writes: timestamps,
+            });
             for c in &self.clouds {
                 pass.set_pipeline(c.deform.as_ref().map_or(&self.compute.pre, |(_, p)| p));
                 pass.set_bind_group(0, &c.pre_group, &[]);

@@ -17,9 +17,9 @@
 //! The renderer compiles it into `shaders/gpre.wgsl` for that cloud, so the sort and the SH colour use
 //! the deformed positions. Cost: whatever the function costs, once per splat per frame.
 
+use x3d_scene::Scene;
 use x3d_scene::runtime::{ScriptHost, Value};
 use x3d_scene::scene::ScriptField;
-use x3d_scene::Scene;
 
 /// One deform Script.
 #[derive(Debug, Clone)]
@@ -98,7 +98,7 @@ impl ScriptHost for DeformHost {
         let name = x3d_scene::runtime::field_name(field);
         for d in self.deforms.iter_mut().filter(|d| d.anim == node) {
             if let Some(k) = d.fields.iter().position(|f| f.name == name && f.access != "outputOnly") {
-                let s = match (d.fields[k].ty.as_str(), value.clone()) {
+                let s = match (d.fields[k].ty.as_str(), value) {
                     ("SFFloat", Value::Float(x)) => [x, 0.0, 0.0, 0.0],
                     ("SFInt32", Value::Int(x)) => [x as f32, 0.0, 0.0, 0.0],
                     ("SFBool", Value::Bool(b)) => [f32::from(u8::from(b)), 0.0, 0.0, 0.0],
@@ -129,7 +129,7 @@ impl ScriptHost for Both<'_> {
         v
     }
     fn event(&mut self, node: u32, field: &str, value: Value, now: f64) -> Vec<(String, Value)> {
-        let mut v = self.0.event(node, field, value.clone(), now);
+        let mut v = self.0.event(node, field, value, now);
         v.extend(self.1.event(node, field, value, now));
         v
     }
