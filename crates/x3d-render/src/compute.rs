@@ -125,7 +125,8 @@ impl ComputeHost {
         mut load: impl FnMut(&str) -> Option<String>,
     ) -> Self {
         let mut me = Self { device: device.clone(), queue: queue.clone(), kernels: Vec::new(), receipt: Vec::new() };
-        for decl in scene.scripts.iter().filter(|d| d.is_wgsl()) {
+        // Deform Scripts (`MetadataString name='deform'`) belong to the renderer (deform.rs), not here.
+        for decl in scene.scripts.iter().filter(|d| d.is_wgsl() && !d.meta.iter().any(|(n, _)| n == "deform")) {
             match me.kernel(scene, decl, &mut load) {
                 Ok(k) => me.kernels.push(k),
                 Err(e) => me.receipt.push(format!("Script {}: refused: {e}", decl.def)),

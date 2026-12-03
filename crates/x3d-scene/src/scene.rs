@@ -628,6 +628,8 @@ pub struct Scene {
 pub struct SplatCloud {
     /// The transform node it hangs from.
     pub node: u32,
+    /// Its DEF name ("" when it has none): what a deform Script names.
+    pub def: String,
     pub position: Vec<Vec3>,
     /// Linear RGB and opacity.
     pub color: Vec<[f32; 4]>,
@@ -648,6 +650,10 @@ pub struct SplatCloud {
     pub display: Vec<[f32; 4]>,
     /// Drawn additively (glow) instead of as 3D Gaussians.
     pub additive: bool,
+    /// Spherical harmonics degree 1..=3 (0 = colour only), the view-dependent colour of 3DGS.
+    pub sh_degree: u8,
+    /// SH coefficients above degree 0: per splat `K × 3` (K = 3, 8, 15), coefficient-major, channel fastest.
+    pub sh: Vec<f32>,
 }
 
 /// An X3D `ParticleSystem`, reduced to what one GPU kernel needs.

@@ -892,15 +892,67 @@ impl<'a, 'i> Loader<'a, 'i> {
     /// GaussianSplats (X3D 4.1): positions, orientations, scales, opacities and the degree-0 colour.
     fn gaussian_splats(&mut self, g: Node<'a, 'i>) -> Result<()> {
         const SH0: f32 = 0.282_094_8;
-        let position: Vec<Vec3> = g.field_or("positions", Vec::new())?;
-        let orientation: Vec<Vec4> = g.field_or("orientations", Vec::new())?;
-        let scales: Vec<Vec3> = g.field_or("scales", Vec::new())?;
-        let opacity: Vec<f32> = g.field_or("opacities", Vec::new())?;
-        let sh: Vec<Vec3> = g.field_or("sphericalHarmonicsDegree0Coef0", Vec::new())?;
+        let mut position: Vec<Vec3> = g.field_or("positions", Vec::new())?;
+        let mut orientation: Vec<Vec4> = g.field_or("orientations", Vec::new())?;
+        let mut scales: Vec<Vec3> = g.field_or("scales", Vec::new())?;
+        let mut opacity: Vec<f32> = g.field_or("opacities", Vec::new())?;
+        let mut sh: Vec<Vec3> = g.field_or("sphericalHarmonicsDegree0Coef0", Vec::new())?;
+        let mut cloud =
+            crate::SplatCloud { node: self.node(), def: g.attribute("DEF").unwrap_or_default().to_owned(), ..Default::default() };
+        // Higher SH bands as X3D 4.1 writes them: sphericalHarmonicsDegree{d}Coef{c}, an MFVec3f each.
+        let bands: Vec<Vec<Vec3>> = (1..=3u8)
+            .flat_map(|d| (0..2 * d as usize + 1).map(move |c| (d, c)))
+            .map(|(d, c)| g.field_or(&format!("sphericalHarmonicsDegree{d}Coef{c}"), Vec::new()))
+            .collect::<Result<_>>()?;
+        let have = bands.iter().take_while(|b| b.len() == position.len() && !position.is_empty()).count();
+        cloud.sh_degree = match have { 15.. => 3, 8.. => 2, 3.. => 1, _ => 0 };
+        let k = crate::spz_sh_count(cloud.sh_degree);
+        if k > 0 {
+            cloud.sh = (0..position.len()).flat_map(|i| bands[..k].iter().flat_map(move |b| b[i].to_array())).collect();
+        }
+        // Project extension: `url` names an .spz file (SPZ v2/v3), loaded when the node has no positions.
+        let urls: Vec<String> = g.field_or("url", Vec::new())?;
+        if position.is_empty() && !urls.is_empty() {
+            #[cfg(feature = "gzip")]
+            {
+                // A file next to the scene, else one the host provided (`spz::provide`, the browser build).
+                let on_disk = self.dir.and_then(|dir| {
+                    urls.iter().filter(|u| !u.contains("://")).map(|u| dir.join(u)).find(|p| p.is_file())
+                });
+                let (path, bytes) = if let Some(path) = on_disk {
+                    let b = std::fs::read(&path).map_err(|source| Error::Io { path: path.clone(), source })?;
+                    (path, std::sync::Arc::new(b))
+                } else if let Some((u, b)) = urls.iter().find_map(|u| crate::spz::provided(u).map(|b| (u, b))) {
+                    (PathBuf::from(u), b)
+                } else {
+                    self.scene.report.warn(format!("{}: no file among {urls:?}", g.label()));
+                    return Ok(());
+                };
+                match crate::spz::decode(&bytes) {
+                    Ok(z) => {
+                        position = z.positions.iter().map(|p| Vec3::from_array(*p)).collect();
+                        orientation = z.rotations.iter().map(|q| Vec4::from_array(*q)).collect();
+                        scales = z.scales.iter().map(|s| Vec3::from_array(*s)).collect();
+                        opacity = z.opacities;
+                        sh = z.dc.iter().map(|c| Vec3::from_array(*c)).collect();
+                        cloud.sh_degree = z.sh_degree;
+                        cloud.sh = z.sh;
+                    }
+                    Err(e) => {
+                        self.scene.report.warn(format!("{}: {e}", path.display()));
+                        return Ok(());
+                    }
+                }
+            }
+            #[cfg(not(feature = "gzip"))]
+            {
+                self.scene.report.unsupported("GaussianSplats url (built without the gzip feature)");
+                return Ok(());
+            }
+        }
         if position.is_empty() {
             return Ok(());
         }
-        let mut cloud = crate::SplatCloud { node: self.node(), ..Default::default() };
         for i in 0..position.len() {
             let s = scales.get(i).copied().unwrap_or(Vec3::ONE);
             // X3D 4.1 `orientations` is MFQuaternion, x y z w (as X_ITE, glTF KHR_gaussian_splatting).

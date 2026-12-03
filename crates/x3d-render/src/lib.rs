@@ -23,6 +23,7 @@ pub mod compute;
 pub mod conform;
 pub mod cull;
 pub mod custom;
+pub mod deform;
 pub mod diff;
 pub mod environment;
 pub mod gauss;

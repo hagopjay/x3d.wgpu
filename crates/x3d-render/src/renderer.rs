@@ -1229,7 +1229,9 @@ impl Renderer {
         if let Some(g) = &mut self.gauss {
             g.sort = !settings.unsorted_splats;
             let target = (if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
-            g.prepare(&self.device, &self.queue, camera, size, target, hdr);
+            // Only claim the timer slot when the pass will run (an unwritten slot would be read back).
+            let ts = if g.count() > 0 { self.timer.as_mut().and_then(|t| t.compute(timing::SPLATS)) } else { None };
+            g.prepare(&self.device, &self.queue, camera, size, target, hdr, ts);
         }
         let indirect = if gpu_culling { self.gpu_cull.as_ref().and_then(|g| g.args.as_ref()) } else { None };
         {
