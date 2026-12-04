@@ -360,6 +360,35 @@ impl Viewer {
         self.pm = None;
     }
 
+    /// Spatial Glass panels, 28 floats each (centre, right×width, up×height, size/radius/frost, tint, kind/glow/border/fill,
+    /// hover/blur/shadow/pressed), drawn over the scene each frame until replaced. Needs tone mapping or bloom on.
+    pub fn glass_panels(&mut self, data: &[f32]) {
+        let (g, d, q) = self.renderer.glass_mut();
+        g.set_panels(d, q, data);
+    }
+
+    /// Glass text quads, 20 floats each (centre, right, up, atlas uv rect, colour multiplier).
+    pub fn glass_texts(&mut self, data: &[f32]) {
+        let (g, d, q) = self.renderer.glass_mut();
+        g.set_texts(d, q, data);
+    }
+
+    /// One mip level of the text atlas, RGBA8 straight alpha; level 0 first (it sizes the texture).
+    pub fn glass_atlas(&mut self, width: u32, height: u32, level: u32, levels: u32, rgba: &[u8]) {
+        let (g, d, q) = self.renderer.glass_mut();
+        g.set_atlas(d, q, width, height, level, levels, rgba);
+    }
+
+    /// Rim colour (3), glow colour (3), then two fingertips (xyz, strength): 14 floats.
+    pub fn glass_style(&mut self, v: &[f32]) {
+        let (g, _, _) = self.renderer.glass_mut();
+        if v.len() >= 14 {
+            g.rim = [v[0], v[1], v[2]];
+            g.glow = [v[3], v[4], v[5]];
+            g.fingers = [[v[6], v[7], v[8], v[9]], [v[10], v[11], v[12], v[13]]];
+        }
+    }
+
     pub fn supports_splats(&self) -> bool {
         self.renderer.splats().is_some()
     }
