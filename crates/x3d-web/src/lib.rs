@@ -43,6 +43,8 @@ pub struct Viewer {
     /// What the page watches: a probe with its event-graph index, and its TimeSensor's.
     watched: Vec<(Probe, Option<u32>, Option<u32>)>,
     stats: FrameStats,
+    /// Particle-mesh gravity in a periodic box, apart from the scene.
+    pm: Option<x3d_render::pm::ParticleMesh>,
 }
 
 fn index_of(scene: &Scene, name: &str) -> Option<u32> {
@@ -115,6 +117,7 @@ impl Viewer {
             now: 0.0,
             watched: Vec::new(),
             stats: FrameStats::default(),
+            pm: None,
         })
     }
 
@@ -322,6 +325,68 @@ impl Viewer {
     /// Positions (x, y, z, mass) then velocities (x, y, z, 0) of every body; empty until the copy has arrived.
     pub fn nbody_poll(&mut self) -> Vec<f32> {
         self.renderer.splats_mut().and_then(|(s, _, _)| s.poll()).unwrap_or_default()
+    }
+
+    /// Start particle-mesh gravity on an `n`³ grid in a periodic box of side `box_len`, one particle per cell.
+    /// `x` and `p` are 3 floats per particle. Returns an empty string, or why it could not start.
+    pub fn pm_create(&mut self, n: u32, box_len: f32, x: &[f32], p: &[f32]) -> String {
+        match x3d_render::pm::ParticleMesh::new(&self.gpu.device, &self.gpu.queue, n, box_len, x, p) {
+            Ok(pm) => {
+                self.pm = Some(pm);
+                String::new()
+            }
+            Err(e) => e,
+        }
+    }
+
+    /// One kick-drift-kick step: the two kick coefficients (Poisson constant times time weight) and the drift factor.
+    pub fn pm_step(&mut self, kick0: f32, kick1: f32, drift: f32) -> bool {
+        let Some(pm) = &mut self.pm else { return false };
+        pm.step(&self.gpu.device, &self.gpu.queue, [kick0, kick1], drift);
+        true
+    }
+
+    /// Ask for positions then momenta (4 floats each); [`Viewer::pm_poll`] returns them some frames later.
+    pub fn pm_request(&mut self) -> bool {
+        let Some(pm) = &mut self.pm else { return false };
+        pm.request(&self.gpu.device, &self.gpu.queue, false)
+    }
+
+    pub fn pm_poll(&mut self) -> Vec<f32> {
+        self.pm.as_mut().and_then(|pm| pm.poll()).unwrap_or_default()
+    }
+
+    pub fn pm_free(&mut self) {
+        self.pm = None;
+    }
+
+    /// Spatial Glass panels, 28 floats each (centre, right×width, up×height, size/radius/frost, tint, kind/glow/border/fill,
+    /// hover/blur/shadow/pressed), drawn over the scene each frame until replaced. Needs tone mapping or bloom on.
+    pub fn glass_panels(&mut self, data: &[f32]) {
+        let (g, d, q) = self.renderer.glass_mut();
+        g.set_panels(d, q, data);
+    }
+
+    /// Glass text quads, 20 floats each (centre, right, up, atlas uv rect, colour multiplier).
+    pub fn glass_texts(&mut self, data: &[f32]) {
+        let (g, d, q) = self.renderer.glass_mut();
+        g.set_texts(d, q, data);
+    }
+
+    /// One mip level of the text atlas, RGBA8 straight alpha; level 0 first (it sizes the texture).
+    pub fn glass_atlas(&mut self, width: u32, height: u32, level: u32, levels: u32, rgba: &[u8]) {
+        let (g, d, q) = self.renderer.glass_mut();
+        g.set_atlas(d, q, width, height, level, levels, rgba);
+    }
+
+    /// Rim colour (3), glow colour (3), then two fingertips (xyz, strength): 14 floats.
+    pub fn glass_style(&mut self, v: &[f32]) {
+        let (g, _, _) = self.renderer.glass_mut();
+        if v.len() >= 14 {
+            g.rim = [v[0], v[1], v[2]];
+            g.glow = [v[3], v[4], v[5]];
+            g.fingers = [[v[6], v[7], v[8], v[9]], [v[10], v[11], v[12], v[13]]];
+        }
     }
 
     pub fn supports_splats(&self) -> bool {

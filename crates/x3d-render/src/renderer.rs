@@ -31,6 +31,7 @@ use crate::budget::Budget;
 use crate::camera::OrbitCamera;
 use crate::cull::{self, Cull, GpuCull};
 use crate::custom::{self, Primitive, Program};
+use crate::glass::Glass;
 use crate::gpu::Gpu;
 use crate::particles::Particles;
 use crate::post::{HDR_FORMAT, Post};
@@ -358,6 +359,8 @@ pub struct Renderer {
     gpu_cull: Option<GpuCull>,
     particles: Option<Particles>,
     splats: Option<Splats>,
+    /// Spatial Glass panels over the scene (HDR path only).
+    glass: Option<Glass>,
     /// Did the last frame cull on the GPU? (`gpu_visible` is meaningless otherwise.)
     culled_on_gpu: bool,
     warned_budget: bool,
@@ -527,6 +530,7 @@ impl Renderer {
             timer,
             particles: if budget_particles { Particles::new(&device) } else { None },
             splats: if budget_particles { Splats::new(&device) } else { None },
+            glass: None,
             gpu_cull,
             culled_on_gpu: false,
             warned_budget: false,
@@ -1218,12 +1222,15 @@ impl Renderer {
             stats.particles += s.count();
         }
         let indirect = if gpu_culling { self.gpu_cull.as_ref().and_then(|g| g.args.as_ref()) } else { None };
+        // Glass draws after the scene into the same targets, so the scene keeps its colour and depth.
+        let glass_on = hdr && self.glass.as_ref().is_some_and(Glass::active);
+        let keep = if glass_on { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard };
         {
             // With MSAA we draw into the multisampled texture and *resolve*
             // (average) it into the real target at the end of the pass.
             let (view, resolve_target, store) = match (&self.post, &targets.msaa) {
                 (Some(post), _) if hdr => match post.scene_targets() {
-                    (msaa, Some(resolve)) => (msaa, Some(resolve), wgpu::StoreOp::Discard),
+                    (msaa, Some(resolve)) => (msaa, Some(resolve), keep),
                     (view, None) => (view, None, wgpu::StoreOp::Store),
                 },
                 (_, Some(msaa)) => (msaa, Some(target), wgpu::StoreOp::Discard),
@@ -1239,7 +1246,7 @@ impl Renderer {
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: keep }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: self.timer.as_mut().and_then(|t| t.pass(timing::SCENE)),
@@ -1336,6 +1343,21 @@ impl Renderer {
             }
         } // 🦀 the pass borrows the encoder; it must end (drop) before `finish`
 
+        if glass_on && let (Some(g), Some(post)) = (self.glass.as_mut(), self.post.as_ref()) {
+            g.record(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                post.scene_texture(),
+                post.scene_targets(),
+                &targets.depth,
+                self.sample_count,
+                camera,
+                size,
+                0.0,
+            );
+            stats.draw_calls += 2;
+        }
         if let Some(post) = self.post.as_ref().filter(|_| hdr) {
             post.run(&self.queue, &mut encoder, target, settings, self.timer.as_mut());
         }
@@ -1361,6 +1383,12 @@ impl Renderer {
         if let Some(s) = &mut self.splats {
             s.follow(scene);
         }
+    }
+
+    /// Spatial Glass over the scene, with the device and queue its uploads need. Glass draws only on the HDR path.
+    pub fn glass_mut(&mut self) -> (&mut Glass, &wgpu::Device, &wgpu::Queue) {
+        let g = self.glass.get_or_insert_with(|| Glass::new(&self.device));
+        (g, &self.device, &self.queue)
     }
 
     /// The GaussianSplats, where the GPU can draw them.

@@ -33,6 +33,8 @@ struct Sized {
     size: (u32, u32),
     /// The scene's colour (resolved, single-sample).
     hdr: wgpu::TextureView,
+    /// The same, as a texture: glass copies its backdrop from it.
+    hdr_texture: wgpu::Texture,
     /// The multisampled scene colour, when MSAA is on.
     hdr_msaa: Option<wgpu::TextureView>,
     /// One view per bloom mip.
@@ -190,6 +192,11 @@ impl Post {
         }
     }
 
+    /// The resolved scene colour as a texture (copyable).
+    pub fn scene_texture(&self) -> &wgpu::Texture {
+        &self.sized.as_ref().expect("Post::ensure ran").hdr_texture
+    }
+
     /// (Re)create the textures for a `size` frame.
     pub fn ensure(&mut self, device: &wgpu::Device, size: (u32, u32)) {
         if self.sized.as_ref().is_some_and(|s| s.size == size) {
@@ -199,7 +206,9 @@ impl Post {
             let usage = if samples > 1 {
                 wgpu::TextureUsages::RENDER_ATTACHMENT
             } else {
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
             };
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -212,7 +221,8 @@ impl Post {
                 view_formats: &[],
             })
         };
-        let hdr = texture("hdr scene", size, 1, 1).create_view(&Default::default());
+        let hdr_texture = texture("hdr scene", size, 1, 1);
+        let hdr = hdr_texture.create_view(&Default::default());
         let hdr_msaa = (self.samples > 1)
             .then(|| texture("hdr scene msaa", size, 1, self.samples).create_view(&Default::default()));
 
@@ -251,6 +261,7 @@ impl Post {
             composite: group(&hdr, &mips[0]),
             composite_no_bloom: group(&hdr, &self.black),
             hdr,
+            hdr_texture,
             hdr_msaa,
             mips,
         });
