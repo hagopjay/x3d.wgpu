@@ -224,6 +224,7 @@ impl Glass {
     }
 
     /// The text atlas, RGBA8 with straight alpha, one call per mip level (level 0 first, which also sizes it).
+    #[allow(clippy::too_many_arguments)]
     pub fn set_atlas(
         &mut self,
         device: &wgpu::Device,

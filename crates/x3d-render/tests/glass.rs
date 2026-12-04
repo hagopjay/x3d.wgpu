@@ -89,7 +89,7 @@ fn mismatches(img: &image::RgbaImage, vp: glam::Mat4, eye: Vec3, shift_mm: f32, 
             }
             let want = s < 0.0 && !hidden;
             let p = img.get_pixel(x, y).0;
-            let red = p[0] as i32 - p[1] as i32 > 60;
+            let red = i32::from(p[0]) - i32::from(p[1]) > 60;
             inside += u32::from(want);
             bad += u32::from(red != want);
         }
