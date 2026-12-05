@@ -1,0 +1,19 @@
+# A Wasm Script guest for x3d.wgpu: boids over the translations of a bound Group.
+# Not a workspace member: build with ../build.sh (target wasm32-unknown-unknown).
+[package]
+name = "x3d-guest-boids"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+codegen-units = 1
+
+[workspace]

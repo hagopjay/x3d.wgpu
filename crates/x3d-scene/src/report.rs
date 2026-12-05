@@ -34,6 +34,8 @@ pub struct Stats {
     pub viewpoints: usize,
     /// ROUTEs wired into the event graph.
     pub routes: usize,
+    /// PROTO instances expanded before loading.
+    pub proto_instances: usize,
 }
 
 impl Report {

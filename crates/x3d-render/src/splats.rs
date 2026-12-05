@@ -1,4 +1,5 @@
-//! X3D `GaussianSplats` on the GPU, drawn as additive Gaussians, and (when the
+//! X3D `GaussianSplats` on the GPU: the additive (glow) draw of gravity clouds and clouds that ask for it
+//! (the others are drawn as 3D Gaussians by `gauss::Gauss`), and (when the
 //! node carries masses) an all-pairs gravity step over the same storage
 //! buffers. Needs compute and storage buffers, so it is off on WebGL2.
 
@@ -29,6 +30,8 @@ struct U {
 #[derive(Debug)]
 struct Cloud {
     node: u32,
+    /// Drawn here (glow); the others are drawn by `gauss::Gauss`.
+    additive: bool,
     count: u32,
     softening: f32,
     stretch: [f32; 3],
@@ -226,6 +229,7 @@ impl Splats {
         let draw = group(&self.draw_layout, &[(0, &uniform), (4, &x), (5, &v), (6, &look)]);
         Cloud {
             node: s.node,
+            additive: s.additive,
             count: n as u32,
             softening: s.softening,
             stretch: s.stretch,
@@ -417,11 +421,13 @@ impl Splats {
     /// Draw into the scene pass; returns the draw calls.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) -> u32 {
         let Some((_, _, pipeline)) = &self.pipeline else { return 0 };
-        for c in &self.clouds {
+        let mut calls = 0;
+        for c in self.clouds.iter().filter(|c| c.additive) {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &c.draw, &[]);
             pass.draw(0..6, 0..c.count);
+            calls += 1;
         }
-        self.clouds.len() as u32
+        calls
     }
 }

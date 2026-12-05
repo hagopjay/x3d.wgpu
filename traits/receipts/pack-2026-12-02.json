@@ -1,0 +1,98 @@
+{
+ "tool": "x3d-pack 0.1",
+ "assets": {
+  "Activatable": {
+   "bytes": 3816,
+   "sha256": "ba3d678e5ea0c8d8e8499e7617d19fc961c82b22e0f0c96467c0934e2e699608",
+   "verify": "verified",
+   "problems": [],
+   "repack_identical": true,
+   "babylon": {
+    "engine": "Babylon.js 9.32.0 (NullEngine)",
+    "judged": 6,
+    "wrong": [],
+    "positions": {
+     "A1": [
+      0,
+      0,
+      0
+     ],
+     "A2": [
+      0,
+      0,
+      0
+     ]
+    }
+   }
+  },
+  "Damageable": {
+   "bytes": 8936,
+   "sha256": "252939732e19a55420d3272d9ab156577850f262f1ed773715dec3d3cd451f11",
+   "verify": "verified",
+   "problems": [],
+   "repack_identical": true,
+   "babylon": {
+    "engine": "Babylon.js 9.32.0 (NullEngine)",
+    "judged": 13,
+    "wrong": [],
+    "positions": {
+     "D1": [
+      0,
+      0,
+      0
+     ],
+     "D2": [
+      0,
+      0,
+      0
+     ]
+    }
+   }
+  },
+  "Grabbable": {
+   "bytes": 7132,
+   "sha256": "ed12bd7de0b492a46db985bfbb5bd432aab5beba18a2dc223ab10c376dc0620c",
+   "verify": "verified",
+   "problems": [],
+   "repack_identical": true,
+   "babylon": {
+    "engine": "Babylon.js 9.32.0 (NullEngine)",
+    "judged": 9,
+    "wrong": [],
+    "positions": {
+     "G1": [
+      1,
+      2,
+      3
+     ],
+     "G2": [
+      0,
+      0,
+      0
+     ]
+    }
+   }
+  }
+ },
+ "controls": {
+  "A source edited after packing (maxHealth 50 -> 51)": {
+   "caught": true,
+   "x3dprov": "stale",
+   "problems": [
+    "file content differs from last recorded output (edited after the last step, untracked)"
+   ]
+  },
+  "B script swapped for the mutant": {
+   "caught": true,
+   "problems": [
+    "the scripts differ from the ones recorded by the pack step"
+   ]
+  },
+  "C one byte flipped in the gzipped source": {
+   "caught": true,
+   "refused": true,
+   "why": "EXT_x3d_source does not gunzip: CRC check failed"
+  }
+ },
+ "ok": true
+}

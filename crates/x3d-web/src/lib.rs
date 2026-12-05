@@ -121,6 +121,18 @@ impl Viewer {
         })
     }
 
+    /// Hand over a file the scene names (e.g. a `GaussianSplats url` .spz) before `load_scene`.
+    pub fn provide_file(&mut self, name: &str, bytes: Vec<u8>) {
+        x3d_scene::spz::provide(name, bytes);
+    }
+
+    /// Splats drawn as 3D Gaussians, and the highest SH degree, in the loaded scene.
+    pub fn splat_info(&self) -> Vec<u32> {
+        let n: usize = self.scene.splats.iter().map(|s| s.position.len()).sum();
+        let d = self.scene.splats.iter().map(|s| s.sh_degree).max().unwrap_or(0);
+        vec![n as u32, d as u32]
+    }
+
     /// Replace the scene with X3D (XML encoding) text. Returns a one-line
     /// summary; a parse error comes back as the rejection, with its line.
     pub fn load_scene(&mut self, xml: &str) -> Result<String, JsValue> {

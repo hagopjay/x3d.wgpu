@@ -1,0 +1,151 @@
+{
+ "rule": "MAD(x3d.wgpu, nearer reference) <= 1.5 x MAD(X_ITE, Babylon)",
+ "poses": [
+  {
+   "pose": 0,
+   "floor_xite_babylon": 0.19,
+   "wgpu_xite": 0.0173,
+   "wgpu_babylon": 0.1927,
+   "bound": 0.285,
+   "pass": true,
+   "share_off_by_8": {
+    "xite_babylon": 0.012,
+    "wgpu_xite": 0.0002,
+    "wgpu_babylon": 0.0122
+   },
+   "iou_drawn": {
+    "xite_babylon": 0.9793,
+    "wgpu_xite": 0.9977,
+    "wgpu_babylon": 0.9785
+   }
+  },
+  {
+   "pose": 1,
+   "floor_xite_babylon": 0.1907,
+   "wgpu_xite": 0.015,
+   "wgpu_babylon": 0.1919,
+   "bound": 0.2861,
+   "pass": true,
+   "share_off_by_8": {
+    "xite_babylon": 0.0124,
+    "wgpu_xite": 0.0,
+    "wgpu_babylon": 0.0125
+   },
+   "iou_drawn": {
+    "xite_babylon": 0.9776,
+    "wgpu_xite": 0.9978,
+    "wgpu_babylon": 0.9769
+   }
+  },
+  {
+   "pose": 2,
+   "floor_xite_babylon": 0.1868,
+   "wgpu_xite": 0.0156,
+   "wgpu_babylon": 0.1885,
+   "bound": 0.2802,
+   "pass": true,
+   "share_off_by_8": {
+    "xite_babylon": 0.0118,
+    "wgpu_xite": 0.0001,
+    "wgpu_babylon": 0.012
+   },
+   "iou_drawn": {
+    "xite_babylon": 0.9773,
+    "wgpu_xite": 0.9983,
+    "wgpu_babylon": 0.9769
+   }
+  },
+  {
+   "pose": 3,
+   "floor_xite_babylon": 0.1995,
+   "wgpu_xite": 0.0157,
+   "wgpu_babylon": 0.2006,
+   "bound": 0.2992,
+   "pass": true,
+   "share_off_by_8": {
+    "xite_babylon": 0.0127,
+    "wgpu_xite": 0.0,
+    "wgpu_babylon": 0.013
+   },
+   "iou_drawn": {
+    "xite_babylon": 0.9752,
+    "wgpu_xite": 0.9979,
+    "wgpu_babylon": 0.9746
+   }
+  },
+  {
+   "pose": 4,
+   "floor_xite_babylon": 0.1994,
+   "wgpu_xite": 0.0157,
+   "wgpu_babylon": 0.2005,
+   "bound": 0.2991,
+   "pass": true,
+   "share_off_by_8": {
+    "xite_babylon": 0.0126,
+    "wgpu_xite": 0.0,
+    "wgpu_babylon": 0.0129
+   },
+   "iou_drawn": {
+    "xite_babylon": 0.9757,
+    "wgpu_xite": 0.9981,
+    "wgpu_babylon": 0.9751
+   }
+  }
+ ],
+ "controls": {
+  "quaternions w x y z": {
+   "mad_to_nearer_reference": [
+    0.4589,
+    0.465,
+    0.4554,
+    0.4926,
+    0.4988
+   ],
+   "times_the_bound": [
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.7
+   ],
+   "caught": true
+  },
+  "scales as ln(scale)": {
+   "mad_to_nearer_reference": [
+    165.6429,
+    87.2643,
+    87.2296,
+    89.2387,
+    157.5619
+   ],
+   "times_the_bound": [
+    581.2,
+    305.0,
+    311.3,
+    298.2,
+    526.8
+   ],
+   "caught": true
+  },
+  "unsorted": {
+   "mad_to_nearer_reference": [
+    0.5642,
+    0.6,
+    0.6965,
+    0.5515,
+    0.5431
+   ],
+   "times_the_bound": [
+    2.0,
+    2.1,
+    2.5,
+    1.8,
+    1.8
+   ],
+   "caught": true
+  }
+ },
+ "kinematics_wgpu_worst_px": 1.76,
+ "kinematics_xite_worst_px": 1.76,
+ "ok": true
+}

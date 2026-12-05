@@ -1,0 +1,162 @@
+{
+ "node": "Damageable",
+ "mode": "events",
+ "trait": "x3d:Damageable/1",
+ "note": "x3d:Damageable/1. health starts at maxHealth. damage lowers it by max(amount, 0), not below 0, and sends it; at 0 isDead sends TRUE once. heal raises it by max(amount, 0), not above maxHealth, and sends it. A dead instance ignores damage and heal. Instances are independent.",
+ "steps": [
+  {
+   "wait": 0.3
+  },
+  {
+   "set": [
+    "D1",
+    "damage",
+    30,
+    null
+   ]
+  },
+  {
+   "event": [
+    "D1",
+    "health",
+    70
+   ]
+  },
+  {
+   "noevent": [
+    "D1",
+    "isDead"
+   ]
+  },
+  {
+   "noevent": [
+    "D2",
+    "health"
+   ]
+  },
+  {
+   "set": [
+    "D1",
+    "heal",
+    10,
+    null
+   ]
+  },
+  {
+   "event": [
+    "D1",
+    "health",
+    80
+   ]
+  },
+  {
+   "set": [
+    "D1",
+    "heal",
+    50,
+    null
+   ]
+  },
+  {
+   "event": [
+    "D1",
+    "health",
+    100
+   ]
+  },
+  {
+   "set": [
+    "D1",
+    "damage",
+    -5,
+    null
+   ]
+  },
+  {
+   "event": [
+    "D1",
+    "health",
+    100
+   ]
+  },
+  {
+   "set": [
+    "D2",
+    "damage",
+    60,
+    null
+   ]
+  },
+  {
+   "event": [
+    "D2",
+    "health",
+    0
+   ]
+  },
+  {
+   "event": [
+    "D2",
+    "isDead",
+    true
+   ]
+  },
+  {
+   "set": [
+    "D2",
+    "heal",
+    10,
+    null
+   ]
+  },
+  {
+   "noevent": [
+    "D2",
+    "health"
+   ]
+  },
+  {
+   "set": [
+    "D2",
+    "damage",
+    1,
+    null
+   ]
+  },
+  {
+   "noevent": [
+    "D2",
+    "health"
+   ]
+  },
+  {
+   "noevent": [
+    "D2",
+    "isDead"
+   ]
+  },
+  {
+   "set": [
+    "D1",
+    "damage",
+    100,
+    null
+   ]
+  },
+  {
+   "event": [
+    "D1",
+    "health",
+    0
+   ]
+  },
+  {
+   "event": [
+    "D1",
+    "isDead",
+    true
+   ]
+  }
+ ],
+ "gaps": []
+}

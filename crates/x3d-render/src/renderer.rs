@@ -32,6 +32,7 @@ use crate::camera::OrbitCamera;
 use crate::cull::{self, Cull, GpuCull};
 use crate::custom::{self, Primitive, Program};
 use crate::glass::Glass;
+use crate::gauss::Gauss;
 use crate::gpu::Gpu;
 use crate::particles::Particles;
 use crate::post::{HDR_FORMAT, Post};
@@ -63,6 +64,10 @@ pub enum DebugView {
     Facing,
     /// Texture coordinates as red (s) and green (t), repeating every unit.
     Uv,
+    /// S7 perception: each pixel's colour is the label (`Scene::labels` index + 1) of the front-most
+    /// thing there, as 24-bit RGB; 0 = nothing. Splats count where at least half opaque. Needs MSAA 1
+    /// and no post-processing (see `perception.rs`).
+    ObjectId,
 }
 
 impl DebugView {
@@ -147,6 +152,8 @@ pub struct RenderSettings {
     pub ibl: IblModel,
     /// How linear light becomes display values (PhysicalMaterial and `linear` mode).
     pub encode: Encode,
+    /// Draw GaussianSplats without sorting (the "no sort" control of the S6 splat witness).
+    pub unsorted_splats: bool,
 }
 
 /// The linear → display curve.
@@ -197,6 +204,7 @@ impl Default for RenderSettings {
             cull: Cull::Cpu,
             ibl: IblModel::Multi,
             encode: Encode::Srgb,
+            unsorted_splats: false,
         }
     }
 }
@@ -361,6 +369,7 @@ pub struct Renderer {
     splats: Option<Splats>,
     /// Spatial Glass panels over the scene (HDR path only).
     glass: Option<Glass>,
+    gauss: Option<Gauss>,
     /// Did the last frame cull on the GPU? (`gpu_visible` is meaningless otherwise.)
     culled_on_gpu: bool,
     warned_budget: bool,
@@ -531,6 +540,7 @@ impl Renderer {
             particles: if budget_particles { Particles::new(&device) } else { None },
             splats: if budget_particles { Splats::new(&device) } else { None },
             glass: None,
+            gauss: if budget_particles { Gauss::new(&device) } else { None },
             gpu_cull,
             culled_on_gpu: false,
             warned_budget: false,
@@ -699,6 +709,9 @@ impl Renderer {
         if let Some(s) = &mut self.splats {
             s.set_scene(&self.device, &self.queue, scene);
         }
+        if let Some(g) = &mut self.gauss {
+            g.set_scene(&self.device, &self.queue, scene);
+        }
         self.assign_batches();
         if self.draw_bytes + (BATCH * size_of::<DrawUniform>()) as u64 > self.draw_buffer.size() {
             (self.draw_buffer, self.draw_bind_group) =
@@ -797,6 +810,8 @@ impl Renderer {
                 item.texture_bits,
                 item.light_mask,
             );
+            let mut uniform = uniform;
+            uniform.line[1] = (draw.label + 1) as f32; // the ObjectId view's colour (exact below 2^24)
             bytes[at..at + size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&uniform));
             // X_ITE's rule: blended if the material is transparent, the base
             // texture has alpha, or the colours come from a ColorRGBA node.
@@ -1177,7 +1192,12 @@ impl Renderer {
 
         // --- 3. record the render pass -------------------------------------
         let targets = self.targets.as_ref().expect("ensure_targets ran");
-        let clear = clear_color(&self.background, srgb_out);
+        // The ObjectId view clears to 0, "nothing there", whatever the Background says.
+        let clear = if settings.view == DebugView::ObjectId {
+            wgpu::Color::TRANSPARENT
+        } else {
+            clear_color(&self.background, srgb_out)
+        };
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         if !plan.passes.is_empty() {
             if self.shadow.pipeline.is_none() {
@@ -1220,6 +1240,14 @@ impl Renderer {
             let target = (if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
             s.prepare(&self.device, &self.queue, camera, size, target);
             stats.particles += s.count();
+        }
+        if let Some(g) = &mut self.gauss {
+            g.sort = !settings.unsorted_splats;
+            let target = (if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
+            // Only claim the timer slot when the pass will run (an unwritten slot would be read back).
+            let ts = if g.count() > 0 { self.timer.as_mut().and_then(|t| t.compute(timing::SPLATS)) } else { None };
+            g.id_view = settings.view == DebugView::ObjectId;
+            g.prepare(&self.device, &self.queue, camera, size, target, hdr, ts);
         }
         let indirect = if gpu_culling { self.gpu_cull.as_ref().and_then(|g| g.args.as_ref()) } else { None };
         // Glass draws after the scene into the same targets, so the scene keeps its colour and depth.
@@ -1335,11 +1363,16 @@ impl Renderer {
                 }
                 stats.draw_calls += 1;
             }
-            if let Some(p) = &self.particles {
+            // Glow (particles, additive splats) is not a thing anyone sees as an object: left out of ObjectId.
+            let ids = settings.view == DebugView::ObjectId;
+            if let Some(p) = self.particles.as_ref().filter(|_| !ids) {
                 stats.draw_calls += p.draw(&mut pass);
             }
-            if let Some(s) = &self.splats {
+            if let Some(s) = self.splats.as_ref().filter(|_| !ids) {
                 stats.draw_calls += s.draw(&mut pass);
+            }
+            if let Some(g) = &self.gauss {
+                stats.draw_calls += g.draw(&mut pass);
             }
         } // 🦀 the pass borrows the encoder; it must end (drop) before `finish`
 
@@ -1383,6 +1416,14 @@ impl Renderer {
         if let Some(s) = &mut self.splats {
             s.follow(scene);
         }
+        if let Some(g) = &mut self.gauss {
+            g.follow(scene);
+        }
+    }
+
+    /// The GaussianSplats drawn as 3D Gaussians, where the GPU can draw them.
+    pub fn gauss_mut(&mut self) -> Option<&mut Gauss> {
+        self.gauss.as_mut()
     }
 
     /// Spatial Glass over the scene, with the device and queue its uploads need. Glass draws only on the HDR path.

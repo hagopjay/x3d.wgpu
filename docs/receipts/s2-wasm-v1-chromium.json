@@ -1,0 +1,121 @@
+{
+ "engine": "147.0.7727.15 headless (Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/147.0.7727.15 Safari/537.36)",
+ "results": [
+  {
+   "name": "wasm, whole run from the first call",
+   "ok": true,
+   "calls": 1202,
+   "ticks": 600,
+   "mismatches": 0,
+   "first": null,
+   "medianTickMs": 0.3000001907348633,
+   "wallMs": 239.09999990463257,
+   "expect": "match",
+   "got": "match",
+   "pass": true
+  },
+  {
+   "name": "wasm, restored from the wasmi snapshot at 300, run to 600",
+   "ok": true,
+   "calls": 600,
+   "ticks": 300,
+   "mismatches": 0,
+   "first": null,
+   "medianTickMs": 0.3000001907348633,
+   "wallMs": 110.69999980926514,
+   "expect": "match",
+   "got": "match",
+   "pass": true
+  },
+  {
+   "name": "wasm, this engine snapshots at tick 300 and restores into a fresh instance",
+   "ok": true,
+   "calls": 1202,
+   "ticks": 600,
+   "mismatches": 0,
+   "first": null,
+   "medianTickMs": 0.3000001907348633,
+   "wallMs": 218.69999980926514,
+   "expect": "match",
+   "got": "match",
+   "pass": true
+  },
+  {
+   "name": "JS guest (same ABI), whole run",
+   "ok": true,
+   "calls": 1202,
+   "ticks": 600,
+   "mismatches": 0,
+   "first": null,
+   "medianTickMs": 0.5,
+   "wallMs": 566.4000000953674,
+   "expect": "match",
+   "got": "match",
+   "pass": true
+  },
+  {
+   "name": "JS guest, snapshot at tick 300 restored into a fresh instance",
+   "ok": true,
+   "calls": 1202,
+   "ticks": 600,
+   "mismatches": 0,
+   "first": null,
+   "medianTickMs": 0.5999999046325684,
+   "wallMs": 466.7000002861023,
+   "expect": "match",
+   "got": "match",
+   "pass": true
+  },
+  {
+   "name": "control: wasmi snapshot with one byte flipped",
+   "ok": false,
+   "error": "snapshot damaged: its checksum does not match its contents",
+   "wallMs": 1.4000000953674316,
+   "expect": "refused",
+   "got": "refused",
+   "pass": true
+  },
+  {
+   "name": "control: one bit of live state flipped and resealed",
+   "ok": true,
+   "calls": 600,
+   "ticks": 300,
+   "mismatches": 300,
+   "first": {
+    "call": 1,
+    "tick": 1
+   },
+   "medianTickMs": 0.3000001907348633,
+   "wallMs": 101.30000019073486,
+   "expect": "mismatch",
+   "got": "mismatch",
+   "pass": true
+  },
+  {
+   "name": "control: JS guest computing the cohesion term in double precision",
+   "ok": true,
+   "calls": 1202,
+   "ticks": 600,
+   "mismatches": 587,
+   "first": {
+    "call": 7,
+    "tick": 3
+   },
+   "medianTickMs": 0.5,
+   "wallMs": 413,
+   "expect": "mismatch",
+   "got": "mismatch",
+   "pass": true
+  },
+  {
+   "name": "control: the JS guest given a Wasm-only check (module sha256)",
+   "ok": false,
+   "error": "Script Flock: a JS guest has no module hash, so it cannot be the tape's module",
+   "wallMs": 1.5999999046325684,
+   "expect": "refused",
+   "got": "refused",
+   "pass": true
+  }
+ ],
+ "pass": true
+}

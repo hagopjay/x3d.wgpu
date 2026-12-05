@@ -135,14 +135,31 @@ fn parse_inner(xml: &str, opts: &LoadOptions, dir: Option<&Path>, state: &mut In
                 .into(),
         });
     }
+    // PROTO instances become plain X3D first (see `proto.rs`).
+    let expanded = crate::proto::expand(xml, dir);
+    let xml = expanded.as_ref().map_or(xml, |(text, _)| text.as_str());
     let doc = Document::parse_with_options(xml, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() })?;
     let scene_el = doc.descendants().find(|n| n.has_tag_name("Scene")).ok_or(Error::NoScene)?;
 
     let mut loader = Loader::new(&doc, opts, dir, state);
     loader.children(scene_el, Mat4::IDENTITY, 0)?;
     loader.wire_routes(&doc);
+    // Nodes behind PROTO interfaces join the event graph even when no ROUTE names them, so SAI can reach them.
+    if let Some((_, notes)) = &expanded {
+        for (def, _) in notes.interfaces.values().flatten() {
+            loader.anim_node(def);
+        }
+    }
     loader.count_silent_drops(scene_el);
-    Ok(loader.finish())
+    let mut scene = loader.finish();
+    if let Some((_, notes)) = expanded {
+        scene.report.stats.proto_instances = notes.expanded;
+        scene.proto_fields = notes.interfaces;
+        for p in notes.problems {
+            scene.report.warn(format!("PROTO: {p}"));
+        }
+    }
+    Ok(scene)
 }
 
 // ---------------------------------------------------------------------------
@@ -271,6 +288,10 @@ struct Loader<'a, 'i> {
     material_ids: HashMap<(Option<NodeId>, bool), u32>,
     /// Which scene parts each X3D node turned into, for ROUTE targets.
     users: HashMap<NodeId, Vec<u32>>,
+    /// GaussianSplats node → its index in `Scene::splats`, for Script binds.
+    splat_of: HashMap<NodeId, u32>,
+    /// Label → its index in `Scene::labels` (S7).
+    label_ids: HashMap<crate::scene::Label, u32>,
     texture_transforms: HashMap<NodeId, (Vec<u32>, TextureTransform2D)>,
     /// X3D node → its node in `Scene::animation`.
     anim_ids: HashMap<NodeId, u32>,
@@ -284,8 +305,14 @@ impl<'a, 'i> Loader<'a, 'i> {
         let defs = doc.descendants().filter_map(|n| n.attribute("DEF").map(|d| (d, n))).collect();
         let mut scene = Scene { headlight: true, ..Default::default() };
         scene.nodes.push(TransformNode::root());
-        let route_targets =
+        // ROUTE targets get event-graph nodes; so do DEFs a scene shares over the network (S8, a project
+        // extension): <MetadataString name='sync' value='"A" "B"'/> names them, and net.rs edits them.
+        let mut route_targets: HashSet<&'a str> =
             doc.descendants().filter(|n| n.has_tag_name("ROUTE")).filter_map(|n| n.attribute("toNode")).collect();
+        for m in doc.descendants().filter(|n| n.has_tag_name("MetadataString") && n.attribute("name") == Some("sync")) {
+            let v = m.attribute("value").unwrap_or_default();
+            route_targets.extend(v.split('"').skip(1).step_by(2).filter(|d| !d.is_empty()));
+        }
         let visible_targets = doc
             .descendants()
             .filter(|n| n.has_tag_name("ROUTE") && n.attribute("toField").is_some_and(|f| field_name(f) == "visible"))
@@ -308,6 +335,8 @@ impl<'a, 'i> Loader<'a, 'i> {
             route_targets,
             visible_targets,
             visibility: HashMap::new(),
+            splat_of: HashMap::new(),
+            label_ids: HashMap::new(),
             material_ids: HashMap::new(),
             users: HashMap::new(),
             texture_transforms: HashMap::new(),
@@ -501,7 +530,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             return Ok(());
         };
         let material_id = self.material_id(appearance, &mesh)?;
+        let label = self.label(n, "Shape");
         self.scene.draws.push(Draw {
+            label,
             lod: self.lod.as_slice().into(),
             scopes: self.scopes.as_slice().into(),
             node: self.node(),
@@ -512,6 +543,34 @@ impl<'a, 'i> Loader<'a, 'i> {
             transform: world,
         });
         Ok(())
+    }
+
+    /// The perception label of a drawn node (S7): its nearest DEF and its innermost PROTO instance,
+    /// which expansion marks with `x3d-instance`, `x3d-proto` and `x3d-appinfo` (proto.rs).
+    fn label(&mut self, n: Node<'a, 'i>, kind: &str) -> u32 {
+        let def = n.ancestors().find_map(|a| a.attribute("DEF")).unwrap_or_default().to_owned();
+        let instance = n.ancestors().find(|a| a.attribute("x3d-instance").is_some()).map(|a| {
+            let traits = a
+                .attribute("x3d-appinfo")
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter(|t| t.contains(':') && t.contains('/'))
+                .map(str::to_owned)
+                .collect();
+            (
+                a.attribute("x3d-instance").unwrap_or_default().to_owned(),
+                a.attribute("x3d-proto").unwrap_or_default().to_owned(),
+                traits,
+            )
+        });
+        let l = crate::scene::Label { def, kind: kind.to_owned(), instance };
+        if let Some(&i) = self.label_ids.get(&l) {
+            return i;
+        }
+        let i = self.scene.labels.len() as u32;
+        self.scene.labels.push(l.clone());
+        self.label_ids.insert(l, i);
+        i
     }
 
     fn mesh_for(&mut self, g: Node<'a, 'i>) -> Result<Option<Arc<Mesh>>> {
@@ -872,20 +931,84 @@ impl<'a, 'i> Loader<'a, 'i> {
     /// GaussianSplats (X3D 4.1): positions, orientations, scales, opacities and the degree-0 colour.
     fn gaussian_splats(&mut self, g: Node<'a, 'i>) -> Result<()> {
         const SH0: f32 = 0.282_094_8;
-        let position: Vec<Vec3> = g.field_or("positions", Vec::new())?;
-        let orientation: Vec<Vec4> = g.field_or("orientations", Vec::new())?;
-        let scales: Vec<Vec3> = g.field_or("scales", Vec::new())?;
-        let opacity: Vec<f32> = g.field_or("opacities", Vec::new())?;
-        let sh: Vec<Vec3> = g.field_or("sphericalHarmonicsDegree0Coef0", Vec::new())?;
+        let mut position: Vec<Vec3> = g.field_or("positions", Vec::new())?;
+        let mut orientation: Vec<Vec4> = g.field_or("orientations", Vec::new())?;
+        let mut scales: Vec<Vec3> = g.field_or("scales", Vec::new())?;
+        let mut opacity: Vec<f32> = g.field_or("opacities", Vec::new())?;
+        let mut sh: Vec<Vec3> = g.field_or("sphericalHarmonicsDegree0Coef0", Vec::new())?;
+        let mut cloud = crate::SplatCloud {
+            node: self.node(),
+            def: g.attribute("DEF").unwrap_or_default().to_owned(),
+            ..Default::default()
+        };
+        // Higher SH bands as X3D 4.1 writes them: sphericalHarmonicsDegree{d}Coef{c}, an MFVec3f each.
+        let bands: Vec<Vec<Vec3>> = (1..=3u8)
+            .flat_map(|d| (0..2 * d as usize + 1).map(move |c| (d, c)))
+            .map(|(d, c)| g.field_or(&format!("sphericalHarmonicsDegree{d}Coef{c}"), Vec::new()))
+            .collect::<Result<_>>()?;
+        let have = bands.iter().take_while(|b| b.len() == position.len() && !position.is_empty()).count();
+        cloud.sh_degree = match have {
+            15.. => 3,
+            8.. => 2,
+            3.. => 1,
+            _ => 0,
+        };
+        let k = crate::spz_sh_count(cloud.sh_degree);
+        if k > 0 {
+            cloud.sh = (0..position.len()).flat_map(|i| bands[..k].iter().flat_map(move |b| b[i].to_array())).collect();
+        }
+        // Project extension: `url` names an .spz file (SPZ v2/v3), loaded when the node has no positions.
+        let urls: Vec<String> = g.field_or("url", Vec::new())?;
+        if position.is_empty() && !urls.is_empty() {
+            #[cfg(feature = "gzip")]
+            {
+                // A file next to the scene, else one the host provided (`spz::provide`, the browser build).
+                let on_disk = self.dir.and_then(|dir| {
+                    urls.iter().filter(|u| !u.contains("://")).map(|u| dir.join(u)).find(|p| p.is_file())
+                });
+                let (path, bytes) = if let Some(path) = on_disk {
+                    let b = std::fs::read(&path).map_err(|source| Error::Io { path: path.clone(), source })?;
+                    (path, std::sync::Arc::new(b))
+                } else if let Some((u, b)) = urls.iter().find_map(|u| crate::spz::provided(u).map(|b| (u, b))) {
+                    (PathBuf::from(u), b)
+                } else {
+                    self.scene.report.warn(format!("{}: no file among {urls:?}", g.label()));
+                    return Ok(());
+                };
+                match crate::spz::decode(&bytes) {
+                    Ok(z) => {
+                        position = z.positions.iter().map(|p| Vec3::from_array(*p)).collect();
+                        orientation = z.rotations.iter().map(|q| Vec4::from_array(*q)).collect();
+                        scales = z.scales.iter().map(|s| Vec3::from_array(*s)).collect();
+                        opacity = z.opacities;
+                        sh = z.dc.iter().map(|c| Vec3::from_array(*c)).collect();
+                        cloud.sh_degree = z.sh_degree;
+                        cloud.sh = z.sh;
+                    }
+                    Err(e) => {
+                        self.scene.report.warn(format!("{}: {e}", path.display()));
+                        return Ok(());
+                    }
+                }
+            }
+            #[cfg(not(feature = "gzip"))]
+            {
+                self.scene.report.unsupported("GaussianSplats url (built without the gzip feature)");
+                return Ok(());
+            }
+        }
         if position.is_empty() {
             return Ok(());
         }
-        let mut cloud = crate::SplatCloud { node: self.node(), ..Default::default() };
         for i in 0..position.len() {
             let s = scales.get(i).copied().unwrap_or(Vec3::ONE);
-            let turn = orientation.get(i).map_or(glam::Quat::IDENTITY, |r| {
-                r.truncate().try_normalize().map_or(glam::Quat::IDENTITY, |a| glam::Quat::from_axis_angle(a, r.w))
-            });
+            // X3D 4.1 `orientations` is MFQuaternion, x y z w (as X_ITE, glTF KHR_gaussian_splatting).
+            let turn = orientation
+                .get(i)
+                .and_then(|r| r.try_normalize())
+                .map_or(glam::Quat::IDENTITY, |r| glam::Quat::from_xyzw(r.x, r.y, r.z, r.w));
+            cloud.rotation.push(turn.to_array());
+            cloud.scale.push(s);
             let (long, unit) = if s.x >= s.y && s.x >= s.z {
                 (s.x, Vec3::X)
             } else if s.y >= s.z {
@@ -897,7 +1020,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             cloud.axis.push((turn * unit * (long / width)).extend(width).into());
             // Display-referred colour, as the node's colorSpace default says; the renderer works in linear.
             let c = sh.get(i).map_or(Vec3::ONE, |c| (Vec3::splat(0.5) + *c * SH0).clamp(Vec3::ZERO, Vec3::ONE));
-            cloud.color.push(c.powf(2.2).extend(opacity.get(i).copied().unwrap_or(1.0)).into());
+            let alpha = opacity.get(i).copied().unwrap_or(1.0);
+            cloud.color.push(c.powf(2.2).extend(alpha).into());
+            cloud.display.push(c.extend(alpha).into());
         }
         for m in g.children().filter(|c| c.has_tag_name("MetadataFloat")) {
             let values: Vec<f32> = m.field_or("value", Vec::new())?;
@@ -913,7 +1038,15 @@ impl<'a, 'i> Loader<'a, 'i> {
                 _ => {}
             }
         }
+        let asks = g.children().any(|m| {
+            m.has_tag_name("MetadataString")
+                && m.attribute("name") == Some("draw")
+                && m.attribute("value").is_some_and(|v| v.contains("additive"))
+        });
+        cloud.additive = asks || !cloud.mass.is_empty();
         cloud.position = position;
+        cloud.label = self.label(g, "GaussianSplats");
+        self.splat_of.insert(g.id(), self.scene.splats.len() as u32);
         self.scene.splats.push(cloud);
         Ok(())
     }
@@ -1692,8 +1825,92 @@ impl<'a, 'i> Loader<'a, 'i> {
         }
     }
 
+    /// A Script with Wasm code: its url, fields and bulk bindings. `None` for any other Script.
+    fn script_decl(&mut self, n: Node<'a, 'i>, def: &str) -> Option<crate::scene::ScriptDecl> {
+        let url: Vec<String> = n.field_or("url", Vec::new()).unwrap_or_default();
+        let code = |u: &String| {
+            let u = u.trim();
+            u.ends_with(".wasm")
+                || u.starts_with("data:application/wasm")
+                || u.ends_with(".wgsl")
+                || u.starts_with("data:text/wgsl")
+        };
+        if !url.iter().any(code) {
+            self.scene.report.ignored("Script (only Wasm or WGSL code runs here)");
+            return None;
+        }
+        let fields = elements(n)
+            .filter(|c| c.has_tag_name("field"))
+            .map(|c| crate::scene::ScriptField {
+                name: c.attribute("name").unwrap_or_default().to_owned(),
+                ty: c.attribute("type").unwrap_or_default().to_owned(),
+                access: c.attribute("accessType").unwrap_or_default().to_owned(),
+                value: c.attribute("value").unwrap_or_default().to_owned(),
+            })
+            .collect();
+        let mut binds = Vec::new();
+        let mut meta = Vec::new();
+        // `elements` skips metadata, and the binding is metadata: look at the raw children.
+        for m in n.children().filter(|c| c.has_tag_name("MetadataString")) {
+            let v: Vec<String> = m.field_or("value", Vec::new()).unwrap_or_default();
+            if m.attribute("name") != Some("bind") {
+                meta.push((m.attribute("name").unwrap_or_default().to_owned(), v));
+                continue;
+            }
+            let (Some(group), Some(field)) = (v.first(), v.get(1)) else { continue };
+            let Some(&g) = self.defs.get(group.as_str()) else {
+                self.scene.report.ignored(&format!("Script bind to unknown DEF {group}"));
+                continue;
+            };
+            let writable = v.get(2).is_none_or(|a| a.contains('w'));
+            if g.has_tag_name("GaussianSplats") {
+                if !matches!(field.as_str(), "positions" | "velocity" | "mass") {
+                    self.scene
+                        .report
+                        .ignored(&format!("Script bind to GaussianSplats.{field} (only positions, velocity and mass)"));
+                    continue;
+                }
+                let splat = self.splat_of.get(&g.id()).copied();
+                binds.push(crate::scene::ScriptBind { field: field.clone(), writable, targets: Vec::new(), splat });
+                continue;
+            }
+            let kids: Vec<Node<'a, 'i>> = elements(g).filter(|c| c.has_tag_name("Transform")).collect();
+            let targets = kids.into_iter().filter_map(|c| self.anim_node_of(c, group)).collect();
+            binds.push(crate::scene::ScriptBind { field: field.clone(), writable, targets, splat: None });
+        }
+        let decl = crate::scene::ScriptDecl { anim: 0, def: def.to_owned(), url, fields, binds, meta };
+        self.scene.report.approximated(if decl.is_wgsl() {
+            "Script with WGSL code (compute ROUTE, project extension; runs only with a GPU host)"
+        } else {
+            "Script with Wasm code (project extension; runs only with a ScriptHost)"
+        });
+        Some(decl)
+    }
+
     fn wire_routes(&mut self, doc: &'a Document<'i>) {
         let inside_proto = |n: &Node| n.ancestors().any(|a| a.has_tag_name("ProtoDeclare"));
+        // Every Script with a DEF gets its node, routed or not: it may only tick.
+        let scripts: Vec<&str> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("Script") && !inside_proto(n))
+            .filter_map(|n| n.attribute("DEF"))
+            .collect();
+        for def in scripts {
+            self.anim_node(def);
+        }
+        // DEFs shared over the network (S8, `MetadataString name='sync'`) get their node too, routed or not.
+        let synced: Vec<&str> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("MetadataString") && n.attribute("name") == Some("sync") && !inside_proto(n))
+            .flat_map(|m| {
+                m.attribute("value").unwrap_or_default().split('"').skip(1).step_by(2).filter(|d| !d.is_empty())
+            })
+            .collect();
+        for def in synced {
+            if self.anim_node(def).is_none() {
+                self.scene.report.warn(format!("sync: {def} is not a node that can take edits"));
+            }
+        }
         for r in doc.descendants().filter(|n| n.has_tag_name("ROUTE") && !inside_proto(n)) {
             let (Some(from), Some(from_field), Some(to), Some(to_field)) =
                 (r.attribute("fromNode"), r.attribute("fromField"), r.attribute("toNode"), r.attribute("toField"))
@@ -1725,6 +1942,11 @@ impl<'a, 'i> Loader<'a, 'i> {
     /// The event-graph node for a DEF name, created on first use.
     fn anim_node(&mut self, def: &str) -> Option<u32> {
         let n = *self.defs.get(def)?;
+        self.anim_node_of(n, def)
+    }
+
+    /// The event-graph node for element `n` (named `def` in messages), created on first use.
+    fn anim_node_of(&mut self, n: Node<'a, 'i>, def: &str) -> Option<u32> {
         if let Some(&id) = self.anim_ids.get(&n.id()) {
             return Some(id);
         }
@@ -1767,6 +1989,11 @@ impl<'a, 'i> Loader<'a, 'i> {
                     state: n.field_or("toggle", false).unwrap_or(false),
                 }),
                 "TimeTrigger" => AnimNode::Behaviour(Behaviour::TimeTrigger),
+                "Script" => {
+                    let decl = self.script_decl(n, def)?;
+                    self.scene.scripts.push(decl);
+                    AnimNode::Behaviour(Behaviour::Script { slot: self.scene.scripts.len() as u32 - 1 })
+                }
                 "BooleanTrigger" => AnimNode::Behaviour(Behaviour::BooleanTrigger),
                 "IntegerTrigger" => {
                     AnimNode::Behaviour(Behaviour::IntegerTrigger { key: n.field_or("integerKey", -1).unwrap_or(-1) })
@@ -1819,6 +2046,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
         };
         let id = self.scene.animation.nodes.len() as u32;
+        if let AnimNode::Behaviour(Behaviour::Script { slot }) = &node {
+            self.scene.scripts[*slot as usize].anim = id;
+        }
         self.scene.animation.nodes.push(node);
         self.scene.animation.names.push(def.to_owned());
         self.anim_ids.insert(n.id(), id);

@@ -1,0 +1,46 @@
+// The x3d.wgpu Script guest interface, ABI v1 (project extension; stage S2).
+//
+// This is the contract in WIT. What x3d.wgpu runs today is its core-module lowering (pointers into
+// the guest's own memory instead of lists; see docs/WASM-SCRIPT-ABI.md). A Component-Model build of
+// the same interface would lower these lists through the canonical ABI instead. Not yet checked with
+// wasm-tools (not installed here).
+package x3d:script@1.0.0;
+
+/// What a Script guest may call.
+interface host {
+    /// Send an event out of the Script's own field `field` (its `<field>`s in declaration order).
+    /// Only outputOnly and inputOutput fields; the values must fit the field's type
+    /// (SFBool 1 value 0/1, SFInt32/SFFloat/SFTime 1, SFVec2f 2, SFVec3f/SFColor 3, SFVec4f/SFColorRGBA 4).
+    /// Anything else is refused and written to the host's receipt; the guest goes on.
+    emit: func(field: u32, values: list<f32>);
+}
+
+/// What a Script guest provides. Every call runs on a budget; a guest that spends it is suspended.
+interface guest {
+    /// 1 for this interface. (A module without it is ABI v0: one slot holding every binding.)
+    abi: func() -> u32;
+
+    /// How many floats slot `slot` holds. A binding larger than that is refused at load.
+    capacity: func(slot: u32) -> u32;
+
+    /// Called once per binding before `init`: binding `slot` covers `count` nodes.
+    /// Bindings are `<MetadataString name='bind' value='"DEF" "field" "rw"|"r"'/>` in the Script, in order.
+    bound: func(slot: u32, count: u32);
+
+    /// Called once: `count` nodes in binding 0, a deterministic `seed`.
+    init: func(count: u32, seed: u64);
+
+    /// One event into the Script's field `field` (inputOnly, inputOutput, and the initial values of
+    /// initializeOnly fields at load, in declaration order).
+    event: func(field: u32, values: list<f32>);
+
+    /// Once per frame, before the event cascade. `bound` holds every binding's current values
+    /// (3 or 4 floats per node: translation, scale, center; rotation and scaleOrientation as axis-angle).
+    /// Returns the new values of the `rw` bindings, in slot order; `r` bindings are never written back.
+    tick: func(dt: f32, bound: list<list<f32>>) -> list<list<f32>>;
+}
+
+world script {
+    import host;
+    export guest;
+}

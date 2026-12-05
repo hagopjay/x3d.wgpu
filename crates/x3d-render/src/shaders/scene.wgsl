@@ -466,6 +466,7 @@ const VIEW_BASE_COLOR: u32 = 3u;
 const VIEW_LIGHTING_ONLY: u32 = 4u;
 const VIEW_FACING: u32 = 5u;
 const VIEW_UV: u32 = 6u;
+const VIEW_OBJECT_ID: u32 = 7u;
 
 @fragment
 fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
@@ -566,6 +567,13 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f 
         }
         case VIEW_FACING: { rgb = select(vec3f(0.9, 0.2, 0.2), vec3f(0.2, 0.8, 0.3), front); }
         case VIEW_UV: { rgb = vec3f(fract(in.uv), 0.0); }
+        case VIEW_OBJECT_ID: {
+            // S7 perception: the label as 24-bit RGB, opaque, untouched by sRGB or post. Mostly-clear
+            // pixels (a transparency-1 proxy, an alpha cut-out) are nobody's.
+            if alpha < 0.5 { discard; }
+            let id = u32(draw.line.y);
+            return vec4f(f32(id & 255u), f32((id >> 8u) & 255u), f32((id >> 16u) & 255u), 255.0) / 255.0;
+        }
         default: {}
     }
 
