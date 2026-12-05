@@ -197,6 +197,10 @@ pub enum KeyValues {
     Rotation(Vec<Quat>),
     Int(Vec<i32>),
     Bool(Vec<bool>),
+    /// CoordinateInterpolator: `keys × points` values, row by row. Its output is an MFVec3f, which an event
+    /// [`Value`] cannot carry, so it sends the fraction on and the [`Target::Coordinate`] it is ROUTEd to
+    /// blends the rows itself (see [`crate::scene::Morph`]).
+    Coords(Vec<Vec3>),
 }
 
 /// Nodes that *process* events.
@@ -296,6 +300,8 @@ pub enum Target {
     TextureTransform { materials: Vec<u32>, fields: TextureTransform2D },
     /// A ComposedShader: its fields by name, as indices into `Scene::shader_fields`.
     Shader(Vec<(String, u32)>),
+    /// A Coordinate under an IndexedFaceSet or triangle set: index into [`Scene::morphs`].
+    Coordinate(u32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -351,6 +357,7 @@ impl Animation {
                     Target::Shader(v) => {
                         Target::Shader(v.iter().map(|(n, i)| (n.clone(), i + offsets.shader_fields)).collect())
                     }
+                    Target::Coordinate(m) => Target::Coordinate(m + offsets.morphs),
                 }),
             });
         }
@@ -367,6 +374,7 @@ pub(crate) struct Offsets {
     pub lights: u32,
     pub switches: u32,
     pub shader_fields: u32,
+    pub morphs: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -374,7 +382,7 @@ pub(crate) struct Offsets {
 // ---------------------------------------------------------------------------
 
 /// Which keys bracket `f`, and how far between them (0..1).
-fn bracket(key: &[f32], f: f32) -> (usize, usize, f32) {
+pub(crate) fn bracket(key: &[f32], f: f32) -> (usize, usize, f32) {
     let last = key.len().saturating_sub(1);
     if key.is_empty() || f <= key[0] {
         return (0, 0, 0.0);
@@ -453,6 +461,7 @@ fn interpolate(key: &[f32], values: &KeyValues, f: f32) -> Option<Value> {
         KeyValues::Rotation(v) => Value::Rotation(v.get(lo)?.slerp(*v.get(hi)?, t)),
         KeyValues::Int(v) => Value::Int(*v.get(step(key, f))?),
         KeyValues::Bool(v) => Value::Bool(*v.get(step(key, f))?),
+        KeyValues::Coords(_) => Value::Float(f),
     })
 }
 
@@ -473,13 +482,15 @@ pub struct Changes {
     pub lights: bool,
     pub switches: bool,
     pub shader_fields: bool,
+    /// A Coordinate took new points ([`Scene::morphs`]): their meshes need new vertices.
+    pub morphs: bool,
     /// Events delivered this frame.
     pub events: usize,
 }
 
 impl Changes {
     pub fn any(&self) -> bool {
-        self.transforms || self.materials || self.lights || self.switches || self.shader_fields
+        self.transforms || self.materials || self.lights || self.switches || self.shader_fields || self.morphs
     }
 
     /// Fold another frame's changes into these.
@@ -489,6 +500,7 @@ impl Changes {
         self.lights |= o.lights;
         self.switches |= o.switches;
         self.shader_fields |= o.shader_fields;
+        self.morphs |= o.morphs;
         self.events += o.events;
     }
 }
@@ -828,6 +840,12 @@ impl Scene {
                 if let Some((_, id)) = fields.iter().find(|(name, _)| name == field) {
                     self.shader_fields[*id as usize] = v;
                     changes.shader_fields = true;
+                }
+            }
+            // The interpolator sent its fraction (see KeyValues::Coords); the morph blends the rows.
+            Target::Coordinate(m) => {
+                if let (true, Some(f), Some(morph)) = (field == "point", v.float(), self.morphs.get_mut(*m as usize)) {
+                    changes.morphs |= morph.blend(f);
                 }
             }
         }

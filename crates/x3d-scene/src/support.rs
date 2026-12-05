@@ -91,6 +91,7 @@ const DRAWN: &[&str] = &[
     "PositionInterpolator2D",
     "ColorInterpolator",
     "OrientationInterpolator",
+    "CoordinateInterpolator",
     "IntegerSequencer",
     "BooleanSequencer",
     "BooleanFilter",

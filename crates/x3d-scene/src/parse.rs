@@ -1927,12 +1927,34 @@ impl<'a, 'i> Loader<'a, 'i> {
                 {
                     self.scene.report.ignored(&format!("ROUTE to {to_kind}.{}", field_name(to_field)));
                 }
-                (Some(from), Some(to)) => self.scene.animation.routes.push(Route {
-                    from,
-                    from_field: field_name(from_field).to_owned(),
-                    to,
-                    to_field: field_name(to_field).to_owned(),
-                }),
+                (Some(from), Some(to)) => {
+                    // A CoordinateInterpolator into a Coordinate: the morph takes the interpolator's rows.
+                    if let (
+                        AnimNode::Behaviour(Behaviour::Interpolator { key, values: KeyValues::Coords(rows) }),
+                        AnimNode::Target(Target::Coordinate(m)),
+                    ) = (&self.scene.animation.nodes[from as usize], &self.scene.animation.nodes[to as usize])
+                    {
+                        let (key, rows, m) = (key.clone(), rows.clone(), *m as usize);
+                        let morph = &mut self.scene.morphs[m];
+                        if rows.len() == key.len() * morph.polys.points.len() {
+                            (morph.key, morph.rows) = (key, rows);
+                        } else {
+                            self.scene.report.warn(format!(
+                                "CoordinateInterpolator into {}: {} values for {} keys × {} points; not run",
+                                morph.def,
+                                rows.len(),
+                                key.len(),
+                                morph.polys.points.len()
+                            ));
+                        }
+                    }
+                    self.scene.animation.routes.push(Route {
+                        from,
+                        from_field: field_name(from_field).to_owned(),
+                        to,
+                        to_field: field_name(to_field).to_owned(),
+                    })
+                }
                 (None, _) => self.scene.report.ignored(&format!("ROUTE from {from_kind}")),
                 (_, None) => self.scene.report.ignored(&format!("ROUTE to {to_kind}.{}", field_name(to_field))),
             }
@@ -1962,6 +1984,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                 "OrientationInterpolator" => KeyValues::Rotation(n.field_or("keyValue", Vec::new()).ok()?),
                 "IntegerSequencer" => KeyValues::Int(n.field_or("keyValue", Vec::new()).ok()?),
                 "BooleanSequencer" => KeyValues::Bool(n.field_or("keyValue", Vec::new()).ok()?),
+                "CoordinateInterpolator" => KeyValues::Coords(n.field_or("keyValue", Vec::new()).ok()?),
                 _ => return None,
             })
         };
@@ -2030,6 +2053,45 @@ impl<'a, 'i> Loader<'a, 'i> {
                 }
                 "DirectionalLight" | "PointLight" | "SpotLight" => AnimNode::Target(Target::Light(users)),
                 "Switch" => AnimNode::Target(Target::Switch(users)),
+                // A Coordinate inside a polygon geometry: its points can be replaced (CoordinateInterpolator).
+                "Coordinate" => {
+                    let g = n.parent_element()?;
+                    let polys = match g.name() {
+                        "IndexedFaceSet" => self.indexed_face_set(g).ok()?,
+                        "IndexedTriangleSet" | "TriangleSet" | "IndexedQuadSet" | "QuadSet" => {
+                            self.triangle_family(g).ok()?
+                        }
+                        other => {
+                            self.scene.report.ignored(&format!("Coordinate events under {other}"));
+                            return None;
+                        }
+                    };
+                    let old = self.mesh_for(g).ok()??;
+                    // Welding merges corners that coincide, and on a moving shape that changes every frame: the vertex
+                    // buffer would change size. A morphing mesh keeps one vertex per corner (normals still follow
+                    // creaseAngle, recomputed from the new points each time).
+                    let mut stable = polys.tessellate_unwelded();
+                    (stable.solid, stable.rgba_colors, stable.label) = (old.solid, old.rgba_colors, old.label.clone());
+                    let mesh = Arc::new(stable);
+                    for d in &mut self.scene.draws {
+                        if Arc::ptr_eq(&d.mesh, &old) {
+                            d.mesh = Arc::clone(&mesh);
+                        }
+                    }
+                    self.meshes.insert(g.id(), Some(Arc::clone(&mesh)));
+                    let points = polys.points.clone();
+                    self.scene.morphs.push(crate::scene::Morph {
+                        def: def.to_owned(),
+                        vertices: mesh.vertices.clone(),
+                        mesh,
+                        polys,
+                        key: Vec::new(),
+                        rows: Vec::new(),
+                        points,
+                        generation: 0,
+                    });
+                    AnimNode::Target(Target::Coordinate(self.scene.morphs.len() as u32 - 1))
+                }
                 "ComposedShader" => {
                     let id = *self.shader_ids.get(&n.id())?;
                     AnimNode::Target(Target::Shader(self.scene.shaders[id as usize].fields.clone()))

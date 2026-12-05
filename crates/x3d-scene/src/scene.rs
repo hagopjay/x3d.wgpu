@@ -630,11 +630,55 @@ pub struct Scene {
     pub shader_fields: Vec<Value>,
     /// TimeSensors, interpolators and ROUTEs.
     pub animation: Animation,
+    /// Coordinates that a CoordinateInterpolator reshapes, with the polygons to re-tessellate.
+    pub morphs: Vec<Morph>,
     /// Scripts with Wasm code (project extension), run by a `ScriptHost`.
     pub scripts: Vec<ScriptDecl>,
     /// PROTO instance fields as an SAI client sees them: (instance DEF, field) →
     /// the (DEF, field) pairs inside the expanded instance.
     pub proto_fields: std::collections::BTreeMap<(String, String), Vec<(String, String)>>,
+}
+
+/// A Coordinate that a CoordinateInterpolator drives (`ROUTE CI.value_changed TO CO.set_point`). The interpolator's
+/// rows are kept here; each new fraction blends two rows, re-tessellates [`Morph::polys`] with those points (so
+/// normals follow the new shape) and leaves the result in [`Morph::vertices`] for the renderer to upload into the
+/// buffer of [`Morph::mesh`]. The vertex count never changes: the faces are the same, only the points move.
+#[derive(Debug, Clone)]
+pub struct Morph {
+    /// DEF of the Coordinate, for live readers (`Viewer.read_coords`).
+    pub def: String,
+    pub mesh: Arc<Mesh>,
+    pub polys: crate::geometry::Polygons,
+    /// The interpolator's key, and its keyValue as `key.len()` rows of `polys.points.len()` points.
+    pub key: Vec<f32>,
+    pub rows: Vec<Vec3>,
+    /// The points now (the Coordinate's own until an event arrives).
+    pub points: Vec<Vec3>,
+    pub vertices: Vec<Vertex>,
+    /// Bumped on every new shape.
+    pub generation: u64,
+}
+
+impl Morph {
+    /// Set the points for fraction `f` (keys bracketed as for every interpolator). False if the rows don't fit.
+    pub fn blend(&mut self, f: f32) -> bool {
+        let n = self.polys.points.len();
+        if n == 0 || self.key.is_empty() || self.rows.len() != self.key.len() * n {
+            return false;
+        }
+        let (lo, hi, t) = crate::runtime::bracket(&self.key, f);
+        let (a, b) = (&self.rows[lo * n..(lo + 1) * n], &self.rows[hi * n..(hi + 1) * n]);
+        self.points = a.iter().zip(b).map(|(p, q)| p.lerp(*q, t)).collect();
+        let mut polys = self.polys.clone();
+        polys.points.clone_from(&self.points);
+        let mesh = polys.tessellate_unwelded();
+        if mesh.vertices.len() != self.mesh.vertices.len() {
+            return false;
+        }
+        self.vertices = mesh.vertices;
+        self.generation += 1;
+        true
+    }
 }
 
 /// An X3D 4.1 `GaussianSplats`. Drawn as 3D Gaussian splats (sorted, alpha "over"), or additively as glowing
@@ -716,6 +760,7 @@ impl Scene {
             lights: self.lights.len() as u32,
             switches: self.switches.len() as u32,
             shader_fields: self.shader_fields.len() as u32,
+            morphs: self.morphs.len() as u32,
         };
         let shader_offset = self.shaders.len() as u32;
         // The child's root hangs under the Inline's node; its other nodes keep
@@ -734,6 +779,7 @@ impl Scene {
         }));
         self.switches.extend(child.switches.iter().copied());
         self.shader_fields.extend(child.shader_fields.iter().copied());
+        self.morphs.extend(child.morphs.iter().cloned());
         let label_offset = self.labels.len() as u32;
         self.labels.extend(child.labels.iter().cloned());
         self.draws.extend(child.draws.iter().map(|d| {

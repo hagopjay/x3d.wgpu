@@ -189,6 +189,13 @@ impl Viewer {
         sensors.len() as u32
     }
 
+    /// The current points of the Coordinate `DEF`ed `def` that a CoordinateInterpolator drives, as x y z triples in
+    /// the Coordinate's own order (empty if no CoordinateInterpolator drives it). Call right after `frame(t)` to read
+    /// the shape at that time: for a looping TimeSensor, fraction = fract(t / cycleInterval).
+    pub fn read_coords(&self, def: &str) -> Vec<f32> {
+        self.scene.morphs.iter().find(|m| m.def == def).map_or_else(Vec::new, |m| m.points.iter().flat_map(|p| p.to_array()).collect())
+    }
+
     /// The event-graph index of the node `DEF`ed `def`, or −1 (no ROUTE names it): the handle the live edits below take.
     pub fn handle(&self, def: &str) -> i32 {
         index_of(&self.scene, def).map_or(-1, |i| i as i32)

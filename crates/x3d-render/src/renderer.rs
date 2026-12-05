@@ -383,6 +383,10 @@ pub struct Renderer {
     draw_bytes: u64,
 
     meshes: Vec<GpuMesh>,
+    /// The GPU mesh of each scene mesh (by `Arc` identity), so a morphed mesh can be rewritten in place.
+    mesh_index_of: HashMap<usize, usize>,
+    /// Morph generations last uploaded.
+    morph_seen: Vec<u64>,
     draws: Vec<DrawItem>,
     textures: TextureCache,
     materials: Vec<Arc<MaterialTextures>>,
@@ -550,6 +554,8 @@ impl Renderer {
             draw_stride,
             draw_bytes: 0,
             meshes: Vec::new(),
+            mesh_index_of: HashMap::new(),
+            morph_seen: Vec::new(),
             draws: Vec::new(),
             textures,
             materials: Vec::new(),
@@ -636,9 +642,11 @@ impl Renderer {
                 continue;
             }
             let mesh_index = *index_of.entry(Arc::as_ptr(mesh)).or_insert_with(|| {
-                // Two meshes with the same bytes (written out twice in the file) are one mesh too.
+                // Two meshes with the same bytes (written out twice in the file) are one mesh too, unless one of
+                // them morphs: then it needs a buffer of its own.
+                let morphs = scene.morphs.iter().any(|m| Arc::ptr_eq(&m.mesh, mesh));
                 let twins = twin_of.entry(mesh_hash(mesh)).or_default();
-                if let Some(&(_, i)) = twins.iter().find(|(m, _)| same_mesh(m, mesh)) {
+                if let Some(&(_, i)) = twins.iter().find(|(m, _)| !morphs && same_mesh(m, mesh)) {
                     return i;
                 }
                 self.meshes.push(upload(&self.device, mesh));
@@ -713,6 +721,10 @@ impl Renderer {
             g.set_scene(&self.device, &self.queue, scene);
         }
         self.assign_batches();
+        self.mesh_index_of = index_of.iter().map(|(&k, &v)| (k as usize, v)).collect();
+        // a scene loaded mid-animation (x3d-view render --time) already has morphed points: upload them now
+        self.morph_seen = vec![u64::MAX; scene.morphs.len()];
+        self.upload_morphs(scene);
         if self.draw_bytes + (BATCH * size_of::<DrawUniform>()) as u64 > self.draw_buffer.size() {
             (self.draw_buffer, self.draw_bind_group) =
                 Self::draw_buffer(&self.device, &self.draw_layout, self.draw_bytes);
@@ -764,6 +776,28 @@ impl Renderer {
         }
         if changes.shader_fields {
             self.shader_fields.clone_from(&scene.shader_fields);
+        }
+        if changes.morphs {
+            self.upload_morphs(scene);
+        }
+    }
+
+    /// Rewrite the vertex buffer of every mesh whose Coordinate took new points since the last upload.
+    /// Same faces, same vertex count: the buffer is written in place, nothing is re-batched.
+    fn upload_morphs(&mut self, scene: &Scene) {
+        self.morph_seen.resize(scene.morphs.len(), 0);
+        for (seen, m) in self.morph_seen.iter_mut().zip(&scene.morphs) {
+            if *seen == m.generation {
+                continue;
+            }
+            *seen = m.generation;
+            let Some(&i) = self.mesh_index_of.get(&(Arc::as_ptr(&m.mesh) as usize)) else { continue };
+            if let Some(GpuMesh::Triangles { vertices, .. }) = self.meshes.get(i) {
+                let bytes: &[u8] = bytemuck::cast_slice(&m.vertices);
+                if bytes.len() as u64 == vertices.size() {
+                    self.queue.write_buffer(vertices, 0, bytes);
+                }
+            }
         }
     }
 
@@ -1529,7 +1563,8 @@ fn upload(device: &wgpu::Device, mesh: &Mesh) -> GpuMesh {
         |a: u32, b: u32| Segment { a: v(a).position, b: v(b).position, color_a: v(a).color, color_b: v(b).color };
     match mesh.topology {
         Topology::Triangles => GpuMesh::Triangles {
-            vertices: buffer(bytemuck::cast_slice(&mesh.vertices), wgpu::BufferUsages::VERTEX),
+            // COPY_DST: a morphing mesh (CoordinateInterpolator) is rewritten in place by `upload_morphs`.
+            vertices: buffer(bytemuck::cast_slice(&mesh.vertices), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST),
             indices: buffer(bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
             index_count: mesh.indices.len() as u32,
             solid: mesh.solid,

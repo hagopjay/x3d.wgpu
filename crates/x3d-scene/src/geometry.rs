@@ -156,6 +156,15 @@ impl Polygons {
 
     /// Triangulate (fan), compute or apply normals, and weld duplicates.
     pub fn tessellate(&self) -> Mesh {
+        let mut mesh = self.tessellate_unwelded();
+        mesh.weld();
+        mesh
+    }
+
+    /// [`Self::tessellate`] without the weld: one vertex per face corner, so the vertex count and order depend only on
+    /// the faces, never on the points. A mesh whose points move (CoordinateInterpolator) needs that: welding merges
+    /// corners that happen to coincide (coplanar neighbours on a faceted mesh), and that changes as the shape does.
+    pub fn tessellate_unwelded(&self) -> Mesh {
         let face_normals: Vec<Vec3> = self.faces.iter().map(|f| self.newell(f)).collect();
 
         // For smoothing: which faces touch each coordinate?
@@ -236,7 +245,6 @@ impl Polygons {
         }
         let mut mesh = Mesh::new(Topology::Triangles, vertices, indices);
         mesh.has_colors = !matches!(self.colors, Binding::None);
-        mesh.weld();
         mesh
     }
 }
