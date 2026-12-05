@@ -29,11 +29,19 @@
 pub mod error;
 pub mod fields;
 pub mod geometry;
+pub mod net;
 mod parse;
 pub mod probe;
+pub mod proto;
 pub mod report;
 pub mod runtime;
 pub mod scene;
+#[cfg(feature = "wasm-script")]
+pub mod script;
+#[cfg(feature = "smart-asset")]
+pub mod smart;
+#[cfg(feature = "gzip")]
+pub mod spz;
 pub mod support;
 
 // 🦀 Re-exports: users write `x3d_scene::Scene`, not `x3d_scene::scene::Scene`.
@@ -42,5 +50,16 @@ pub use parse::{LoadOptions, load, load_with, parse_str, parse_str_with};
 pub use report::{Report, Stats};
 pub use scene::{
     Aabb, Background, CubeMap, Draw, Environment, Fog, Light, LightKind, LodTag, Material, Mesh, ParticleSystem, Pbr,
-    Scene, ShaderSource, SplatCloud, SwitchGuard, TextureRef, Textures, Topology, Vertex, Viewpoint,
+    Scene, ScriptBind, ScriptDecl, ScriptField, ShaderSource, SplatCloud, SwitchGuard, TextureRef, Textures, Topology,
+    Vertex, Viewpoint,
 };
+
+/// SH coefficients above degree 0 for a degree (0, 3, 8 or 15).
+pub fn spz_sh_count(degree: u8) -> usize {
+    match degree {
+        0 => 0,
+        1 => 3,
+        2 => 8,
+        _ => 15,
+    }
+}

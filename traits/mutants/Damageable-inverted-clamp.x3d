@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Immersive" version="4.0" xmlns:xsd="http://www.w3.org/2001/XMLSchema-instance" xsd:noNamespaceSchemaLocation="https://www.web3d.org/specifications/x3d-4.0.xsd">
+  <head>
+    <component name="Scripting" level="1"/>
+    <meta name="title" content="Damageable-inverted-clamp.x3d"/>
+    <meta name="description" content="MUTANT of Damageable.x3d: the heal clamp is inverted (min to max) in both the ECMAScript and the Wasm (damageable-mutant.wasm). The x3d:Damageable/1 conformance pack must fail it."/>
+  </head>
+  <Scene>
+    <ProtoDeclare name="Damageable" appinfo="x3d:Damageable/1" documentation="README.md#damageable">
+      <ProtoInterface>
+        <field name="maxHealth" type="SFFloat" accessType="initializeOnly" value="100"/>
+        <field name="damage" type="SFFloat" accessType="inputOnly"/>
+        <field name="heal" type="SFFloat" accessType="inputOnly"/>
+        <field name="health" type="SFFloat" accessType="outputOnly"/>
+        <field name="isDead" type="SFBool" accessType="outputOnly"/>
+      </ProtoInterface>
+      <ProtoBody>
+        <Script DEF="Life" url='"../damageable-mutant.wasm"'>
+          <field name="maxHealth" type="SFFloat" accessType="initializeOnly"/>
+          <field name="damage" type="SFFloat" accessType="inputOnly"/>
+          <field name="heal" type="SFFloat" accessType="inputOnly"/>
+          <field name="health" type="SFFloat" accessType="outputOnly"/>
+          <field name="isDead" type="SFBool" accessType="outputOnly"/>
+          <IS>
+            <connect nodeField="maxHealth" protoField="maxHealth"/>
+            <connect nodeField="damage" protoField="damage"/>
+            <connect nodeField="heal" protoField="heal"/>
+            <connect nodeField="health" protoField="health"/>
+            <connect nodeField="isDead" protoField="isDead"/>
+          </IS>
+<![CDATA[ecmascript:
+var h = 100, dead = false;
+function initialize() { h = maxHealth; }
+function damage(v) {
+  if (dead) return;
+  h = Math.max(h - Math.max(v, 0), 0);
+  health = h;
+  if (h == 0) { dead = true; isDead = true; }
+}
+function heal(v) {
+  if (dead) return;
+  h = Math.max(h + Math.max(v, 0), maxHealth);  // MUTANT: inverted clamp
+  health = h;
+}
+]]>
+        </Script>
+      </ProtoBody>
+    </ProtoDeclare>
+    <ProtoInstance DEF="D1" name="Damageable"/>
+    <ProtoInstance DEF="D2" name="Damageable">
+      <fieldValue name="maxHealth" value="50"/>
+    </ProtoInstance>
+  </Scene>
+</X3D>

@@ -1,0 +1,401 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "x3d.wgpu traits/tools/khr.cjs"
+ },
+ "extensionsUsed": [
+  "KHR_interactivity"
+ ],
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0,
+    1
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "A1",
+   "extras": {
+    "trait": "x3d:Activatable/1"
+   }
+  },
+  {
+   "name": "A2",
+   "extras": {
+    "trait": "x3d:Activatable/1"
+   }
+  }
+ ],
+ "extensions": {
+  "KHR_interactivity": {
+   "graph": 0,
+   "graphs": [
+    {
+     "types": [
+      {
+       "signature": "bool"
+      }
+     ],
+     "variables": [
+      {
+       "type": 0,
+       "value": [
+        false
+       ]
+      },
+      {
+       "type": 0,
+       "value": [
+        true
+       ]
+      }
+     ],
+     "events": [
+      {
+       "id": "A1.activate",
+       "values": {
+        "value": {
+         "type": 0
+        }
+       }
+      },
+      {
+       "id": "A1.isActive",
+       "values": {
+        "value": {
+         "type": 0
+        }
+       }
+      },
+      {
+       "id": "A2.activate",
+       "values": {
+        "value": {
+         "type": 0
+        }
+       }
+      },
+      {
+       "id": "A2.isActive",
+       "values": {
+        "value": {
+         "type": 0
+        }
+       }
+      }
+     ],
+     "declarations": [
+      {
+       "op": "event/receive"
+      },
+      {
+       "op": "flow/branch"
+      },
+      {
+       "op": "variable/get"
+      },
+      {
+       "op": "variable/set"
+      },
+      {
+       "op": "event/send"
+      }
+     ],
+     "nodes": [
+      {
+       "declaration": 0,
+       "configuration": {
+        "event": {
+         "value": [
+          0
+         ]
+        }
+       },
+       "flows": {
+        "out": {
+         "node": 1,
+         "socket": "in"
+        }
+       }
+      },
+      {
+       "declaration": 1,
+       "values": {
+        "condition": {
+         "node": 0,
+         "socket": "value"
+        }
+       },
+       "flows": {
+        "true": {
+         "node": 3,
+         "socket": "in"
+        }
+       }
+      },
+      {
+       "declaration": 2,
+       "configuration": {
+        "variable": {
+         "value": [
+          0
+         ]
+        }
+       }
+      },
+      {
+       "declaration": 1,
+       "values": {
+        "condition": {
+         "node": 2,
+         "socket": "value"
+        }
+       },
+       "flows": {
+        "true": {
+         "node": 4,
+         "socket": "in"
+        },
+        "false": {
+         "node": 6,
+         "socket": "in"
+        }
+       }
+      },
+      {
+       "declaration": 3,
+       "configuration": {
+        "variables": {
+         "value": [
+          0
+         ]
+        }
+       },
+       "values": {
+        "0": {
+         "type": 0,
+         "value": [
+          false
+         ]
+        }
+       },
+       "flows": {
+        "out": {
+         "node": 5,
+         "socket": "in"
+        }
+       }
+      },
+      {
+       "declaration": 4,
+       "configuration": {
+        "event": {
+         "value": [
+          1
+         ]
+        }
+       },
+       "values": {
+        "value": {
+         "type": 0,
+         "value": [
+          false
+         ]
+        }
+       }
+      },
+      {
+       "declaration": 3,
+       "configuration": {
+        "variables": {
+         "value": [
+          0
+         ]
+        }
+       },
+       "values": {
+        "0": {
+         "type": 0,
+         "value": [
+          true
+         ]
+        }
+       },
+       "flows": {
+        "out": {
+         "node": 7,
+         "socket": "in"
+        }
+       }
+      },
+      {
+       "declaration": 4,
+       "configuration": {
+        "event": {
+         "value": [
+          1
+         ]
+        }
+       },
+       "values": {
+        "value": {
+         "type": 0,
+         "value": [
+          true
+         ]
+        }
+       }
+      },
+      {
+       "declaration": 0,
+       "configuration": {
+        "event": {
+         "value": [
+          2
+         ]
+        }
+       },
+       "flows": {
+        "out": {
+         "node": 9,
+         "socket": "in"
+        }
+       }
+      },
+      {
+       "declaration": 1,
+       "values": {
+        "condition": {
+         "node": 8,
+         "socket": "value"
+        }
+       },
+       "flows": {
+        "true": {
+         "node": 11,
+         "socket": "in"
+        }
+       }
+      },
+      {
+       "declaration": 2,
+       "configuration": {
+        "variable": {
+         "value": [
+          1
+         ]
+        }
+       }
+      },
+      {
+       "declaration": 1,
+       "values": {
+        "condition": {
+         "node": 10,
+         "socket": "value"
+        }
+       },
+       "flows": {
+        "true": {
+         "node": 12,
+         "socket": "in"
+        },
+        "false": {
+         "node": 14,
+         "socket": "in"
+        }
+       }
+      },
+      {
+       "declaration": 3,
+       "configuration": {
+        "variables": {
+         "value": [
+          1
+         ]
+        }
+       },
+       "values": {
+        "1": {
+         "type": 0,
+         "value": [
+          false
+         ]
+        }
+       },
+       "flows": {
+        "out": {
+         "node": 13,
+         "socket": "in"
+        }
+       }
+      },
+      {
+       "declaration": 4,
+       "configuration": {
+        "event": {
+         "value": [
+          3
+         ]
+        }
+       },
+       "values": {
+        "value": {
+         "type": 0,
+         "value": [
+          false
+         ]
+        }
+       }
+      },
+      {
+       "declaration": 3,
+       "configuration": {
+        "variables": {
+         "value": [
+          1
+         ]
+        }
+       },
+       "values": {
+        "1": {
+         "type": 0,
+         "value": [
+          true
+         ]
+        }
+       },
+       "flows": {
+        "out": {
+         "node": 15,
+         "socket": "in"
+        }
+       }
+      },
+      {
+       "declaration": 4,
+       "configuration": {
+        "event": {
+         "value": [
+          3
+         ]
+        }
+       },
+       "values": {
+        "value": {
+         "type": 0,
+         "value": [
+          true
+         ]
+        }
+       }
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

@@ -64,6 +64,30 @@ enum Command {
         #[command(flatten)]
         common: Common,
     },
+    /// S7 perception: what is visible from a viewpoint, by name (nearest DEF, PROTO instance, traits),
+    /// with pixel counts, share of the view and bounding box. `--json` for agents (x3d_mcp `perceive`).
+    Perceive {
+        file: PathBuf,
+        /// Which <Viewpoint> (0-based). Default: the first, or frame the scene.
+        #[arg(long)]
+        viewpoint: Option<usize>,
+        /// Eye position "x,y,z" (with --target, instead of a Viewpoint).
+        #[arg(long)]
+        eye: Option<String>,
+        /// Point looked at, "x,y,z".
+        #[arg(long)]
+        target: Option<String>,
+        /// Vertical field of view in radians (with --eye).
+        #[arg(long, default_value_t = 0.785)]
+        fov: f32,
+        /// Seconds after loading: TimeSensors and ROUTEs run up to this moment.
+        #[arg(long, default_value_t = 0.0)]
+        time: f64,
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Render N frames off-screen and print per-pass GPU times (timestamp
     /// queries), CPU time, culling counts and pipeline-cache effect.
     Bench {
@@ -200,6 +224,9 @@ struct Common {
     /// Fail on the first bad node instead of skipping it.
     #[arg(long)]
     strict: bool,
+    /// Draw GaussianSplats unsorted (a control for the splat witness: the picture must change).
+    #[arg(long)]
+    unsorted_splats: bool,
     /// Also load Inlines marked load='false'.
     #[arg(long)]
     load_all_inlines: bool,
@@ -258,6 +285,7 @@ impl Common {
             cull: self.cull,
             ibl: self.ibl,
             encode: self.encode,
+            unsorted_splats: self.unsorted_splats,
         }
     }
     fn load_options(&self) -> LoadOptions {
@@ -351,6 +379,67 @@ fn main() -> Result<()> {
                 shot.settings.cull
             );
             print!("{}", x3d_render::bench::bench(&gpu, &scene, &shot, frames));
+            Ok(())
+        }
+        Command::Perceive { file, viewpoint, eye, target, fov, time, json, common } => {
+            let mut scene = x3d_scene::load_with(&file, &common.load_options())
+                .with_context(|| format!("loading {}", file.display()))?;
+            scene.advance(0.0);
+            if let Some(i) = viewpoint {
+                if i >= scene.viewpoints.len() {
+                    bail!("viewpoint {i} doesn't exist; the scene has {}", scene.viewpoints.len());
+                }
+                scene.bind_viewpoint(i);
+                scene.advance(0.0);
+            }
+            scene.advance(time);
+            let gpu = Gpu::headless_with(common.backend, common.profile)?;
+            let mut r = x3d_render::Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+            r.set_scene(&scene);
+            let mut cam = x3d_render::headless::camera_for(&scene, viewpoint);
+            let v3 = |s: &str| -> Result<glam::Vec3> {
+                let n: Vec<f32> =
+                    s.split([',', ' ']).filter(|w| !w.is_empty()).map(str::parse).collect::<Result<_, _>>()?;
+                anyhow::ensure!(n.len() == 3, "expected x,y,z, got {s:?}");
+                Ok(glam::Vec3::new(n[0], n[1], n[2]))
+            };
+            if let Some(e) = &eye {
+                let e = v3(e)?;
+                let t = target.as_deref().map(v3).transpose()?.unwrap_or(cam.target);
+                let back = (e - t).normalize_or(glam::Vec3::Z);
+                cam.target = t;
+                cam.distance = (e - t).length().max(1e-3);
+                cam.yaw = back.x.atan2(back.z);
+                cam.pitch = back.y.clamp(-1.0, 1.0).asin();
+                cam.field_of_view = fov;
+                cam.scene_radius = cam.scene_radius.max(cam.distance);
+            }
+            let size = (common.size.0, common.size.1);
+            let seen = x3d_render::perception::perceive(&gpu, &mut r, &scene, &cam, size);
+            if json {
+                let items: Vec<serde_json::Value> = seen
+                    .iter()
+                    .map(|s| {
+                        serde_json::json!({
+                            "def": s.def, "kind": s.kind, "label": s.label,
+                            "instance": s.instance.as_ref().map(|(i, p, t)| serde_json::json!({"name": i, "proto": p, "traits": t})),
+                            "pixels": s.pixels, "share": s.share, "bbox": s.bbox, "centroid": s.centroid,
+                        })
+                    })
+                    .collect();
+                let eye = cam.eye();
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "file": file.display().to_string(), "size": [size.0, size.1],
+                        "camera": {"eye": eye.to_array(), "target": cam.target.to_array(), "fov": cam.field_of_view},
+                        "visible": items,
+                        "engine": "x3d.wgpu S7 perceive (ObjectId view)"
+                    })
+                );
+            } else {
+                print!("{}", x3d_render::perception::describe(&seen));
+            }
             Ok(())
         }
         Command::Render { file, output, viewpoint, sheet, time, common } => {

@@ -121,6 +121,35 @@ impl Viewer {
         })
     }
 
+    /// Hand over a file the scene names (e.g. a `GaussianSplats url` .spz) before `load_scene`.
+    pub fn provide_file(&mut self, name: &str, bytes: Vec<u8>) {
+        x3d_scene::spz::provide(name, bytes);
+    }
+
+    /// Splats drawn as 3D Gaussians, and the highest SH degree, in the loaded scene.
+    pub fn splat_info(&self) -> Vec<u32> {
+        let n: usize = self.scene.splats.iter().map(|s| s.position.len()).sum();
+        let d = self.scene.splats.iter().map(|s| s.sh_degree).max().unwrap_or(0);
+        vec![n as u32, d as u32]
+    }
+
+    /// Where the GaussianSplats `DEF`ed `def` sits: its Transform's world matrix applied to the cloud's own centre (the
+    /// per-axis median of its positions), then its splat count: [x, y, z, n]. Empty when no cloud has that DEF.
+    pub fn splat_place(&self, def: &str) -> Vec<f32> {
+        let Some(s) = self.scene.splats.iter().find(|s| s.def == def) else { return Vec::new() };
+        if s.position.is_empty() {
+            return Vec::new();
+        }
+        let median = |k: usize| {
+            let mut v: Vec<f32> = s.position.iter().map(|p| p[k]).collect();
+            let m = v.len() / 2;
+            *v.select_nth_unstable_by(m, f32::total_cmp).1
+        };
+        let c = glam::Vec3::new(median(0), median(1), median(2));
+        let w = self.scene.nodes[s.node as usize].world.transform_point3(c);
+        vec![w.x, w.y, w.z, s.position.len() as f32]
+    }
+
     /// Replace the scene with X3D (XML encoding) text. Returns a one-line
     /// summary; a parse error comes back as the rejection, with its line.
     pub fn load_scene(&mut self, xml: &str) -> Result<String, JsValue> {
@@ -175,6 +204,13 @@ impl Viewer {
         let changes = self.scene.click(&sensors, self.now);
         self.renderer.update(&self.scene, &changes);
         sensors.len() as u32
+    }
+
+    /// The current points of the Coordinate `DEF`ed `def` that a CoordinateInterpolator drives, as x y z triples in
+    /// the Coordinate's own order (empty if no CoordinateInterpolator drives it). Call right after `frame(t)` to read
+    /// the shape at that time: for a looping TimeSensor, fraction = fract(t / cycleInterval).
+    pub fn read_coords(&self, def: &str) -> Vec<f32> {
+        self.scene.morphs.iter().find(|m| m.def == def).map_or_else(Vec::new, |m| m.points.iter().flat_map(|p| p.to_array()).collect())
     }
 
     /// The event-graph index of the node `DEF`ed `def`, or −1 (no ROUTE names it): the handle the live edits below take.

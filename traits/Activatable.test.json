@@ -1,0 +1,83 @@
+{
+ "node": "Activatable",
+ "mode": "events",
+ "trait": "x3d:Activatable/1",
+ "note": "x3d:Activatable/1. activate TRUE flips the state and isActive sends the new state; activate FALSE does nothing; active sets the start state; instances are independent.",
+ "steps": [
+  {
+   "wait": 0.3
+  },
+  {
+   "set": [
+    "A1",
+    "activate",
+    true,
+    null
+   ]
+  },
+  {
+   "event": [
+    "A1",
+    "isActive",
+    true
+   ]
+  },
+  {
+   "noevent": [
+    "A2",
+    "isActive"
+   ]
+  },
+  {
+   "set": [
+    "A1",
+    "activate",
+    true,
+    null
+   ]
+  },
+  {
+   "event": [
+    "A1",
+    "isActive",
+    false
+   ]
+  },
+  {
+   "set": [
+    "A1",
+    "activate",
+    false,
+    null
+   ]
+  },
+  {
+   "noevent": [
+    "A1",
+    "isActive"
+   ]
+  },
+  {
+   "set": [
+    "A2",
+    "activate",
+    true,
+    null
+   ]
+  },
+  {
+   "event": [
+    "A2",
+    "isActive",
+    false
+   ]
+  },
+  {
+   "noevent": [
+    "A1",
+    "isActive"
+   ]
+  }
+ ],
+ "gaps": []
+}

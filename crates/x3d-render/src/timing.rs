@@ -13,12 +13,14 @@
 use std::sync::{Arc, Mutex};
 
 /// The passes we time, in order. Shadow and bloom span several passes.
-pub const PASSES: [&str; 5] = ["shadow", "cull", "scene", "bloom", "tone map"];
+pub const PASSES: [&str; 6] = ["shadow", "cull", "scene", "bloom", "tone map", "splats"];
 pub const SHADOW: usize = 0;
 pub const CULL: usize = 1;
 pub const SCENE: usize = 2;
 pub const BLOOM: usize = 3;
 pub const TONE_MAP: usize = 4;
+/// The 3DGS preprocess and sort (one compute pass, before the scene pass draws the splats).
+pub const SPLATS: usize = 5;
 const QUERIES: u32 = 2 * PASSES.len() as u32;
 
 /// Milliseconds per pass; `None` = didn't run, or not timed.

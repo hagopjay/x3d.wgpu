@@ -13,6 +13,7 @@
 //! won't compile, so it moves the graph out with `std::mem::take`, works,
 //! then puts it back. No `RefCell`, no `unsafe`, no clones.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 
 use glam::{Mat4, Quat, Vec2, Vec3};
@@ -196,6 +197,10 @@ pub enum KeyValues {
     Rotation(Vec<Quat>),
     Int(Vec<i32>),
     Bool(Vec<bool>),
+    /// CoordinateInterpolator: `keys × points` values, row by row. Its output is an MFVec3f, which an event
+    /// [`Value`] cannot carry, so it sends the fraction on and the [`Target::Coordinate`] it is ROUTEd to
+    /// blends the rows itself (see [`crate::scene::Morph`]).
+    Coords(Vec<Vec3>),
 }
 
 /// Nodes that *process* events.
@@ -248,6 +253,22 @@ pub enum Behaviour {
     IntegerTrigger {
         key: i32,
     },
+    /// A `Script` whose code is Wasm (project extension). Its events go to a
+    /// [`ScriptHost`] during the cascade; `slot` indexes [`Scene::scripts`].
+    Script {
+        slot: u32,
+    },
+}
+
+/// Runs the Scripts of a scene (see `script::ScriptRunner` with the `wasm-script`
+/// feature). The cascade asks it for events a Script raised since the last
+/// frame, and hands it every event routed to a Script, in the same timestamp.
+pub trait ScriptHost {
+    /// Events Scripts sent outside the cascade (in `prepareEvents`/tick):
+    /// (event-graph node, field, value).
+    fn take_pending(&mut self) -> Vec<(u32, String, Value)>;
+    /// An event arrives at Script node `node`; return the events it sends back.
+    fn event(&mut self, node: u32, field: &str, value: Value, now: f64) -> Vec<(String, Value)>;
 }
 
 /// A pointer event for a TouchSensor, delivered by the next [`Scene::advance`].
@@ -279,6 +300,8 @@ pub enum Target {
     TextureTransform { materials: Vec<u32>, fields: TextureTransform2D },
     /// A ComposedShader: its fields by name, as indices into `Scene::shader_fields`.
     Shader(Vec<(String, u32)>),
+    /// A Coordinate under an IndexedFaceSet or triangle set: index into [`Scene::morphs`].
+    Coordinate(u32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -334,6 +357,7 @@ impl Animation {
                     Target::Shader(v) => {
                         Target::Shader(v.iter().map(|(n, i)| (n.clone(), i + offsets.shader_fields)).collect())
                     }
+                    Target::Coordinate(m) => Target::Coordinate(m + offsets.morphs),
                 }),
             });
         }
@@ -350,6 +374,7 @@ pub(crate) struct Offsets {
     pub lights: u32,
     pub switches: u32,
     pub shader_fields: u32,
+    pub morphs: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -357,7 +382,7 @@ pub(crate) struct Offsets {
 // ---------------------------------------------------------------------------
 
 /// Which keys bracket `f`, and how far between them (0..1).
-fn bracket(key: &[f32], f: f32) -> (usize, usize, f32) {
+pub(crate) fn bracket(key: &[f32], f: f32) -> (usize, usize, f32) {
     let last = key.len().saturating_sub(1);
     if key.is_empty() || f <= key[0] {
         return (0, 0, 0.0);
@@ -436,6 +461,7 @@ fn interpolate(key: &[f32], values: &KeyValues, f: f32) -> Option<Value> {
         KeyValues::Rotation(v) => Value::Rotation(v.get(lo)?.slerp(*v.get(hi)?, t)),
         KeyValues::Int(v) => Value::Int(*v.get(step(key, f))?),
         KeyValues::Bool(v) => Value::Bool(*v.get(step(key, f))?),
+        KeyValues::Coords(_) => Value::Float(f),
     })
 }
 
@@ -456,13 +482,26 @@ pub struct Changes {
     pub lights: bool,
     pub switches: bool,
     pub shader_fields: bool,
+    /// A Coordinate took new points ([`Scene::morphs`]): their meshes need new vertices.
+    pub morphs: bool,
     /// Events delivered this frame.
     pub events: usize,
 }
 
 impl Changes {
     pub fn any(&self) -> bool {
-        self.transforms || self.materials || self.lights || self.switches || self.shader_fields
+        self.transforms || self.materials || self.lights || self.switches || self.shader_fields || self.morphs
+    }
+
+    /// Fold another frame's changes into these.
+    pub fn merge(&mut self, o: Changes) {
+        self.transforms |= o.transforms;
+        self.materials |= o.materials;
+        self.lights |= o.lights;
+        self.switches |= o.switches;
+        self.shader_fields |= o.shader_fields;
+        self.morphs |= o.morphs;
+        self.events += o.events;
     }
 }
 
@@ -471,13 +510,67 @@ impl Scene {
     /// changes. Deterministic: the same `t` always gives the same state for
     /// time-driven animation, so `render --time 2.5` is reproducible.
     pub fn advance(&mut self, t: f64) -> Changes {
+        self.advance_with(t, None)
+    }
+
+    /// [`Scene::advance`] with a host for the scene's Scripts. Without one,
+    /// events routed to a Script are dropped.
+    pub fn advance_with(&mut self, t: f64, host: Option<&mut dyn ScriptHost>) -> Changes {
         let mut anim = std::mem::take(&mut self.animation);
-        let changes = self.cascade(&mut anim, LOAD_TIME + t.max(0.0));
+        let changes = self.cascade(&mut anim, LOAD_TIME + t.max(0.0), Vec::new(), None, host);
         self.animation = anim;
         changes
     }
 
-    fn cascade(&mut self, anim: &mut Animation, now: f64) -> Changes {
+    /// The (DEF, field) pairs an SAI client means by `def.field`: through a PROTO
+    /// instance's interface when `def` is one, else itself. Field in normal form.
+    pub fn interface(&self, def: &str, field: &str) -> Vec<(String, String)> {
+        let f = field_name(field);
+        self.proto_fields
+            .get(&(def.to_owned(), field.to_owned()))
+            .or_else(|| self.proto_fields.get(&(def.to_owned(), f.to_owned())))
+            .map(|v| v.iter().map(|(d, x)| (d.clone(), field_name(x).to_owned())).collect())
+            .unwrap_or_else(|| vec![(def.to_owned(), f.to_owned())])
+    }
+
+    /// Send one event to `def.field` at `t`, as an SAI client's `setValue` would,
+    /// run the cascade, and return every event it caused: (DEF, field, value).
+    pub fn inject(&mut self, def: &str, field: &str, value: Value, t: f64) -> Vec<(String, String, Value)> {
+        self.inject_with(def, field, value, t, None)
+    }
+
+    /// [`Scene::inject`] with a host, so an event that reaches a Script (also one
+    /// inside a PROTO instance) is delivered to its guest.
+    pub fn inject_with(
+        &mut self,
+        def: &str,
+        field: &str,
+        value: Value,
+        t: f64,
+        host: Option<&mut dyn ScriptHost>,
+    ) -> Vec<(String, String, Value)> {
+        let mut anim = std::mem::take(&mut self.animation);
+        let mut to = Vec::new();
+        for (d, f) in self.interface(def, field) {
+            if let Some(i) = anim.names.iter().position(|n| *n == d) {
+                to.push((i as u32, f, value));
+            }
+        }
+        let mut trace = Vec::new();
+        self.cascade(&mut anim, LOAD_TIME + t.max(0.0), to, Some(&mut trace), host);
+        let named = trace.into_iter().map(|(n, f, v)| (anim.names[n as usize].clone(), f, v)).collect();
+        self.animation = anim;
+        named
+    }
+
+    fn cascade(
+        &mut self,
+        anim: &mut Animation,
+        now: f64,
+        inject: Vec<(u32, String, Value)>,
+        mut trace: Option<&mut Vec<(u32, String, Value)>>,
+        mut host: Option<&mut dyn ScriptHost>,
+    ) -> Changes {
         let mut changes = Changes::default();
         // Routes by (source node, source field).
         let mut by_source: HashMap<(u32, &str), Vec<usize>> = HashMap::new();
@@ -485,7 +578,13 @@ impl Scene {
             by_source.entry((r.from, r.from_field.as_str())).or_default().push(i);
         }
         let mut fired = vec![false; anim.routes.len()];
-        let mut queue: VecDeque<(u32, &'static str, Value)> = VecDeque::new();
+        let mut queue: VecDeque<(u32, Cow<'static, str>, Value)> = VecDeque::new();
+        // Events Scripts raised before the cascade (their tick) start it, like sensors.
+        if let Some(h) = host.as_deref_mut() {
+            for (node, field, value) in h.take_pending() {
+                queue.push_back((node, Cow::Owned(field), value));
+            }
+        }
 
         // 1. Clocks tick.
         for (i, node) in anim.nodes.iter_mut().enumerate() {
@@ -516,19 +615,19 @@ impl Scene {
                     } else {
                         ((now - *start) / cycle).min(1.0)
                     };
-                    queue.push_back((i, "fraction", Value::Float(fraction as f32)));
-                    queue.push_back((i, "elapsedTime", Value::Time(elapsed)));
-                    queue.push_back((i, "time", Value::Time(now)));
+                    queue.push_back((i, Cow::Borrowed("fraction"), Value::Float(fraction as f32)));
+                    queue.push_back((i, Cow::Borrowed("elapsedTime"), Value::Time(elapsed)));
+                    queue.push_back((i, Cow::Borrowed("time"), Value::Time(now)));
                 } else if !*looping && *start >= LOAD_TIME && now >= *start + cycle && *finished != *start {
                     // A one-shot cycle ended (maybe between two frames far
                     // apart): X3D sends fraction 1 last.
                     *finished = *start;
-                    queue.push_back((i, "fraction", Value::Float(1.0)));
-                    queue.push_back((i, "elapsedTime", Value::Time(cycle)));
+                    queue.push_back((i, Cow::Borrowed("fraction"), Value::Float(1.0)));
+                    queue.push_back((i, Cow::Borrowed("elapsedTime"), Value::Time(cycle)));
                 }
                 if running != *active {
                     *active = running;
-                    queue.push_back((i, "isActive", Value::Bool(running)));
+                    queue.push_back((i, Cow::Borrowed("isActive"), Value::Bool(running)));
                 }
             }
         }
@@ -537,8 +636,8 @@ impl Scene {
         for (i, node) in anim.nodes.iter_mut().enumerate() {
             if let AnimNode::Behaviour(Behaviour::Viewpoint { pending, .. }) = node {
                 if std::mem::take(pending) {
-                    queue.push_back((i as u32, "bindTime", Value::Time(now)));
-                    queue.push_back((i as u32, "isBound", Value::Bool(true)));
+                    queue.push_back((i as u32, Cow::Borrowed("bindTime"), Value::Time(now)));
+                    queue.push_back((i as u32, Cow::Borrowed("isBound"), Value::Bool(true)));
                 }
             }
         }
@@ -554,17 +653,17 @@ impl Scene {
             match input {
                 Input::Press(_) => {
                     if !std::mem::replace(over, true) {
-                        queue.push_back((i, "isOver", Value::Bool(true)));
+                        queue.push_back((i, Cow::Borrowed("isOver"), Value::Bool(true)));
                     }
                     if !std::mem::replace(active, true) {
-                        queue.push_back((i, "isActive", Value::Bool(true)));
+                        queue.push_back((i, Cow::Borrowed("isActive"), Value::Bool(true)));
                     }
                 }
                 Input::Release(_) => {
                     if std::mem::replace(active, false) {
-                        queue.push_back((i, "isActive", Value::Bool(false)));
+                        queue.push_back((i, Cow::Borrowed("isActive"), Value::Bool(false)));
                         if *over {
-                            queue.push_back((i, "touchTime", Value::Time(now)));
+                            queue.push_back((i, Cow::Borrowed("touchTime"), Value::Time(now)));
                         }
                     }
                 }
@@ -573,8 +672,29 @@ impl Scene {
 
         // 2. Events flow along routes until nothing new happens.
         let mut writes: Vec<(u32, String, Value)> = Vec::new();
+        // Events from outside (SAI) arrive first, as if routed in.
+        for (to, field, value) in inject {
+            match &mut anim.nodes[to as usize] {
+                AnimNode::Behaviour(Behaviour::Script { .. }) => {
+                    if let Some(h) = host.as_deref_mut() {
+                        for (out, v) in h.event(to, &field, value, now) {
+                            queue.push_back((to, Cow::Owned(out), v));
+                        }
+                    }
+                }
+                AnimNode::Behaviour(b) => {
+                    for (out, v) in receive(b, &field, value, now) {
+                        queue.push_back((to, Cow::Borrowed(out), v));
+                    }
+                }
+                AnimNode::Target(_) => writes.push((to, field, value)),
+            }
+        }
         while let Some((from, field, value)) = queue.pop_front() {
-            let Some(routes) = by_source.get(&(from, field)) else {
+            if let Some(t) = trace.as_deref_mut() {
+                t.push((from, field.to_string(), value));
+            }
+            let Some(routes) = by_source.get(&(from, &*field)) else {
                 continue;
             };
             for &ri in routes {
@@ -585,9 +705,16 @@ impl Scene {
                 let route = &anim.routes[ri];
                 let to = route.to;
                 match &mut anim.nodes[to as usize] {
+                    AnimNode::Behaviour(Behaviour::Script { .. }) => {
+                        if let Some(h) = host.as_deref_mut() {
+                            for (out, v) in h.event(to, &route.to_field, value, now) {
+                                queue.push_back((to, Cow::Owned(out), v));
+                            }
+                        }
+                    }
                     AnimNode::Behaviour(b) => {
                         for (out, v) in receive(b, &route.to_field, value, now) {
-                            queue.push_back((to, out, v));
+                            queue.push_back((to, Cow::Borrowed(out), v));
                         }
                     }
                     AnimNode::Target(_) => writes.push((to, route.to_field.clone(), value)),
@@ -713,6 +840,12 @@ impl Scene {
                 if let Some((_, id)) = fields.iter().find(|(name, _)| name == field) {
                     self.shader_fields[*id as usize] = v;
                     changes.shader_fields = true;
+                }
+            }
+            // The interpolator sent its fraction (see KeyValues::Coords); the morph blends the rows.
+            Target::Coordinate(m) => {
+                if let (true, Some(f), Some(morph)) = (field == "point", v.float(), self.morphs.get_mut(*m as usize)) {
+                    changes.morphs |= morph.blend(f);
                 }
             }
         }
@@ -868,7 +1001,7 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64) -> Vec<(&'static 
             }
             _ => Vec::new(),
         },
-        Behaviour::Viewpoint { .. } => Vec::new(),
+        Behaviour::Viewpoint { .. } | Behaviour::Script { .. } => Vec::new(),
         Behaviour::TouchSensor { enabled, over, active, .. } => {
             if let ("enabled", Some(x)) = (field, v.boolean()) {
                 *enabled = x;

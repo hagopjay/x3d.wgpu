@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Immersive" version="4.0" xmlns:xsd="http://www.w3.org/2001/XMLSchema-instance" xsd:noNamespaceSchemaLocation="https://www.web3d.org/specifications/x3d-4.0.xsd">
+  <head>
+    <component name="EventUtilities" level="1"/>
+    <meta name="title" content="Activatable.x3d"/>
+    <meta name="description" content="Reference PROTO for x3d:Activatable/1 (built-in nodes only) and the instances its conformance pack drives"/>
+  </head>
+  <Scene>
+    <ProtoDeclare name="Activatable" appinfo="x3d:Activatable/1" documentation="README.md#activatable">
+      <ProtoInterface>
+        <field name="active" type="SFBool" accessType="initializeOnly" value="false"/>
+        <field name="activate" type="SFBool" accessType="inputOnly"/>
+        <field name="isActive" type="SFBool" accessType="outputOnly"/>
+      </ProtoInterface>
+      <ProtoBody>
+        <BooleanToggle>
+          <IS>
+            <connect nodeField="toggle" protoField="active"/>
+            <connect nodeField="set_boolean" protoField="activate"/>
+            <connect nodeField="toggle" protoField="isActive"/>
+          </IS>
+        </BooleanToggle>
+      </ProtoBody>
+    </ProtoDeclare>
+    <ProtoInstance DEF="A1" name="Activatable"/>
+    <ProtoInstance DEF="A2" name="Activatable">
+      <fieldValue name="active" value="true"/>
+    </ProtoInstance>
+  </Scene>
+</X3D>

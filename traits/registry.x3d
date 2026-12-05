@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Immersive" version="4.0" xmlns:xsd="http://www.w3.org/2001/XMLSchema-instance" xsd:noNamespaceSchemaLocation="https://www.web3d.org/specifications/x3d-4.0.xsd">
+  <head>
+    <meta name="title" content="registry.x3d"/>
+    <meta name="description" content="Trait signatures, version 1. A trait is an ExternProtoDeclare: an interface without a body. A PROTO that names a trait in its appinfo must declare every field here with the same type and accessType; it may add more. Behaviour is fixed by the trait's conformance pack (NAME.test.json), not by this file."/>
+  </head>
+  <Scene>
+    <ExternProtoDeclare name="Activatable" appinfo="x3d:Activatable/1" documentation="README.md#activatable" url='"Activatable.x3d#Activatable"'>
+      <field name="active" type="SFBool" accessType="initializeOnly"/>
+      <field name="activate" type="SFBool" accessType="inputOnly"/>
+      <field name="isActive" type="SFBool" accessType="outputOnly"/>
+    </ExternProtoDeclare>
+    <ExternProtoDeclare name="Damageable" appinfo="x3d:Damageable/1" documentation="README.md#damageable" url='"Damageable.x3d#Damageable"'>
+      <field name="maxHealth" type="SFFloat" accessType="initializeOnly"/>
+      <field name="damage" type="SFFloat" accessType="inputOnly"/>
+      <field name="heal" type="SFFloat" accessType="inputOnly"/>
+      <field name="health" type="SFFloat" accessType="outputOnly"/>
+      <field name="isDead" type="SFBool" accessType="outputOnly"/>
+    </ExternProtoDeclare>
+    <ExternProtoDeclare name="Grabbable" appinfo="x3d:Grabbable/1" documentation="README.md#grabbable" url='"Grabbable.x3d#Grabbable"'>
+      <field name="grab" type="SFBool" accessType="inputOnly"/>
+      <field name="moveTo" type="SFVec3f" accessType="inputOnly"/>
+      <field name="isGrabbed" type="SFBool" accessType="outputOnly"/>
+      <field name="position" type="SFVec3f" accessType="outputOnly"/>
+    </ExternProtoDeclare>
+  </Scene>
+</X3D>

@@ -353,6 +353,21 @@ pub struct Draw {
     /// most draws. The renderer shows the draw only when, for every tag,
     /// the camera's distance picks that level.
     pub lod: Arc<[LodTag]>,
+    /// Index into [`Scene::labels`]: the named thing this draw belongs to (perception, S7).
+    pub label: u32,
+}
+
+/// A named thing a viewer can see (S7 perception): the nearest DEF above (or on) the Shape or
+/// GaussianSplats, and the PROTO instance it sits in, with the traits that PROTO claims.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Label {
+    /// The nearest DEF on the node or an ancestor ("" when there is none). Inside a PROTO body this is
+    /// the expanded (prefixed) DEF.
+    pub def: String,
+    /// The X3D node type that was drawn (`Shape`, `GaussianSplats`).
+    pub kind: String,
+    /// The innermost PROTO instance it is part of: (instance DEF or a made-up name, PROTO name, traits).
+    pub instance: Option<(String, String, Vec<String>)>,
 }
 
 /// "This draw is under child `child` of Switch number `switch`."
@@ -581,6 +596,8 @@ impl Background {
 #[derive(Debug, Clone, Default)]
 pub struct Scene {
     pub draws: Vec<Draw>,
+    /// The named things draws and splat clouds belong to (S7 perception); `Draw::label` indexes it.
+    pub labels: Vec<Label>,
     /// ParticleSystems (drawn on GPUs with compute).
     pub particles: Vec<ParticleSystem>,
     /// GaussianSplats (drawn on GPUs with compute).
@@ -613,14 +630,69 @@ pub struct Scene {
     pub shader_fields: Vec<Value>,
     /// TimeSensors, interpolators and ROUTEs.
     pub animation: Animation,
+    /// Coordinates that a CoordinateInterpolator reshapes, with the polygons to re-tessellate.
+    pub morphs: Vec<Morph>,
+    /// Scripts with Wasm code (project extension), run by a `ScriptHost`.
+    pub scripts: Vec<ScriptDecl>,
+    /// PROTO instance fields as an SAI client sees them: (instance DEF, field) →
+    /// the (DEF, field) pairs inside the expanded instance.
+    pub proto_fields: std::collections::BTreeMap<(String, String), Vec<(String, String)>>,
 }
 
-/// An X3D 4.1 `GaussianSplats`: base colour only, drawn additively. Masses and velocities, when the node carries them
-/// as `MetadataFloat`s, make it a cloud that gravity can move.
+/// A Coordinate that a CoordinateInterpolator drives (`ROUTE CI.value_changed TO CO.set_point`). The interpolator's
+/// rows are kept here; each new fraction blends two rows, re-tessellates [`Morph::polys`] with those points (so
+/// normals follow the new shape) and leaves the result in [`Morph::vertices`] for the renderer to upload into the
+/// buffer of [`Morph::mesh`]. The vertex count never changes: the faces are the same, only the points move.
+#[derive(Debug, Clone)]
+pub struct Morph {
+    /// DEF of the Coordinate, for live readers (`Viewer.read_coords`).
+    pub def: String,
+    pub mesh: Arc<Mesh>,
+    pub polys: crate::geometry::Polygons,
+    /// The interpolator's key, and its keyValue as `key.len()` rows of `polys.points.len()` points.
+    pub key: Vec<f32>,
+    pub rows: Vec<Vec3>,
+    /// The points now (the Coordinate's own until an event arrives).
+    pub points: Vec<Vec3>,
+    pub vertices: Vec<Vertex>,
+    /// Bumped on every new shape.
+    pub generation: u64,
+}
+
+impl Morph {
+    /// Set the points for fraction `f` (keys bracketed as for every interpolator). False if the rows don't fit.
+    pub fn blend(&mut self, f: f32) -> bool {
+        let n = self.polys.points.len();
+        if n == 0 || self.key.is_empty() || self.rows.len() != self.key.len() * n {
+            return false;
+        }
+        let (lo, hi, t) = crate::runtime::bracket(&self.key, f);
+        let (a, b) = (&self.rows[lo * n..(lo + 1) * n], &self.rows[hi * n..(hi + 1) * n]);
+        self.points = a.iter().zip(b).map(|(p, q)| p.lerp(*q, t)).collect();
+        let mut polys = self.polys.clone();
+        polys.points.clone_from(&self.points);
+        let mesh = polys.tessellate_unwelded();
+        if mesh.vertices.len() != self.mesh.vertices.len() {
+            return false;
+        }
+        self.vertices = mesh.vertices;
+        self.generation += 1;
+        true
+    }
+}
+
+/// An X3D 4.1 `GaussianSplats`. Drawn as 3D Gaussian splats (sorted, alpha "over"), or additively as glowing
+/// points when it is a gravity cloud (masses as a `MetadataFloat`) or asks for it
+/// (`<MetadataString name='draw' value='"additive"'/>`). Masses and velocities, when the node carries them as
+/// `MetadataFloat`s, make it a cloud that gravity can move.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SplatCloud {
     /// The transform node it hangs from.
     pub node: u32,
+    /// Its DEF name ("" when it has none): what a deform Script names.
+    pub def: String,
+    /// Index into [`Scene::labels`] (perception, S7).
+    pub label: u32,
     pub position: Vec<Vec3>,
     /// Linear RGB and opacity.
     pub color: Vec<[f32; 4]>,
@@ -633,6 +705,18 @@ pub struct SplatCloud {
     pub softening: f32,
     /// MetadataFloat `stretch`: drawn length = min(max, a + b × speed) widths; zero to use `axis`.
     pub stretch: [f32; 3],
+    /// `orientations` as unit quaternions x y z w (identity where absent).
+    pub rotation: Vec<[f32; 4]>,
+    /// `scales`, linear (1 1 1 where absent).
+    pub scale: Vec<Vec3>,
+    /// Display-referred colour (0.5 + C0 × SH DC, clamped) and opacity: what 3DGS renderers blend.
+    pub display: Vec<[f32; 4]>,
+    /// Drawn additively (glow) instead of as 3D Gaussians.
+    pub additive: bool,
+    /// Spherical harmonics degree 1..=3 (0 = colour only), the view-dependent colour of 3DGS.
+    pub sh_degree: u8,
+    /// SH coefficients above degree 0: per splat `K × 3` (K = 3, 8, 15), coefficient-major, channel fastest.
+    pub sh: Vec<f32>,
 }
 
 /// An X3D `ParticleSystem`, reduced to what one GPU kernel needs.
@@ -676,6 +760,7 @@ impl Scene {
             lights: self.lights.len() as u32,
             switches: self.switches.len() as u32,
             shader_fields: self.shader_fields.len() as u32,
+            morphs: self.morphs.len() as u32,
         };
         let shader_offset = self.shaders.len() as u32;
         // The child's root hangs under the Inline's node; its other nodes keep
@@ -694,8 +779,12 @@ impl Scene {
         }));
         self.switches.extend(child.switches.iter().copied());
         self.shader_fields.extend(child.shader_fields.iter().copied());
+        self.morphs.extend(child.morphs.iter().cloned());
+        let label_offset = self.labels.len() as u32;
+        self.labels.extend(child.labels.iter().cloned());
         self.draws.extend(child.draws.iter().map(|d| {
             Draw {
+                label: d.label + label_offset,
                 transform: m * d.transform,
                 node: d.node + o.nodes,
                 material: shift_shader(&d.material),
@@ -767,5 +856,56 @@ mod tests {
         m.weld();
         assert_eq!(m.vertices.len(), 1);
         assert_eq!(m.indices, [0, 0, 0]);
+    }
+}
+
+/// One `<field>` of a Script, as written.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ScriptField {
+    pub name: String,
+    /// X3D type name, e.g. `SFVec3f`.
+    pub ty: String,
+    /// `initializeOnly`, `inputOnly`, `outputOnly` or `inputOutput`.
+    pub access: String,
+    /// The `value` attribute, unparsed (empty when absent).
+    pub value: String,
+}
+
+/// Bulk data a Script reads and writes each tick, declared by
+/// `<MetadataString name='bind' value='"Group DEF" "field" "rw"'/>` in the Script:
+/// the field of every Transform child of that Group, in document order.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ScriptBind {
+    pub field: String,
+    /// The guest may write it back (`rw`), or only read it (`r`).
+    pub writable: bool,
+    /// Event-graph nodes (Transform targets), one per child.
+    pub targets: Vec<u32>,
+    /// When the DEF names a `GaussianSplats` instead of a Group: its index in
+    /// [`Scene::splats`] (fields `positions`, `velocity`, `mass`).
+    pub splat: Option<u32>,
+}
+
+/// A `Script` whose `url` names Wasm code (`*.wasm` or `data:application/wasm`)
+/// or a WGSL compute kernel (`*.wgsl`, `data:text/wgsl`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ScriptDecl {
+    /// Its event-graph node.
+    pub anim: u32,
+    pub def: String,
+    pub url: Vec<String>,
+    pub fields: Vec<ScriptField>,
+    pub binds: Vec<ScriptBind>,
+    /// The Script's other `MetadataString`s (name, values), e.g. a WGSL Script's `entries`.
+    pub meta: Vec<(String, Vec<String>)>,
+}
+
+impl ScriptDecl {
+    /// Its code is WGSL (a compute kernel, run by a GPU host) rather than Wasm.
+    pub fn is_wgsl(&self) -> bool {
+        self.url.iter().any(|u| {
+            let u = u.trim();
+            u.ends_with(".wgsl") || u.starts_with("data:text/wgsl")
+        })
     }
 }

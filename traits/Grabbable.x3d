@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Immersive" version="4.0" xmlns:xsd="http://www.w3.org/2001/XMLSchema-instance" xsd:noNamespaceSchemaLocation="https://www.web3d.org/specifications/x3d-4.0.xsd">
+  <head>
+    <component name="Scripting" level="1"/>
+    <meta name="title" content="Grabbable.x3d"/>
+    <meta name="description" content="Reference PROTO for x3d:Grabbable/1 and the instances its conformance pack drives. A ROUTE inside the body moves the box with position. Script in ECMAScript and Wasm, as in Damageable.x3d."/>
+  </head>
+  <Scene>
+    <ProtoDeclare name="Grabbable" appinfo="x3d:Grabbable/1" documentation="README.md#grabbable">
+      <ProtoInterface>
+        <field name="grab" type="SFBool" accessType="inputOnly"/>
+        <field name="moveTo" type="SFVec3f" accessType="inputOnly"/>
+        <field name="isGrabbed" type="SFBool" accessType="outputOnly"/>
+        <field name="position" type="SFVec3f" accessType="outputOnly"/>
+      </ProtoInterface>
+      <ProtoBody>
+        <Transform DEF="Body">
+          <Shape><Appearance><Material diffuseColor="0.8 0.5 0.2"/></Appearance><Box size="0.5 0.5 0.5"/></Shape>
+        </Transform>
+        <Script DEF="Grip" url='"grabbable.wasm"'>
+          <field name="grab" type="SFBool" accessType="inputOnly"/>
+          <field name="moveTo" type="SFVec3f" accessType="inputOnly"/>
+          <field name="isGrabbed" type="SFBool" accessType="outputOnly"/>
+          <field name="position" type="SFVec3f" accessType="outputOnly"/>
+          <IS>
+            <connect nodeField="grab" protoField="grab"/>
+            <connect nodeField="moveTo" protoField="moveTo"/>
+            <connect nodeField="isGrabbed" protoField="isGrabbed"/>
+            <connect nodeField="position" protoField="position"/>
+          </IS>
+<![CDATA[ecmascript:
+var g = false;
+function grab(v) { if (v != g) { g = v; isGrabbed = v; } }
+function moveTo(v) { if (g) position = v; }
+]]>
+        </Script>
+        <ROUTE fromNode="Grip" fromField="position" toNode="Body" toField="set_translation"/>
+      </ProtoBody>
+    </ProtoDeclare>
+    <ProtoInstance DEF="G1" name="Grabbable"/>
+    <ProtoInstance DEF="G2" name="Grabbable"/>
+  </Scene>
+</X3D>

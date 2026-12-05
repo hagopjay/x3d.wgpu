@@ -1,0 +1,145 @@
+{
+ "node": "Grabbable",
+ "mode": "events",
+ "trait": "x3d:Grabbable/1",
+ "note": "x3d:Grabbable/1. grab sets the grabbed state and isGrabbed sends it when it changes. moveTo sends position only while grabbed. Instances are independent.",
+ "steps": [
+  {
+   "wait": 0.3
+  },
+  {
+   "set": [
+    "G1",
+    "moveTo",
+    [
+     1,
+     2,
+     3
+    ],
+    "SFVec3f"
+   ]
+  },
+  {
+   "noevent": [
+    "G1",
+    "position"
+   ]
+  },
+  {
+   "set": [
+    "G1",
+    "grab",
+    true,
+    null
+   ]
+  },
+  {
+   "event": [
+    "G1",
+    "isGrabbed",
+    true
+   ]
+  },
+  {
+   "noevent": [
+    "G2",
+    "isGrabbed"
+   ]
+  },
+  {
+   "set": [
+    "G1",
+    "grab",
+    true,
+    null
+   ]
+  },
+  {
+   "noevent": [
+    "G1",
+    "isGrabbed"
+   ]
+  },
+  {
+   "set": [
+    "G1",
+    "moveTo",
+    [
+     1,
+     2,
+     3
+    ],
+    "SFVec3f"
+   ]
+  },
+  {
+   "event": [
+    "G1",
+    "position",
+    [
+     1,
+     2,
+     3
+    ]
+   ]
+  },
+  {
+   "noevent": [
+    "G2",
+    "position"
+   ]
+  },
+  {
+   "set": [
+    "G2",
+    "moveTo",
+    [
+     4,
+     5,
+     6
+    ],
+    "SFVec3f"
+   ]
+  },
+  {
+   "noevent": [
+    "G2",
+    "position"
+   ]
+  },
+  {
+   "set": [
+    "G1",
+    "grab",
+    false,
+    null
+   ]
+  },
+  {
+   "event": [
+    "G1",
+    "isGrabbed",
+    false
+   ]
+  },
+  {
+   "set": [
+    "G1",
+    "moveTo",
+    [
+     4,
+     5,
+     6
+    ],
+    "SFVec3f"
+   ]
+  },
+  {
+   "noevent": [
+    "G1",
+    "position"
+   ]
+  }
+ ],
+ "gaps": []
+}

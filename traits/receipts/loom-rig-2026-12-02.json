@@ -1,0 +1,67 @@
+{
+ "ok": false,
+ "scope": "reference-comparison",
+ "env": {
+  "chromium": "147.0.7727.15",
+  "ours": "x3d.webgpu reader + SAI shim, headless, bundle sha 9e062c753260",
+  "xite": "X_ITE 16.6.0 (WebGL2, SwiftShader)"
+ },
+ "results": {
+  "Activatable": {
+   "ok": true,
+   "ours": "pass 11/11",
+   "xite": "pass 11/11",
+   "map": {},
+   "oursOk": true,
+   "mapX": {},
+   "xiteOk": true,
+   "comparison": "passed",
+   "msg": ""
+  },
+  "Damageable": {
+   "ok": false,
+   "ours": "FAIL step 3: D1.health event 0, expected 70 | step 4: D1.isDead fired [true], expected nothing | step 7: D1.health fired 0 times ([]), expected 1 | step 9: D1.health fired 0 times ([]), expected 1 | step 11: D1.health fired 0 times ([]), expected 1 | step 21: D1.health fired 0 times ([]), expected 1 | step 22: D1.isDead fired 0 times ([]), expected 1",
+   "xite": "pass 22/22",
+   "map": {},
+   "oursOk": false,
+   "mapX": {},
+   "xiteOk": true,
+   "comparison": "passed",
+   "msg": ""
+  },
+  "Grabbable": {
+   "ok": true,
+   "ours": "pass 17/17",
+   "xite": "pass 17/17",
+   "map": {},
+   "oursOk": true,
+   "mapX": {},
+   "xiteOk": true,
+   "comparison": "passed",
+   "msg": ""
+  },
+  "DamageableMutant": {
+   "ok": false,
+   "ours": "FAIL step 3: D1.health event 0, expected 70 | step 4: D1.isDead fired [true], expected nothing | step 7: D1.health fired 0 times ([]), expected 1 | step 9: D1.health fired 0 times ([]), expected 1 | step 11: D1.health fired 0 times ([]), expected 1 | step 21: D1.health fired 0 times ([]), expected 1 | step 22: D1.isDead fired 0 times ([]), expected 1",
+   "xite": "FAIL step 7: D1.health event 100, expected 80 | step 9: D1.health event 150, expected 100 | step 11: D1.health event 150, expected 100 | step 21: D1.health event 50, expected 0 | step 22: D1.isDead fired 0 times ([]), expected 1",
+   "map": {},
+   "oursOk": false,
+   "mapX": {},
+   "xiteOk": false,
+   "comparison": "failed",
+   "msg": ""
+  }
+ },
+ "date": "2026-12-02",
+ "rig": "x3d.loom x3d.webgpu/bridge tools/run-tests.js at 509b53f (copied, unmodified), playwright 1.63.0, headless Chromium from the Playwright cache",
+ "fixtures": {
+  "Activatable": "traits/Activatable.x3d",
+  "Damageable": "traits/Damageable.x3d",
+  "Grabbable": "traits/Grabbable.x3d",
+  "DamageableMutant": "traits/mutants/Damageable-inverted-clamp.x3d with traits/Damageable.test.json"
+ },
+ "reading": {
+  "oracle": "X_ITE passes the three packs and fails the mutant (step 7: heal over max gives 100, expected 80).",
+  "ours": "The Loom Babylon reader passes Activatable and Grabbable. It fails Damageable for D1 only: an initializeOnly PROTO field left at its interface default (maxHealth 100) does not reach the Script field through IS, so D1 starts at 0. D2, given a fieldValue, works. A Loom reader bug, not a trait or pack bug (X_ITE and x3d.wgpu agree with the spec)."
+ }
+}

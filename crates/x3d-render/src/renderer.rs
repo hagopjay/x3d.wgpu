@@ -32,6 +32,7 @@ use crate::camera::OrbitCamera;
 use crate::cull::{self, Cull, GpuCull};
 use crate::custom::{self, Primitive, Program};
 use crate::glass::Glass;
+use crate::gauss::Gauss;
 use crate::gpu::Gpu;
 use crate::particles::Particles;
 use crate::post::{HDR_FORMAT, Post};
@@ -63,6 +64,10 @@ pub enum DebugView {
     Facing,
     /// Texture coordinates as red (s) and green (t), repeating every unit.
     Uv,
+    /// S7 perception: each pixel's colour is the label (`Scene::labels` index + 1) of the front-most
+    /// thing there, as 24-bit RGB; 0 = nothing. Splats count where at least half opaque. Needs MSAA 1
+    /// and no post-processing (see `perception.rs`).
+    ObjectId,
 }
 
 impl DebugView {
@@ -147,6 +152,8 @@ pub struct RenderSettings {
     pub ibl: IblModel,
     /// How linear light becomes display values (PhysicalMaterial and `linear` mode).
     pub encode: Encode,
+    /// Draw GaussianSplats without sorting (the "no sort" control of the S6 splat witness).
+    pub unsorted_splats: bool,
 }
 
 /// The linear → display curve.
@@ -197,6 +204,7 @@ impl Default for RenderSettings {
             cull: Cull::Cpu,
             ibl: IblModel::Multi,
             encode: Encode::Srgb,
+            unsorted_splats: false,
         }
     }
 }
@@ -361,6 +369,7 @@ pub struct Renderer {
     splats: Option<Splats>,
     /// Spatial Glass panels over the scene (HDR path only).
     glass: Option<Glass>,
+    gauss: Option<Gauss>,
     /// Did the last frame cull on the GPU? (`gpu_visible` is meaningless otherwise.)
     culled_on_gpu: bool,
     warned_budget: bool,
@@ -374,6 +383,10 @@ pub struct Renderer {
     draw_bytes: u64,
 
     meshes: Vec<GpuMesh>,
+    /// The GPU mesh of each scene mesh (by `Arc` identity), so a morphed mesh can be rewritten in place.
+    mesh_index_of: HashMap<usize, usize>,
+    /// Morph generations last uploaded.
+    morph_seen: Vec<u64>,
     draws: Vec<DrawItem>,
     textures: TextureCache,
     materials: Vec<Arc<MaterialTextures>>,
@@ -531,6 +544,7 @@ impl Renderer {
             particles: if budget_particles { Particles::new(&device) } else { None },
             splats: if budget_particles { Splats::new(&device) } else { None },
             glass: None,
+            gauss: if budget_particles { Gauss::new(&device) } else { None },
             gpu_cull,
             culled_on_gpu: false,
             warned_budget: false,
@@ -540,6 +554,8 @@ impl Renderer {
             draw_stride,
             draw_bytes: 0,
             meshes: Vec::new(),
+            mesh_index_of: HashMap::new(),
+            morph_seen: Vec::new(),
             draws: Vec::new(),
             textures,
             materials: Vec::new(),
@@ -626,9 +642,11 @@ impl Renderer {
                 continue;
             }
             let mesh_index = *index_of.entry(Arc::as_ptr(mesh)).or_insert_with(|| {
-                // Two meshes with the same bytes (written out twice in the file) are one mesh too.
+                // Two meshes with the same bytes (written out twice in the file) are one mesh too, unless one of
+                // them morphs: then it needs a buffer of its own.
+                let morphs = scene.morphs.iter().any(|m| Arc::ptr_eq(&m.mesh, mesh));
                 let twins = twin_of.entry(mesh_hash(mesh)).or_default();
-                if let Some(&(_, i)) = twins.iter().find(|(m, _)| same_mesh(m, mesh)) {
+                if let Some(&(_, i)) = twins.iter().find(|(m, _)| !morphs && same_mesh(m, mesh)) {
                     return i;
                 }
                 self.meshes.push(upload(&self.device, mesh));
@@ -699,7 +717,14 @@ impl Renderer {
         if let Some(s) = &mut self.splats {
             s.set_scene(&self.device, &self.queue, scene);
         }
+        if let Some(g) = &mut self.gauss {
+            g.set_scene(&self.device, &self.queue, scene);
+        }
         self.assign_batches();
+        self.mesh_index_of = index_of.iter().map(|(&k, &v)| (k as usize, v)).collect();
+        // a scene loaded mid-animation (x3d-view render --time) already has morphed points: upload them now
+        self.morph_seen = vec![u64::MAX; scene.morphs.len()];
+        self.upload_morphs(scene);
         if self.draw_bytes + (BATCH * size_of::<DrawUniform>()) as u64 > self.draw_buffer.size() {
             (self.draw_buffer, self.draw_bind_group) =
                 Self::draw_buffer(&self.device, &self.draw_layout, self.draw_bytes);
@@ -752,6 +777,28 @@ impl Renderer {
         if changes.shader_fields {
             self.shader_fields.clone_from(&scene.shader_fields);
         }
+        if changes.morphs {
+            self.upload_morphs(scene);
+        }
+    }
+
+    /// Rewrite the vertex buffer of every mesh whose Coordinate took new points since the last upload.
+    /// Same faces, same vertex count: the buffer is written in place, nothing is re-batched.
+    fn upload_morphs(&mut self, scene: &Scene) {
+        self.morph_seen.resize(scene.morphs.len(), 0);
+        for (seen, m) in self.morph_seen.iter_mut().zip(&scene.morphs) {
+            if *seen == m.generation {
+                continue;
+            }
+            *seen = m.generation;
+            let Some(&i) = self.mesh_index_of.get(&(Arc::as_ptr(&m.mesh) as usize)) else { continue };
+            if let Some(GpuMesh::Triangles { vertices, .. }) = self.meshes.get(i) {
+                let bytes: &[u8] = bytemuck::cast_slice(&m.vertices);
+                if bytes.len() as u64 == vertices.size() {
+                    self.queue.write_buffer(vertices, 0, bytes);
+                }
+            }
+        }
     }
 
     /// Draws of one mesh with the same textures, LOD level and Switch sit side by side in a batch, so
@@ -797,6 +844,8 @@ impl Renderer {
                 item.texture_bits,
                 item.light_mask,
             );
+            let mut uniform = uniform;
+            uniform.line[1] = (draw.label + 1) as f32; // the ObjectId view's colour (exact below 2^24)
             bytes[at..at + size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&uniform));
             // X_ITE's rule: blended if the material is transparent, the base
             // texture has alpha, or the colours come from a ColorRGBA node.
@@ -1177,7 +1226,12 @@ impl Renderer {
 
         // --- 3. record the render pass -------------------------------------
         let targets = self.targets.as_ref().expect("ensure_targets ran");
-        let clear = clear_color(&self.background, srgb_out);
+        // The ObjectId view clears to 0, "nothing there", whatever the Background says.
+        let clear = if settings.view == DebugView::ObjectId {
+            wgpu::Color::TRANSPARENT
+        } else {
+            clear_color(&self.background, srgb_out)
+        };
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         if !plan.passes.is_empty() {
             if self.shadow.pipeline.is_none() {
@@ -1220,6 +1274,14 @@ impl Renderer {
             let target = (if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
             s.prepare(&self.device, &self.queue, camera, size, target);
             stats.particles += s.count();
+        }
+        if let Some(g) = &mut self.gauss {
+            g.sort = !settings.unsorted_splats;
+            let target = (if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
+            // Only claim the timer slot when the pass will run (an unwritten slot would be read back).
+            let ts = if g.count() > 0 { self.timer.as_mut().and_then(|t| t.compute(timing::SPLATS)) } else { None };
+            g.id_view = settings.view == DebugView::ObjectId;
+            g.prepare(&self.device, &self.queue, camera, size, target, hdr, ts);
         }
         let indirect = if gpu_culling { self.gpu_cull.as_ref().and_then(|g| g.args.as_ref()) } else { None };
         // Glass draws after the scene into the same targets, so the scene keeps its colour and depth.
@@ -1335,11 +1397,16 @@ impl Renderer {
                 }
                 stats.draw_calls += 1;
             }
-            if let Some(p) = &self.particles {
+            // Glow (particles, additive splats) is not a thing anyone sees as an object: left out of ObjectId.
+            let ids = settings.view == DebugView::ObjectId;
+            if let Some(p) = self.particles.as_ref().filter(|_| !ids) {
                 stats.draw_calls += p.draw(&mut pass);
             }
-            if let Some(s) = &self.splats {
+            if let Some(s) = self.splats.as_ref().filter(|_| !ids) {
                 stats.draw_calls += s.draw(&mut pass);
+            }
+            if let Some(g) = &self.gauss {
+                stats.draw_calls += g.draw(&mut pass);
             }
         } // 🦀 the pass borrows the encoder; it must end (drop) before `finish`
 
@@ -1383,6 +1450,14 @@ impl Renderer {
         if let Some(s) = &mut self.splats {
             s.follow(scene);
         }
+        if let Some(g) = &mut self.gauss {
+            g.follow(scene);
+        }
+    }
+
+    /// The GaussianSplats drawn as 3D Gaussians, where the GPU can draw them.
+    pub fn gauss_mut(&mut self) -> Option<&mut Gauss> {
+        self.gauss.as_mut()
     }
 
     /// Spatial Glass over the scene, with the device and queue its uploads need. Glass draws only on the HDR path.
@@ -1488,7 +1563,8 @@ fn upload(device: &wgpu::Device, mesh: &Mesh) -> GpuMesh {
         |a: u32, b: u32| Segment { a: v(a).position, b: v(b).position, color_a: v(a).color, color_b: v(b).color };
     match mesh.topology {
         Topology::Triangles => GpuMesh::Triangles {
-            vertices: buffer(bytemuck::cast_slice(&mesh.vertices), wgpu::BufferUsages::VERTEX),
+            // COPY_DST: a morphing mesh (CoordinateInterpolator) is rewritten in place by `upload_morphs`.
+            vertices: buffer(bytemuck::cast_slice(&mesh.vertices), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST),
             indices: buffer(bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
             index_count: mesh.indices.len() as u32,
             solid: mesh.solid,

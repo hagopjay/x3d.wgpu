@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Immersive" version="4.0" xmlns:xsd="http://www.w3.org/2001/XMLSchema-instance" xsd:noNamespaceSchemaLocation="https://www.web3d.org/specifications/x3d-4.0.xsd">
+  <head>
+    <component name="Scripting" level="1"/>
+    <meta name="title" content="Damageable.x3d"/>
+    <meta name="description" content="Reference PROTO for x3d:Damageable/1 and the instances its conformance pack drives. The Script has two implementations of the same behaviour: ECMAScript (X_ITE, the Loom Babylon reader) and Wasm (x3d.wgpu); an engine runs the first url it can."/>
+  </head>
+  <Scene>
+    <ProtoDeclare name="Damageable" appinfo="x3d:Damageable/1" documentation="README.md#damageable">
+      <ProtoInterface>
+        <field name="maxHealth" type="SFFloat" accessType="initializeOnly" value="100"/>
+        <field name="damage" type="SFFloat" accessType="inputOnly"/>
+        <field name="heal" type="SFFloat" accessType="inputOnly"/>
+        <field name="health" type="SFFloat" accessType="outputOnly"/>
+        <field name="isDead" type="SFBool" accessType="outputOnly"/>
+      </ProtoInterface>
+      <ProtoBody>
+        <Script DEF="Life" url='"damageable.wasm"'>
+          <field name="maxHealth" type="SFFloat" accessType="initializeOnly"/>
+          <field name="damage" type="SFFloat" accessType="inputOnly"/>
+          <field name="heal" type="SFFloat" accessType="inputOnly"/>
+          <field name="health" type="SFFloat" accessType="outputOnly"/>
+          <field name="isDead" type="SFBool" accessType="outputOnly"/>
+          <IS>
+            <connect nodeField="maxHealth" protoField="maxHealth"/>
+            <connect nodeField="damage" protoField="damage"/>
+            <connect nodeField="heal" protoField="heal"/>
+            <connect nodeField="health" protoField="health"/>
+            <connect nodeField="isDead" protoField="isDead"/>
+          </IS>
+<![CDATA[ecmascript:
+var h = 100, dead = false;
+function initialize() { h = maxHealth; }
+function damage(v) {
+  if (dead) return;
+  h = Math.max(h - Math.max(v, 0), 0);
+  health = h;
+  if (h == 0) { dead = true; isDead = true; }
+}
+function heal(v) {
+  if (dead) return;
+  h = Math.min(h + Math.max(v, 0), maxHealth);
+  health = h;
+}
+]]>
+        </Script>
+      </ProtoBody>
+    </ProtoDeclare>
+    <ProtoInstance DEF="D1" name="Damageable"/>
+    <ProtoInstance DEF="D2" name="Damageable">
+      <fieldValue name="maxHealth" value="50"/>
+    </ProtoInstance>
+  </Scene>
+</X3D>
