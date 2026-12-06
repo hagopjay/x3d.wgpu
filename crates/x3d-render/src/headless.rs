@@ -134,7 +134,9 @@ impl Default for Shot {
 /// The starting camera for a scene: its chosen Viewpoint, or a framing of
 /// its bounds when it has none.
 pub fn camera_for(scene: &Scene, viewpoint: Option<usize>) -> OrbitCamera {
-    let bounds = scene.bounds();
+    // Splats count: a capture-only scene (no meshes) would otherwise get an empty box, and the far plane
+    // (distance + 4 × radius) would cut the world off a few metres from the camera.
+    let bounds = scene.bounds().union(scene.splat_bounds());
     match scene.viewpoints.get(viewpoint.unwrap_or(0)) {
         Some(vp) => OrbitCamera::from_viewpoint(vp, bounds),
         None => OrbitCamera::framing(bounds),

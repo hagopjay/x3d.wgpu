@@ -824,6 +824,15 @@ impl Scene {
         self.draws.iter().map(Draw::world_bounds).fold(Aabb::EMPTY, Aabb::union)
     }
 
+    /// The world-space box around every Gaussian splat (centres only), through each cloud's Transform.
+    pub fn splat_bounds(&self) -> Aabb {
+        self.splats
+            .iter()
+            .filter(|s| !s.position.is_empty())
+            .map(|s| s.position.iter().copied().collect::<Aabb>().transformed(&self.nodes[s.node as usize].world))
+            .fold(Aabb::EMPTY, Aabb::union)
+    }
+
     /// Unique meshes (by pointer), in first-use order.
     pub fn unique_meshes(&self) -> Vec<Arc<Mesh>> {
         let mut out: Vec<Arc<Mesh>> = Vec::new();
