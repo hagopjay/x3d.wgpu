@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Field Study Compute Lab</title>
+<meta name="claude:search" content="An interactive WebGPU compute lab where a WGSL compute shader moves up to 65,536 particles through a time-varying flow field, then a render pass draws them straight from the GPU buffer. Visitors shape the field with sliders, presets and the pointer while live telemetry, the uniform layout, the shader sources and an ABI comparison with the native X3D ComputeHost extension sit beside it. Falls back to a labelled CPU preview where WebGPU is missing. Also known as a particle flow field, GPU compute playground or shader lab.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering instrument, dense and exact
+   IDEA a lab datasheet: one live specimen, every channel of it read out beside it
+   PICTURE the GPU particle field itself, full height, with force readouts on its frame
+   COLOUR white or night navy ground, cobalt title strip, pale cobalt panels, status green/amber/red
+   TYPE Space Grotesk 600 for titles, Inter for text, JetBrains Mono for values and code
+   LAYOUT laptop: stage 2/3 left, controls and telemetry right, pipeline under stage; phone: title, stage, controls */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0d14,#e7eaf6);--mut:light-dark(#4b5369,#9aa3bd);--pan:light-dark(#f2f5ff,#10162b);--ln:light-dark(#d6ddf2,#232b4a);--ac:light-dark(#1240e0,#7f9bff);--acs:light-dark(#e3e9ff,#1a2350);--code:light-dark(#f8f9fd,#0c1022);--ok:light-dark(#0b7a43,#4ccf8f);--warn:light-dark(#9a5a00,#f2a84e);--bad:light-dark(#b3261e,#ff8178);--onac:light-dark(#ffffff,#0a0d18)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:'Space Grotesk',Inter,sans-serif;font-weight:600;letter-spacing:-.02em;line-height:1.1;margin:0}
+code,pre,output,.mono{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace}
+.strip{background:#1240e0;color:#fff;display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding:12px max(2vw,16px)}
+.strip h1{font-size:24px}
+.strip p{margin:0;color:#d3dbff;font-size:13px;max-width:60ch}
+.caps{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
+.cap{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:4px 10px;border-radius:99px;background:#ffffff1a;border:1px solid #ffffff38;white-space:nowrap}
+.cap i{width:8px;height:8px;border-radius:50%;background:#c8d2ff}
+.cap[data-s=ok] i{background:#5ef0a0}.cap[data-s=fb] i{background:#ffc24a}.cap[data-s=off] i{background:#ff8a80}
+.app{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(300px,1fr);gap:14px;padding:14px max(2vw,16px)}
+.col{display:grid;gap:12px;align-content:start}
+.pan{background:var(--pan);border:1px solid var(--ln);border-radius:10px;padding:12px 14px}
+.ph{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+.ph h2{font-size:16px}
+.ph small,.note{color:var(--mut);font-size:13px}
+.stage{position:relative;height:clamp(360px,62vh,640px);background:#05070f;border-radius:10px;overflow:hidden;color:#fff}
+.stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.hud{position:absolute;display:flex;flex-wrap:wrap;gap:6px;align-items:center;pointer-events:none}
+.hud.tl{top:10px;left:10px;right:150px}.hud.tr{top:10px;right:10px;pointer-events:auto}.hud.bl{bottom:10px;left:10px;right:10px;justify-content:space-between}
+.badge{font:600 13px 'JetBrains Mono',monospace;padding:5px 9px;border-radius:6px;background:#ffffff14;border:1px solid #ffffff30;white-space:nowrap}
+.badge.ok{background:#0f7a4566;border-color:#4ccf8f}.badge.fb{background:#9a5a0066;border-color:#f2a84e}.badge.bad{background:#b3261e66;border-color:#ff8178}
+.hb{font:500 14px Inter,sans-serif;color:#fff;background:#0b1020cc;border:1px solid #ffffff38;border-radius:8px;height:38px;min-width:38px;padding:0 12px;cursor:pointer}
+.hb:hover{background:#1240e0}.hb:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #7f9bff;outline-offset:2px}
+.hint{font-size:13px;color:#c9d2ee;text-shadow:0 1px 2px #000}
+.pipe{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+.st{border:1px solid var(--ln);border-radius:8px;padding:8px 10px;background:var(--bg);position:relative}
+.st b{display:block;font:600 14px 'Space Grotesk',sans-serif}
+.st span{display:block;color:var(--mut);font:13px 'JetBrains Mono',monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.st em{display:block;font-style:normal;font-size:13px;color:var(--mut)}
+.st:not(:last-child)::after{content:'';position:absolute;right:-6px;top:50%;width:6px;height:1px;background:var(--ac)}
+.ctl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;align-items:center;margin:4px 0 10px}
+.ctl label{font-weight:500;font-size:14px}
+.ctl output{font-size:14px;text-align:right;color:var(--ac);white-space:nowrap}
+.ctl input{grid-column:1/-1;width:100%;height:28px;accent-color:var(--ac);margin:0}
+.ctl small{grid-column:1/-1;color:var(--mut);font-size:13px}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+button.b,select{font:500 14px Inter,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--ln);border-radius:8px;height:38px;padding:0 12px;cursor:pointer}
+button.b:hover{border-color:var(--ac);color:var(--ac)}
+button.b[aria-pressed=true]{background:var(--ac);border-color:var(--ac);color:var(--onac)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5em,1fr));gap:1px;background:var(--ln);border:1px solid var(--ln);border-radius:8px;overflow:hidden}
+.tile{background:var(--bg);padding:8px 10px}
+.tile span{display:block;color:var(--mut);font-size:13px}
+.tile strong{display:block;font:500 19px 'JetBrains Mono',monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile small{color:var(--mut);font-size:13px}
+.spark{display:block;width:100%;height:48px;margin-top:8px}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;font-size:13px;margin:0}
+.kv dt{color:var(--mut)}.kv dd{margin:0;font-family:'JetBrains Mono',monospace;overflow-wrap:anywhere}
+.band{padding:8px max(2vw,16px) 18px}
+.lower{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:14px}
+.lower>.pan{display:flex;flex-direction:column}
+.lower>.pan pre{flex:1 1 0;min-height:320px;max-height:none}
+.tabs{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}
+.tabs button{font:500 13px Inter,sans-serif;height:34px;padding:0 10px;border-radius:7px;border:1px solid var(--ln);background:var(--bg);color:var(--ink);cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--ac);color:var(--onac);border-color:var(--ac)}
+pre{background:var(--code);border:1px solid var(--ln);border-radius:8px;padding:10px 12px;margin:0;max-height:380px;overflow:auto;font-size:13px;line-height:1.5;tab-size:2}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th,td{border-bottom:1px solid var(--ln);padding:6px 8px;text-align:left;vertical-align:top}
+th{font-weight:600;color:var(--mut);background:var(--pan)}
+td code{font-size:12.5px}
+.uni td:first-child,.uni td:nth-child(2){white-space:nowrap;font-family:'JetBrains Mono',monospace;font-size:13px}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+.notes h3{font-size:15px;margin-bottom:6px}
+.notes ul{margin:0;padding-left:18px;font-size:14px}.notes li{margin:3px 0}
+footer{padding:14px max(2vw,16px) 24px;color:var(--mut);font-size:13px;border-top:1px solid var(--ln)}
+footer a,.ph a{color:var(--ac)}
+@media(max-width:980px){.app,.lower{grid-template-columns:minmax(0,1fr)}.lower>.pan pre{flex:none;max-height:380px}.col.side{grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}}
+@media(max-width:600px){.pipe{grid-template-columns:repeat(2,minmax(0,1fr))}.st::after{display:none}.stage{height:min(72vw,420px);min-height:300px}.hud.tl{right:10px;top:56px}.hint{display:none}table{font-size:13px}th,td{padding:6px 4px}}
+@media(prefers-reduced-motion:reduce){.st{transition:none}}
+</style></head><body>
+<header class="strip">
+ <div><h1>Field Study compute lab</h1><p>A WGSL compute pass moves every particle in a GPU storage buffer; the render pass reads the same buffer. No per-frame readback.</p></div>
+ <div class="caps" id="caps"><span class="cap" data-s="pend"><i></i>Detecting WebGPU…</span></div>
+</header>
+
+<main class="app">
+ <section class="col">
+  <div class="stage" id="stage" aria-label="Interactive particle simulation">
+   <canvas id="field"></canvas><canvas id="overlay" aria-hidden="true"></canvas>
+   <div class="hud tl"><span class="badge" id="backend">INITIALIZING</span><span class="badge" id="hudCount">–</span><span class="badge" id="hudFps">– fps</span></div>
+   <div class="hud tr"><button class="hb" id="pause" title="Pause or resume (Space)">Pause</button><button class="hb" id="reset" title="Reset to the seeded state (R)">Reset</button><button class="hb" id="fs" title="Fullscreen (F)" aria-label="Toggle fullscreen">⤢</button></div>
+   <div class="hud bl"><span class="hint" id="simState">Starting…</span><span class="hint">Move the pointer through the field to disturb it</span></div>
+  </div>
+  <div class="pipe" id="pipe">
+   <div class="st"><b>Input</b><span id="pInput">sliders + pointer</span><em>CPU, per frame</em></div>
+   <div class="st"><b>Uniforms</b><span id="pUni">64 B write</span><em>queue.writeBuffer</em></div>
+   <div class="st"><b>Compute</b><span id="pComp">– workgroups</span><em id="pCompT">@workgroup_size(64)</em></div>
+   <div class="st"><b>Render</b><span id="pRend">– instances</span><em>additive quads</em></div>
+   <div class="st"><b>Present</b><span id="pPres">–</span><em>one command buffer</em></div>
+  </div>
+ </section>
+
+ <aside class="col side">
+  <div class="pan">
+   <div class="ph"><h2>Shape the field</h2><small>Keys: Space, R, F</small></div>
+   <div class="ctl"><label for="flow">Flow strength</label><output id="flowV" for="flow">0.80</output><input id="flow" type="range" min="0" max="2" step="0.05" value="0.8"><small>Amplitude of the time-varying wave field</small></div>
+   <div class="ctl"><label for="pull">Center pull</label><output id="pullV" for="pull">0.35</output><input id="pull" type="range" min="0" max="1.5" step="0.05" value="0.35"><small>Spring toward the origin</small></div>
+   <div class="ctl"><label for="speed">Time scale</label><output id="speedV" for="speed">1.00</output><input id="speed" type="range" min="0" max="2" step="0.05" value="1"><small>Multiplies the capped frame delta (≤ 33 ms)</small></div>
+   <div class="row" id="presets" role="group" aria-label="Presets"></div>
+   <div class="row" style="margin-top:10px"><label for="count" class="note">Particles</label><select id="count"><option value="4096">4,096</option><option value="16384" selected>16,384</option><option value="65536">65,536</option></select><span class="note" id="countNote"></span></div>
+  </div>
+  <div class="pan">
+   <div class="ph"><h2>Telemetry</h2><small id="telNote">CPU-observed timing</small></div>
+   <div class="tiles">
+    <div class="tile"><span>Frame rate</span><strong id="tFps">–</strong><small>fps, rAF</small></div>
+    <div class="tile"><span>CPU frame</span><strong id="tCpu">–</strong><small>ms encode</small></div>
+    <div class="tile"><span>GPU compute</span><strong id="tGpu">–</strong><small id="tGpuS">timestamp-query</small></div>
+    <div class="tile"><span>Dispatches</span><strong id="tDisp">0</strong><small>since load</small></div>
+    <div class="tile"><span>Storage</span><strong id="tBuf">–</strong><small>32 B / particle</small></div>
+    <div class="tile"><span>Sim time</span><strong id="tSim">0.0 s</strong><small>scaled</small></div>
+   </div>
+   <canvas class="spark" id="spark" aria-label="Frame rate over the last 60 seconds"></canvas>
+   <div class="note">Frame rate, last 60 s. Varies with screen size and GPU; this is a visual starting point, not a benchmark.</div>
+  </div>
+  <div class="pan">
+   <div class="ph"><h2>Adapter</h2><small id="adNote">–</small></div>
+   <dl class="kv" id="adapter"><dt>Status</dt><dd>probing…</dd></dl>
+  </div>
+ </aside>
+</main>
+
+<section class="band">
+ <div class="lower">
+  <div class="pan">
+   <div class="ph"><h2>Shader and scene sources</h2><button class="b" id="copy">Copy</button></div>
+   <div class="tabs" role="tablist" id="tabs"></div>
+   <pre id="src" tabindex="0"></pre>
+   <p class="note" id="srcNote" style="margin:8px 0 0"></p>
+  </div>
+  <div class="col">
+   <div class="pan">
+    <div class="ph"><h2>Uniform block, 64 bytes</h2><small>live values</small></div>
+    <div class="scroll"><table class="uni"><thead><tr><th>Slot</th><th>Value</th><th>Meaning</th></tr></thead><tbody id="uni"></tbody></table></div>
+   </div>
+   <div class="pan">
+    <div class="ph"><h2>Two implementations, one field</h2></div>
+    <div class="scroll"><table><thead><tr><th></th><th>Browser lab (this page)</th><th>x3d.wgpu ComputeHost</th></tr></thead><tbody>
+     <tr><td>Layout</td><td>Interleaved <code>Particle</code>, 32 B</td><td>Flat XYZ <code>array&lt;f32&gt;</code> ×2</td></tr>
+     <tr><td>Bindings</td><td>0 uniform, 1 storage rw</td><td>0 uniform, 1 positions, 2 velocities</td></tr>
+     <tr><td>Uniforms</td><td>4 packed <code>vec4f</code></td><td>one <code>vec4</code> per Script field</td></tr>
+     <tr><td>dt</td><td>measured, capped 33 ms</td><td>per routed event, clamped</td></tr>
+     <tr><td>Waves, pointer</td><td>time-varying, pointer push</td><td>fixed field, no pointer</td></tr>
+     <tr><td>Scene</td><td>none; no X3D loaded</td><td><code>GaussianSplats</code> + <code>Script</code> + <code>ROUTE</code></td></tr>
+     <tr><td>Runs on</td><td>WebGPU in the browser</td><td>native wgpu via <code>Scene::advance_with</code></td></tr>
+    </tbody></table></div>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band">
+ <div class="notes">
+  <div><h3>How a frame runs</h3><ul><li>Dispatches ceil(N / 64) workgroups; invocations past N return early.</li><li>Each particle updates in place and never reads another, so no barriers are needed.</li><li>The render pass in the same command buffer draws 6 vertices per particle, instanced from the storage buffer.</li><li>Paused frames skip the compute pass and only render.</li></ul></div>
+  <div><h3>Honest labels</h3><ul><li><b>WEBGPU ACTIVE</b> means the compute shader is running. <b>CPU PREVIEW</b> is an illustrative Canvas 2D port of the same math, with fewer particles.</li><li>Frame rate is observed on the CPU. GPU compute time appears only where the adapter exposes timestamp-query.</li><li>Device loss needs a reload; the stage says so.</li></ul></div>
+  <div><h3>Native extension notes</h3><ul><li><code>field.x3d</code> needs a host that instantiates ComputeHost, resolves <code>flow.wgsl</code> and calls <code>Scene::advance_with</code>. A plain X3D viewer will not animate it.</li><li>Advance on a fixed-step clock for deterministic results.</li><li>Host validation of WGSL is not a sandbox or a resource quota.</li></ul></div>
+ </div>
+</section>
+<footer>Sources: <code>web/compute-lab</code>, <code>scenes/compute-field</code> and <code>crates/x3d-render/tests/compute_field.rs</code> in <a href="https://github.com/hagopjay/x3d.wgpu">hagopjay/x3d.wgpu</a>. Shaders on this page are inlined copies of those files.</footer>
+
+<script type="text/plain" id="s-flow">// ComputeHost ABI v0: one vec4 per numeric Script field; flattened XYZ arrays.
+@group(0) @binding(0) var<uniform> u: array<vec4f, 16>;
+@group(0) @binding(1) var<storage, read_write> positions: array<f32>;
+@group(0) @binding(2) var<storage, read_write> velocities: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+ let i = id.x; if (i >= u32(u[0].x)) { return; }
+ let j = 3u*i;
+ var p = vec3f(positions[j], positions[j+1], positions[j+2]);
+ var v = vec3f(velocities[j], velocities[j+1], velocities[j+2]);
+ let dt = clamp(u[1].x, 0.0, 0.033);
+ let flow = clamp(u[2].x, 0.0, 2.0);
+ let pull = clamp(u[3].x, 0.0, 1.5);
+ let wave = vec3f(sin(p.y*3.2)+cos(p.y*1.4), cos(p.x*3.0)-sin(p.x*1.5), 0.0);
+ let orbit = vec3f(-p.y,p.x,0.0)/(0.35+length(p.xy));
+ var force = wave*flow*0.23 + orbit*0.48 - p*pull*0.35;
+ let radius = length(p); if (radius > 2.0) { force -= p/radius*(radius-2.0)*4.0; }
+ v = (v + force*dt)*exp(-1.15*dt); p += v*dt;
+ positions[j]=p.x; positions[j+1]=p.y; positions[j+2]=p.z;
+ velocities[j]=v.x; velocities[j+1]=v.y; velocities[j+2]=v.z;
+}</script>
+<script type="text/plain" id="s-x3d"><?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Immersive" version="4.1"><Scene>
+  <!-- GaussianSplats and WGSL Script bindings are x3d.wgpu extensions. -->
+  <GaussianSplats DEF="Cloud" positions="0.51202 -0.41131 0.00000 … (positions and velocity for every splat, elided here)">
+  </GaussianSplats>
+  <TimeSensor DEF="Clock" loop="true" cycleInterval="1"/>
+  <Script DEF="Flow" url='"flow.wgsl"'>
+    <field name="dt" type="SFFloat" accessType="inputOutput" value="0.016"/>
+    <field name="flow" type="SFFloat" accessType="inputOutput" value="0.8"/>
+    <field name="pull" type="SFFloat" accessType="inputOutput" value="0.35"/>
+    <field name="tick" type="SFTime" accessType="inputOnly"/>
+    <field name="done" type="SFTime" accessType="outputOnly"/>
+    <MetadataString name="bind" value='"Cloud" "positions" "rw"'/>
+    <MetadataString name="bind" value='"Cloud" "velocity" "rw"'/>
+  </Script>
+  <ROUTE fromNode="Clock" fromField="time" toNode="Flow" toField="tick"/>
+</Scene></X3D></script>
+<script type="text/plain" id="s-rs">//! Smoke test for the shipped compute-field scene and its routed WGSL Script.
+use x3d_render::{compute::ComputeHost, Backend, Gpu};
+
+#[test]
+fn field_script_dispatches_and_moves_particles() {
+    let gpu = match Gpu::headless(Backend::Auto) {
+        Ok(gpu) => gpu,
+        Err(e) => {
+            assert!(std::env::var("CI").is_err(), "CI requires a GPU: {e}");
+            eprintln!("skipping GPU test: {e}");
+            return;
+        }
+    };
+    let source = include_str!("../../../scenes/compute-field/field.x3d");
+    let shader = include_str!("../../../scenes/compute-field/flow.wgsl");
+    let mut scene = x3d_scene::parse_str(source).unwrap();
+    let mut host = ComputeHost::new(&gpu.device, &gpu.queue, &scene, |url| {
+        (url == "flow.wgsl").then(|| shader.to_owned())
+    });
+    assert_eq!(host.running(), 1, "{:?}", host.receipt);
+    let before = host.read("Flow", "positions").unwrap();
+    for i in 0..10 { scene.advance_with(i as f64 / 60.0, Some(&mut host)); }
+    assert!(host.dispatches("Flow") > 0);
+    let after = host.read("Flow", "positions").unwrap();
+    assert_eq!(before.len(), after.len());
+    assert!(after.iter().all(|x| x.is_finite()));
+    assert!(before.iter().zip(after.iter()).any(|(a,b)| (a-b).abs() > 1e-6));
+}</script>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const CPU_COUNT=6144, HIST=120;
+const COMPUTE_WGSL=`// Field Study's browser implementation. Uniforms are four aligned vec4s.
+struct Particle { pos: vec2f, vel: vec2f, seed: f32, pad0: f32, pad1: f32, pad2: f32 }
+struct Params { a: vec4f, b: vec4f, c: vec4f, d: vec4f }
+@group(0) @binding(0) var<uniform> u: Params;
+@group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
+@compute @workgroup_size(64)
+fn update(@builtin(global_invocation_id) gid: vec3u) {
+ let i = gid.x;
+ if (i >= u32(u.a.x)) { return; }
+ var p = particles[i];
+ let dt = u.a.y;
+ let x = p.pos.x; let y = p.pos.y; let t = u.a.z;
+ // A smooth, time-varying, divergence-like field + a gentle central orbit.
+ let wave = vec2f(sin(y * 3.2 + t * 0.35) + cos(y * 1.4 - t * 0.2), cos(x * 3.0 - t * 0.3) - sin(x * 1.5 + t * 0.25));
+ let orbit = vec2f(-y, x) / (0.35 + length(p.pos));
+ var force = wave * u.b.x * 0.23 + orbit * 0.48 - p.pos * u.b.y * 0.35;
+ if (u.c.z > 0.5) {
+   let delta = p.pos - u.c.xy; let d2 = dot(delta, delta) + 0.035;
+   force += delta * (0.14 / d2) * exp(-d2 * 3.0);
+ }
+ p.vel = (p.vel + force * dt) * exp(-1.15 * dt);
+ p.pos += p.vel * dt;
+ // A soft boundary avoids numerical runaway and keeps agents in view.
+ if (length(p.pos) > 2.0) { p.vel -= normalize(p.pos) * (length(p.pos) - 2.0) * dt * 4.0; }
+ particles[i] = p;
+}`;
+const RENDER_WGSL=`struct Particle { pos: vec2f, vel: vec2f, seed: f32, pad0: f32, pad1: f32, pad2: f32 }
+struct Params { a: vec4f, b: vec4f, c: vec4f, d: vec4f }
+@group(0) @binding(0) var<uniform> u: Params;
+@group(0) @binding(1) var<storage, read> particles: array<Particle>;
+struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) seed: f32, @location(2) speed: f32 }
+@vertex fn vert(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Out {
+ let corners = array<vec2f,6>(vec2f(-1.,-1.),vec2f(1.,-1.),vec2f(-1.,1.),vec2f(-1.,1.),vec2f(1.,-1.),vec2f(1.,1.));
+ let p = particles[i]; let size = mix(0.003, 0.009, p.seed) * u.b.w; let q = corners[v];
+ var o: Out;
+ o.pos = vec4f((p.pos.x + q.x*size)/(1.8*u.b.z), (p.pos.y + q.y*size)/1.8, 0., 1.);
+ o.uv = q; o.seed = p.seed; o.speed = length(p.vel); return o;
+}
+@fragment fn frag(i: Out) -> @location(0) vec4f {
+ let r = length(i.uv); let glow = exp(-r*r*4.0)*0.6*u.d.x; let core = smoothstep(.38, 0., r)*0.5*u.d.x;
+ let col = mix(vec3f(0.16,0.32,1.0), vec3f(0.78,0.9,1.0), clamp(i.seed*0.7 + i.speed*0.35, 0., 1.));
+ return vec4f(col*(glow+core), glow+core);
+}`;
+const BG_WGSL=`struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vert(@builtin(vertex_index) i: u32) -> O { let p = array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.)); var o: O; o.p = vec4f(p[i],0.,1.); o.uv = p[i]; return o; }
+@fragment fn frag(i: O) -> @location(0) vec4f {
+ let d = length(i.uv*vec2f(.85,1.));
+ let grid = pow(max(0.,1.-abs(sin(i.uv.x*32.))*18.),2.) + pow(max(0.,1.-abs(sin(i.uv.y*22.))*18.),2.);
+ return vec4f(vec3f(.016,.024,.06) + vec3f(.02,.04,.12)*exp(-d*d*2.) + vec3f(.012,.018,.045)*grid, 1.);
+}`;
+
+/* ---------- state ---------- */
+const S={paused:false,elapsed:0,pointer:[0,0,0],count:16384,last:0,frames:0,fpsT:0,fps:0,cpuMs:0,gpuNs:null,dispatches:0,hist:[],U:new Float32Array(16),lastStep:0};
+let fcv=$('field');const ocv=$('overlay');
+let gpu=null,cpu=null;
+const ctl=id=>+$(id).value;
+const PRESETS={Default:[.8,.35,1],Calm:[.2,.15,.6],Storm:[1.9,.2,1.6],Collapse:[.3,1.4,1],Freeze:[.8,.35,0]};
+
+/* ---------- capability chips ---------- */
+const CAP={};
+function cap(k,s,txt,title){CAP[k]={s,txt,title};$('caps').innerHTML='';for(const [,c] of Object.entries(CAP)){const e=document.createElement('span');e.className='cap';e.dataset.s=c.s;e.title=c.title||'';e.innerHTML='<i></i>';e.append(c.txt);$('caps').append(e)}}
+
+/* ---------- deterministic seed ---------- */
+function initial(n){const a=new Float32Array(n*8);let s=27491;const r=()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296};
+ for(let i=0;i<n;i++){const an=r()*Math.PI*2,rad=Math.sqrt(r())*1.35,j=i*8;a[j]=Math.cos(an)*rad;a[j+1]=Math.sin(an)*rad*.72;a[j+2]=-a[j+1]*.14;a[j+3]=a[j]*.14;a[j+4]=r()}return a}
+function reset(){const d=initial(S.count);if(gpu)gpu.device.queue.writeBuffer(gpu.buffer,0,d);else if(cpu)cpu.pts=d;S.elapsed=0}
+
+/* ---------- sizing ---------- */
+function fit(c){const r=c.getBoundingClientRect(),d=Math.min(devicePixelRatio||1,2),w=Math.max(1,Math.round(r.width*d)),h=Math.max(1,Math.round(r.height*d));if(c.width!==w||c.height!==h){c.width=w;c.height=h;return true}return false}
+
+/* ---------- WebGPU ---------- */
+function makeBuffers(n){const {device,uniform,compute,render}=gpu;gpu.buffer?.destroy();
+ const buffer=device.createBuffer({label:'particles',size:n*32,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+ gpu.buffer=buffer;
+ gpu.cgroup=device.createBindGroup({layout:compute.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:{buffer}}]});
+ gpu.rgroup=device.createBindGroup({layout:render.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:{buffer}}]});
+ S.count=n;reset()}
+async function setupGPU(){
+ if(!isSecureContext)throw Error('not a secure context');
+ if(!navigator.gpu)throw Error('navigator.gpu is absent in this browser');
+ const adapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});if(!adapter)throw Error('no WebGPU adapter');
+ const ts=adapter.features.has('timestamp-query');
+ const device=await adapter.requestDevice({requiredFeatures:ts?['timestamp-query']:[]});
+ device.pushErrorScope('validation');
+ const cm=device.createShaderModule({label:'field',code:COMPUTE_WGSL});
+ const errs=(await cm.getCompilationInfo()).messages.filter(m=>m.type==='error');if(errs.length)throw Error(errs.map(m=>m.message).join('; '));
+ const uniform=device.createBuffer({label:'params',size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+ const compute=device.createComputePipeline({layout:'auto',compute:{module:cm,entryPoint:'update'}});
+ const format=navigator.gpu.getPreferredCanvasFormat(),add={srcFactor:'one',dstFactor:'one',operation:'add'};
+ const rm=device.createShaderModule({code:RENDER_WGSL});
+ const render=device.createRenderPipeline({layout:'auto',vertex:{module:rm,entryPoint:'vert'},fragment:{module:rm,entryPoint:'frag',targets:[{format,blend:{color:add,alpha:add}}]},primitive:{topology:'triangle-list'}});
+ const bm=device.createShaderModule({code:BG_WGSL});
+ const bg=device.createRenderPipeline({layout:'auto',vertex:{module:bm,entryPoint:'vert'},fragment:{module:bm,entryPoint:'frag',targets:[{format}]},primitive:{topology:'triangle-list'}});
+ const err=await device.popErrorScope();if(err)throw Error(err.message);
+ const context=fcv.getContext('webgpu');if(!context)throw Error('canvas refused a webgpu context');
+ context.configure({device,format,alphaMode:'opaque'});
+ gpu={adapter,device,uniform,compute,render,bg,context,format};
+ if(ts){gpu.qs=device.createQuerySet({type:'timestamp',count:2});gpu.qres=device.createBuffer({size:16,usage:GPUBufferUsage.QUERY_RESOLVE|GPUBufferUsage.COPY_SRC});gpu.qread=device.createBuffer({size:16,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});gpu.mapping=false}
+ makeBuffers(S.count);
+ device.lost.then(info=>{if(gpu?.device!==device)return;console.error('WebGPU device lost:',info.reason,info.message);gpu=null;setupCPU('GPU device lost ('+(info.message||info.reason||'unknown')+'); reload to retry WebGPU');setBadge('DEVICE LOST · CPU PREVIEW','bad');cap('gpu','off','WebGPU device lost, CPU preview',info.message||'')});
+ device.addEventListener?.('uncapturederror',e=>console.error('WebGPU:',e.error?.message));
+ const info=adapter.info||{};
+ setAdapter([['Backend','WebGPU'],['Vendor',info.vendor||'not exposed'],['Architecture',info.architecture||'not exposed'],['Canvas format',format],['Max workgroup X',adapter.limits.maxComputeWorkgroupSizeX],['Max storage binding',fmtBytes(adapter.limits.maxStorageBufferBindingSize)],['timestamp-query',ts?'enabled':'not exposed']]);
+ $('adNote').textContent=info.vendor?info.vendor:'adapter info limited';
+ $('tGpuS').textContent=ts?'per compute pass':'not exposed here';
+ setBadge('WEBGPU ACTIVE','ok');cap('gpu','ok','WebGPU compute','Compute and render pipelines validated');
+}
+function gpuFrame(step){const g=gpu,{device}=g;device.queue.writeBuffer(g.uniform,0,S.U);
+ const enc=device.createCommandEncoder();let stamped=false;
+ if(step>0){const desc={};if(g.qs&&!g.mapping){desc.timestampWrites={querySet:g.qs,beginningOfPassWriteIndex:0,endOfPassWriteIndex:1};stamped=true}
+  const p=enc.beginComputePass(desc);p.setPipeline(g.compute);p.setBindGroup(0,g.cgroup);p.dispatchWorkgroups(Math.ceil(S.count/64));p.end();S.dispatches++;
+  if(stamped){enc.resolveQuerySet(g.qs,0,2,g.qres,0);enc.copyBufferToBuffer(g.qres,0,g.qread,0,16)}}
+ const r=enc.beginRenderPass({colorAttachments:[{view:g.context.getCurrentTexture().createView(),clearValue:{r:.016,g:.024,b:.06,a:1},loadOp:'clear',storeOp:'store'}]});
+ r.setPipeline(g.bg);r.draw(3);r.setPipeline(g.render);r.setBindGroup(0,g.rgroup);r.draw(6,S.count);r.end();
+ device.queue.submit([enc.finish()]);
+ if(stamped){g.mapping=true;g.qread.mapAsync(GPUMapMode.READ).then(()=>{const t=new BigUint64Array(g.qread.getMappedRange());const ns=Number(t[1]-t[0]);if(ns>0&&ns<1e9)S.gpuNs=S.gpuNs==null?ns:S.gpuNs*.9+ns*.1;g.qread.unmap();g.mapping=false}).catch(()=>{g.mapping=false})}}
+
+/* ---------- CPU preview (same math, Canvas 2D) ---------- */
+function setupCPU(reason){
+ let c=fcv.getContext('2d');
+ if(!c){const n=fcv.cloneNode();fcv.replaceWith(n);fcv=n;c=fcv.getContext('2d')}
+ cpu={ctx:c,pts:null,img:null,bg:null};S.count=CPU_COUNT;reset();
+ $('count').disabled=true;$('countNote').textContent='fixed at '+CPU_COUNT.toLocaleString()+' in CPU preview';
+ setBadge('CPU PREVIEW','fb');cap('gpu','fb','CPU preview, not GPU compute',String(reason));
+ $('pComp').textContent='JS loop';$('pCompT').textContent='illustrative port';
+ setAdapter([['Backend','Canvas 2D (CPU)'],['Reason',String(reason&&reason.message||reason)],['Particles',CPU_COUNT.toLocaleString()]]);
+ $('adNote').textContent='no WebGPU';$('tGpu').textContent='n/a';$('tGpuS').textContent='CPU path';
+}
+function cpuBg(w,h){const c=cpu.ctx,g=c.createRadialGradient(w/2,h/2,0,w/2,h/2,h*.6);g.addColorStop(0,'#0b1636');g.addColorStop(1,'#04060f');c.fillStyle=g;c.fillRect(0,0,w,h);c.strokeStyle='rgba(120,150,255,.06)';c.lineWidth=1;const k=h/22;for(let x=w/2%k;x<w;x+=k){c.beginPath();c.moveTo(x,0);c.lineTo(x,h);c.stroke()}for(let y=h/2%k;y<h;y+=k){c.beginPath();c.moveTo(0,y);c.lineTo(w,y);c.stroke()}cpu.bg=c.getImageData(0,0,w,h);cpu.img=c.createImageData(w,h)}
+function cpuFrame(step,resized){const w=fcv.width,h=fcv.height;if(resized||!cpu.bg)cpuBg(w,h);
+ const P=cpu.pts,t=S.elapsed,flow=S.U[4],pull=S.U[5],[px,py,pa]=S.pointer,d=cpu.img.data,sc=h/3.6,sz=Math.max(1,Math.round(Math.min(devicePixelRatio||1,2)));
+ d.set(cpu.bg.data);
+ for(let i=0;i<S.count;i++){const j=i*8;let x=P[j],y=P[j+1],vx=P[j+2],vy=P[j+3];
+  if(step>0){const len=Math.hypot(x,y);let fx=(Math.sin(y*3.2+t*.35)+Math.cos(y*1.4-t*.2))*flow*.23-y/(.35+len)*.48-x*pull*.35,fy=(Math.cos(x*3-t*.3)-Math.sin(x*1.5+t*.25))*flow*.23+x/(.35+len)*.48-y*pull*.35;
+   if(pa){const dx=x-px,dy=y-py,d2=dx*dx+dy*dy+.035,k=.14/d2*Math.exp(-d2*3);fx+=dx*k;fy+=dy*k}
+   const damp=Math.exp(-1.15*step);vx=(vx+fx*step)*damp;vy=(vy+fy*step)*damp;x+=vx*step;y+=vy*step;
+   const l2=Math.hypot(x,y);if(l2>2){vx-=x/l2*(l2-2)*step*4;vy-=y/l2*(l2-2)*step*4}
+   P[j]=x;P[j+1]=y;P[j+2]=vx;P[j+3]=vy}
+  const sx=Math.round(w/2+x*sc),sy=Math.round(h/2-y*sc);if(sx<0||sy<0||sx>=w-sz||sy>=h-sz)continue;
+  const m=Math.min(1,P[j+4]*.7+Math.hypot(vx,vy)*.35),r=40+160*m,g=80+150*m,b=255,a=.55;
+  for(let oy=0;oy<sz;oy++)for(let ox=0;ox<sz;ox++){const o=((sy+oy)*w+sx+ox)*4;d[o]+=r*a;d[o+1]+=g*a;d[o+2]+=b*a}}
+ cpu.ctx.putImageData(cpu.img,0,0)}
+
+/* ---------- overlay: pointer ring + axes ---------- */
+function drawOverlay(){const c=ocv.getContext('2d'),w=ocv.width,h=ocv.height,sc=h/3.6,dp=Math.min(devicePixelRatio||1,2);c.clearRect(0,0,w,h);
+ c.strokeStyle='rgba(160,185,255,.22)';c.lineWidth=dp;c.setLineDash([4*dp,6*dp]);c.beginPath();c.arc(w/2,h/2,2*sc,0,7);c.stroke();c.setLineDash([]);
+ c.font=`${13*dp}px "JetBrains Mono",monospace`;c.fillStyle='rgba(200,214,255,.7)';const lb='r = 2.0 soft boundary',lw=c.measureText(lb).width;c.fillText(lb,Math.min(w/2+2*sc*.72+6*dp,w-lw-10*dp),Math.max(h/2-2*sc*.72,60*dp));
+ if(S.pointer[2]){const x=w/2+S.pointer[0]*sc,y=h/2-S.pointer[1]*sc;c.strokeStyle='rgba(255,255,255,.75)';c.lineWidth=1.5*dp;c.beginPath();c.arc(x,y,.42*sc,0,7);c.stroke();c.fillText(`(${S.pointer[0].toFixed(2)}, ${S.pointer[1].toFixed(2)})`,x+.46*sc,y+4*dp)}}
+
+/* ---------- frame ---------- */
+function pack(step){const U=S.U,a=(fcv.width/fcv.height)||1;U.set([S.count,step,S.elapsed,0, ctl('flow'),ctl('pull'),a,Math.min(devicePixelRatio||1,2)/1.4, S.pointer[0],S.pointer[1],S.pointer[2],0, 1,0,0,0])}
+function frame(now){const t0=performance.now(),dt=Math.min((now-(S.last||now))/1000,.033);S.last=now;
+ const step=S.paused?0:dt*ctl('speed');S.lastStep=step;S.elapsed+=step;
+ const rz=fit(fcv),ro=fit(ocv);pack(step);
+ try{if(gpu)gpuFrame(step);else if(cpu)cpuFrame(step,rz)}catch(e){console.error(e)}
+ if(ro||S.pointer[2]||S.ovDirty){drawOverlay();S.ovDirty=S.pointer[2]>0}
+ S.cpuMs=S.cpuMs*.9+(performance.now()-t0)*.1;S.frames++;
+ if(now-S.fpsT>=500){S.fps=Math.round(S.frames*1000/(now-S.fpsT));S.fpsT=now;S.frames=0;telemetry()}
+ requestAnimationFrame(frame)}
+
+/* ---------- telemetry ---------- */
+function fmtBytes(b){return b>=1048576?(b/1048576).toFixed(b%1048576?1:0)+' MiB':b>=1024?(b/1024).toFixed(0)+' KiB':b+' B'}
+function setBadge(t,k){const b=$('backend');b.textContent=t;b.className='badge '+k}
+function setAdapter(rows){const dl=$('adapter');dl.innerHTML='';for(const [k,v] of rows){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=String(v);dl.append(dt,dd)}}
+const NAMES=['a.x','a.y','a.z','a.w','b.x','b.y','b.z','b.w','c.x','c.y','c.z','c.w','d.x','d.y','d.z','d.w'];
+const MEAN=['particle count N','dt × time scale (s)','elapsed sim time (s)','unused','flow strength','center pull','canvas aspect','quad size scale (DPR)','pointer x (field units)','pointer y','pointer active (0/1)','unused','brightness','unused','unused','unused'];
+const ub=$('uni');ub.innerHTML=NAMES.map((n,i)=>MEAN[i]==='unused'?'':`<tr><td>${n}</td><td id="u${i}">–</td><td>${MEAN[i]}</td></tr>`).join('');
+function telemetry(){const g=!!gpu;S.hist.push(S.fps);if(S.hist.length>HIST)S.hist.shift();
+ $('tFps').textContent=S.fps;$('hudFps').textContent=S.fps+' fps';$('tCpu').textContent=S.cpuMs.toFixed(2);
+ if(g)$('tGpu').textContent=S.gpuNs==null?(gpu.qs?'…':'n/a'):(S.gpuNs/1000).toFixed(S.gpuNs<1e5?1:0)+' µs';
+ $('tDisp').textContent=S.dispatches.toLocaleString();$('tBuf').textContent=fmtBytes(S.count*32);$('tSim').textContent=S.elapsed.toFixed(1)+' s';
+ const wg=Math.ceil(S.count/64);$('hudCount').textContent=S.count.toLocaleString()+' particles';
+ if(g){$('pComp').textContent=wg.toLocaleString()+' workgroups';}
+ $('pRend').textContent=S.count.toLocaleString()+' × 6 verts';$('pPres').textContent=fcv.width+'×'+fcv.height;
+ $('pInput').textContent=S.pointer[2]?'pointer active':'sliders';$('pUni').textContent=g?'64 B write':'JS locals';
+ NAMES.forEach((n,i)=>{const e=$('u'+i);if(e)e.textContent=i===0?S.U[0]|0:(+S.U[i].toFixed(4)).toString()});
+ if(!S.lostMsg)$('simState').textContent=S.paused?'Paused: compute pass skipped, render only':(g?'Simulation running on the GPU':'Simulation running on the CPU');
+ spark()}
+function spark(){const c=$('spark'),w=c.clientWidth,h=c.clientHeight,d=Math.min(devicePixelRatio||1,2);if(!w)return;c.width=w*d;c.height=h*d;const x=c.getContext('2d');x.scale(d,d);
+ const cs=getComputedStyle(c),ac=getComputedStyle($('flowV')).color,mu=getComputedStyle($('telNote')).color;const H=S.hist,max=Math.max(60,...H);
+ x.strokeStyle=mu;x.globalAlpha=.35;x.beginPath();x.moveTo(0,h-1-(60/max)*(h-14));x.lineTo(w,h-1-(60/max)*(h-14));x.stroke();x.globalAlpha=1;
+ x.fillStyle=mu;x.font='13px Inter,sans-serif';x.fillText('60',2,h-4-(60/max)*(h-14));
+ if(H.length<2)return;x.strokeStyle=ac;x.lineWidth=1.6;x.beginPath();H.forEach((v,i)=>{const px=i/(HIST-1)*w,py=h-1-(v/max)*(h-14);i?x.lineTo(px,py):x.moveTo(px,py)});x.stroke()}
+
+/* ---------- controls ---------- */
+for(const id of ['flow','pull','speed'])$(id).addEventListener('input',()=>{$(id+'V').textContent=ctl(id).toFixed(2);markPreset()});
+function markPreset(){const v=[ctl('flow'),ctl('pull'),ctl('speed')];for(const b of $('presets').children){const p=PRESETS[b.textContent];b.setAttribute('aria-pressed',p.every((x,i)=>Math.abs(x-v[i])<.001))}}
+$('presets').innerHTML=Object.keys(PRESETS).map(k=>`<button class="b" type="button" aria-pressed="false">${k}</button>`).join('');
+$('presets').addEventListener('click',e=>{const k=e.target.closest('button')?.textContent;if(!PRESETS[k])return;['flow','pull','speed'].forEach((id,i)=>{$(id).value=PRESETS[k][i];$(id+'V').textContent=PRESETS[k][i].toFixed(2)});markPreset()});
+markPreset();
+function togglePause(){S.paused=!S.paused;$('pause').textContent=S.paused?'Resume':'Pause';S.last=0}
+$('pause').onclick=togglePause;$('reset').onclick=reset;
+$('fs').onclick=()=>{try{document.fullscreenElement?document.exitFullscreen():$('stage').requestFullscreen?.().catch(()=>{})}catch(e){}};
+$('count').onchange=()=>{if(gpu)makeBuffers(+$('count').value)};
+document.addEventListener('keydown',e=>{if(e.target.matches('input,select,textarea,button'))return;if(e.code==='Space'){e.preventDefault();togglePause()}else if(e.key==='r'||e.key==='R')reset();else if(e.key==='f'||e.key==='F')$('fs').click()});
+const pointerAt=e=>{const r=ocv.getBoundingClientRect();S.pointer=[(e.clientX-r.left-r.width/2)/r.height*3.6,(r.height/2-(e.clientY-r.top))/r.height*3.6,1]};
+ocv.addEventListener('pointermove',pointerAt);ocv.addEventListener('pointerdown',pointerAt);
+for(const ev of ['pointerleave','pointercancel'])ocv.addEventListener(ev,()=>{S.pointer[2]=0;S.ovDirty=true});
+
+/* ---------- sources ---------- */
+const SRC=[['Browser kernel',COMPUTE_WGSL,'Compute shader running on this page (field.wgsl). Interleaved 32-byte particles.'],['Render pass',RENDER_WGSL,'Instanced quads read straight from the storage buffer; additive blend.'],['ComputeHost kernel',$('s-flow').textContent,'scenes/compute-field/flow.wgsl: fixed-step version for native hosts; no waves over time, no pointer.'],['field.x3d',$('s-x3d').textContent,'Splat arrays elided. GaussianSplats and WGSL Script bindings are x3d.wgpu extensions, not portable X3D.'],['Native test',$('s-rs').textContent,'crates/x3d-render/tests/compute_field.rs: skips without a GPU, fails in CI without one.']];
+let tab=0;
+function showTab(i){tab=i;[...$('tabs').children].forEach((b,j)=>b.setAttribute('aria-selected',j===i));$('src').textContent=SRC[i][1];$('srcNote').textContent=SRC[i][2]}
+$('tabs').innerHTML=SRC.map((s,i)=>`<button role="tab" type="button">${s[0]}</button>`).join('');
+$('tabs').addEventListener('click',e=>{const i=[...$('tabs').children].indexOf(e.target);if(i>=0)showTab(i)});showTab(0);
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText(SRC[tab][1]);$('copy').textContent='Copied'}catch(e){$('copy').textContent='Copy blocked'}setTimeout(()=>$('copy').textContent='Copy',1400)};
+
+/* ---------- boot ---------- */
+cap('ctx',isSecureContext?'ok':'off',isSecureContext?'Secure context':'Not a secure context');
+(async()=>{try{await setupGPU()}catch(e){console.warn('Using illustrative CPU preview:',e);setupCPU(e.message||e)}
+ S.ovDirty=true;requestAnimationFrame(frame)})();
+}
+</script>
+</body></html>

@@ -1,0 +1,14 @@
+# Field Study: compute as a creative medium
+
+Serve the repository root over HTTP, for example `python3 -m http.server 8000`, then visit `/web/compute-lab/`. WebGPU requires a compatible browser and a secure context (localhost or HTTPS). The stage explicitly reports **WEBGPU ACTIVE** when compute is running, or **CPU PREVIEW** when it isn't; the latter is an illustrative Canvas 2D implementation, not GPU compute. The FPS is a CPU-observed frame rate, not a GPU timestamp. Pause, reset, adjust the three forces, and move your pointer over the field.
+
+## Two related implementations, not the same renderer
+
+* The browser lab is a standalone JavaScript/WebGPU demonstration inspired by this repository. A WGSL compute pass updates 16,384 particles in a storage buffer, then a render pass instances glowing quads directly from that buffer, without per-frame CPU readback. It does **not** load X3D or use the repository's Rust/WASM renderer. Its shader ABI is intentionally different from ComputeHost's: interleaved particles instead of separate flat arrays.
+* `scenes/compute-field/field.x3d` and `flow.wgsl` demonstrate the project's experimental **ComputeHost** Script/ROUTE ABI, using GaussianSplats position and velocity bindings. This is an x3d.wgpu extension, not standard portable X3D. The kernel is a simplified, fixed-step version of the field (no pointer or time-varying waves). It is provided for hosts that explicitly instantiate `ComputeHost`, resolve the script URL, and call `Scene::advance_with`. Merely loading the scene in the current browser viewer does not wire up ComputeHost or animate it. Native wgpu may run on Vulkan if selected and supported; the browser demo uses WebGPU and does not select Vulkan directly.
+
+## Architecture and limitations
+
+The browser dispatches ceil(N/64) workgroups, guards out-of-range invocations, and performs independent in-place updates (no particle reads another particle). A subsequent render pass in the same command buffer consumes the updated positions. Delta time is capped to avoid a huge step after a tab stall. Reset uses deterministic initial data. DPR is capped at 2, and the fallback is labeled honestly. Device loss requires a reload. FPS varies with screen size and GPU; 16K particles are a visual starting point, not a benchmark.
+
+For the native extension, load `flow.wgsl` relative to the X3D scene using the host's asset loader. `dt` is **per routed event**, not measured elapsed time. For deterministic results advance on a fixed-step clock. `ComputeHost` maintains separate GPU buffers; use its read/write-back APIs where the renderer needs CPU scene data. See `crates/x3d-render/tests/compute.rs` and `crates/x3d-render/src/compute.rs` for the established integration pattern, readback semantics and validation receipts. Do not treat arbitrary WGSL as trusted: host validation is not a sandbox or a resource quota.
