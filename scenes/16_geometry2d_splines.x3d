@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Full" version="4.0">
+  <head><meta name="description" content="Geometry2D (top: Rectangle2D, Disk2D ring, ArcClose2D pie and chord, TriangleSet2D; middle: Arc2D, Circle2D, Polyline2D, Polypoint2D) and the smooth interpolators: a ball on a closed SplinePositionInterpolator loop, eased by EaseInEaseOut, and a cone turned by a SquadOrientationInterpolator. On a TextureBackground."/></head>
+  <Scene>
+    <Viewpoint position="0 0 9" description="Flat shapes"/>
+    <NavigationInfo headlight="false"/>
+    <TextureBackground skyColor="0.1 0.12 0.16"/>
+    <DirectionalLight direction="-0.3 -0.5 -1"/>
+
+    <Transform translation="-4 1.8 0"><Shape><Appearance><Material diffuseColor="0.9 0.5 0.2"/></Appearance><Rectangle2D size="1.4 1"/></Shape></Transform>
+    <Transform translation="-2 1.8 0"><Shape><Appearance><Material diffuseColor="0.3 0.7 0.9"/></Appearance><Disk2D innerRadius="0.35" outerRadius="0.7"/></Shape></Transform>
+    <Transform translation="0 1.8 0"><Shape><Appearance><Material diffuseColor="0.9 0.8 0.2"/></Appearance><ArcClose2D radius="0.7" startAngle="0.6" endAngle="5.7" closureType="PIE"/></Shape></Transform>
+    <Transform translation="2 1.8 0"><Shape><Appearance><Material diffuseColor="0.6 0.9 0.4"/></Appearance><ArcClose2D radius="0.7" startAngle="0.3" endAngle="3.6" closureType="CHORD"/></Shape></Transform>
+    <Transform translation="4 1.8 0"><Shape><Appearance><Material diffuseColor="0.9 0.4 0.7"/></Appearance><TriangleSet2D vertices="-0.7 -0.5 0.7 -0.5 0 0.6"/></Shape></Transform>
+
+    <Transform translation="-4 0 0"><Shape><Appearance><Material emissiveColor="1 0.6 0.3"/></Appearance><Arc2D radius="0.6" startAngle="0" endAngle="4"/></Shape></Transform>
+    <Transform translation="-2 0 0"><Shape><Appearance><Material emissiveColor="0.4 0.8 1"/></Appearance><Circle2D radius="0.6"/></Shape></Transform>
+    <Transform translation="0 0 0"><Shape><Appearance><Material emissiveColor="1 0.9 0.3"/></Appearance><Polyline2D lineSegments="-0.7 -0.5 -0.3 0.5 0 -0.2 0.3 0.5 0.7 -0.5"/></Shape></Transform>
+    <Transform translation="2 0 0"><Shape><Appearance><Material emissiveColor="0.6 1 0.5"/><LineProperties linewidthScaleFactor="4"/></Appearance><Polypoint2D point="-0.6 0 -0.3 0.4 0 -0.4 0.3 0.4 0.6 0"/></Shape></Transform>
+
+    <Transform translation="0 -1.9 0">
+      <Shape><Appearance><Material emissiveColor="0.25 0.25 0.3"/></Appearance>
+        <Polyline2D lineSegments="-3 0 -1.5 0.8 0 0 1.5 -0.8 3 0 1.5 0.8 0 0 -1.5 -0.8 -3 0"/></Shape>
+      <Transform DEF="Ball" translation="-3 0 0"><Shape><Appearance><Material diffuseColor="1 0.3 0.2"/></Appearance><Sphere radius="0.25"/></Shape></Transform>
+    </Transform>
+    <Transform translation="4.2 -1.9 0"><Transform DEF="Top"><Shape><Appearance><Material diffuseColor="0.7 0.6 1"/></Appearance><Cone bottomRadius="0.35" height="0.9"/></Shape></Transform></Transform>
+
+    <TimeSensor DEF="Clock" cycleInterval="6" loop="true"/>
+    <EaseInEaseOut DEF="Ease" key="0 0.5 1" easeInEaseOut="0 0.4 0.4 0.4 0.4 0"/>
+    <SplinePositionInterpolator DEF="Path" closed="true" key="0 0.125 0.25 0.375 0.5 0.625 0.75 0.875 1"
+      keyValue="-3 0 0 -1.5 0.8 0 0 0 0 1.5 -0.8 0 3 0 0 1.5 0.8 0 0 0 0 -1.5 -0.8 0 -3 0 0"/>
+    <SquadOrientationInterpolator DEF="Turn" key="0 0.33 0.66 1" keyValue="0 0 1 0 1 0 0 1.2 0 0 1 -1 0 1 0 6.28"/>
+    <ROUTE fromNode="Clock" fromField="fraction_changed" toNode="Ease" toField="set_fraction"/>
+    <ROUTE fromNode="Ease" fromField="modifiedFraction_changed" toNode="Path" toField="set_fraction"/>
+    <ROUTE fromNode="Path" fromField="value_changed" toNode="Ball" toField="set_translation"/>
+    <ROUTE fromNode="Clock" fromField="fraction_changed" toNode="Turn" toField="set_fraction"/>
+    <ROUTE fromNode="Turn" fromField="value_changed" toNode="Top" toField="set_rotation"/>
+  </Scene>
+</X3D>

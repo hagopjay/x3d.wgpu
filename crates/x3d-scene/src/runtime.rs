@@ -237,6 +237,15 @@ pub enum Behaviour {
         collection: u32,
         body: u32,
     },
+    /// SplinePositionInterpolator(2D) / SplineScalarInterpolator: Hermite splines.
+    Spline(Box<crate::interp::Spline>),
+    /// SquadOrientationInterpolator.
+    Squad(Box<crate::interp::Squad>),
+    /// EaseInEaseOut: `set_fraction` → `modifiedFraction_changed`.
+    Ease {
+        key: Vec<f32>,
+        ease: Vec<Vec2>,
+    },
     BooleanFilter,
     BooleanToggle {
         state: bool,
@@ -1075,6 +1084,29 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64) -> Vec<(&'static 
         Behaviour::Follower(f) => f.receive(field, v, now),
         Behaviour::Interpolator { key, values } => match (field, v.float()) {
             ("fraction", Some(f)) => interpolate(key, values, f).map(|v| ("value", v)).into_iter().collect(),
+            _ => Vec::new(),
+        },
+        Behaviour::Spline(sp) => match (field, v.float()) {
+            ("fraction", Some(f)) => sp
+                .at(f)
+                .map(|x| {
+                    let out = match sp.dims {
+                        1 => Value::Float(x.x),
+                        2 => Value::Vec2(x.truncate().truncate()),
+                        _ => Value::Vec3(x.truncate()),
+                    };
+                    ("value", out)
+                })
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        },
+        Behaviour::Squad(sq) => match (field, v.float()) {
+            ("fraction", Some(f)) => sq.at(f).map(|q| ("value", Value::Rotation(q))).into_iter().collect(),
+            _ => Vec::new(),
+        },
+        Behaviour::Ease { key, ease } => match (field, v.float()) {
+            ("fraction", Some(f)) => vec![("modifiedFraction", Value::Float(crate::interp::ease(key, ease, f)))],
             _ => Vec::new(),
         },
         Behaviour::BooleanFilter => match (field, v.boolean()) {

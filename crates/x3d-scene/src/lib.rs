@@ -30,6 +30,8 @@ pub mod error;
 pub mod fields;
 pub mod follow;
 pub mod geometry;
+pub mod geometry2d;
+pub mod interp;
 pub mod net;
 mod parse;
 pub mod physics;
