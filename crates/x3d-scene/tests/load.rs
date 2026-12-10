@@ -110,12 +110,12 @@ fn navigation_info_and_viewpoint() {
 
 #[test]
 fn unsupported_nodes_are_reported_not_dropped_silently() {
-    let s = parse_str(&x3d("<Shape><Text string='\"hi\"'/></Shape>
+    let s = parse_str(&x3d("<Shape><NurbsCurve controlPoint='0 0 0 1 1 0'/></Shape>
          <TouchSensor DEF='Touch'/><TimeSensor DEF='Clock'/>
          <ROUTE fromNode='Touch' fromField='touchTime' toNode='Clock' toField='set_startTime'/>
          <Shape><Appearance><ImageTexture url='\"a.png\"'/><Material/></Appearance><Box/></Shape>"))
     .unwrap();
-    assert_eq!(s.report.unsupported.get("Text"), Some(&1));
+    assert_eq!(s.report.unsupported.get("NurbsCurve"), Some(&1));
     // A ROUTEd TouchSensor runs (picked by `Scene::pointer`): neither approximated nor ignored.
     assert!(!s.report.approximated.keys().any(|k| k.starts_with("TouchSensor")), "{:?}", s.report.approximated);
     assert!(!s.report.ignored.keys().any(|k| k.starts_with("TouchSensor")), "{:?}", s.report.ignored);

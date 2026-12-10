@@ -899,6 +899,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             "TriangleSet2D" => geometry2d::triangle_set(&g.field_or::<Vec<Vec2>>("vertices", Vec::new())?),
             "Polyline2D" => geometry2d::polyline(&g.field_or::<Vec<Vec2>>("lineSegments", Vec::new())?),
             "Polypoint2D" => geometry2d::polypoint(&g.field_or::<Vec<Vec2>>("point", Vec::new())?),
+            "Text" => self.text_layout(g)?.mesh(false),
             "PointSet" => {
                 let points = self.points(g)?;
                 let colors = self.colors(g)?;
@@ -910,13 +911,42 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
         };
         if mesh.topology == Topology::Triangles {
-            // Geometry2D's filled shapes are two-sided unless told otherwise.
-            let two_d = g.name().ends_with("2D");
+            // Geometry2D's filled shapes and Text are two-sided unless told otherwise.
+            let two_d = g.name().ends_with("2D") || g.name() == "Text";
             mesh.solid = g.field_or("solid", !two_d)?;
         }
         mesh.rgba_colors = self.child(g, &["ColorRGBA"])?.is_some();
         mesh.label = g.label();
         Ok(Some(mesh))
+    }
+
+    /// A Text's strings and its FontStyle (or ScreenFontStyle).
+    fn text_layout(&mut self, g: Node<'a, 'i>) -> Result<crate::text::TextLayout> {
+        use crate::text::{FontStyle, TextLayout};
+        let mut style = FontStyle::default();
+        if let Some(fs) = self.child(g, &["FontStyle", "ScreenFontStyle"])? {
+            style.size = if fs.has_tag_name("ScreenFontStyle") {
+                self.scene.report.approximated("ScreenFontStyle (drawn in the scene at 1 unit per 12 points)");
+                fs.field_or("pointSize", 12.0f32)? / 12.0
+            } else {
+                fs.field_or("size", 1.0f32)?
+            };
+            style.spacing = fs.field_or("spacing", 1.0f32)?;
+            style.horizontal = fs.field_or("horizontal", true)?;
+            style.left_to_right = fs.field_or("leftToRight", true)?;
+            style.top_to_bottom = fs.field_or("topToBottom", true)?;
+            let family: Vec<String> = fs.field_or("family", vec!["SERIF".to_owned()])?;
+            let justify: Vec<String> = fs.field_or("justify", vec!["BEGIN".to_owned()])?;
+            // SFString: bare in XML (`style='BOLD'`), sometimes quoted.
+            let st = fs.attribute("style").unwrap_or("PLAIN").trim().trim_matches('"').to_owned();
+            style = style.with_names(&family, &st, &justify);
+        }
+        Ok(TextLayout {
+            strings: g.field_or("string", Vec::new())?,
+            length: g.field_or("length", Vec::new())?,
+            max_extent: g.field_or("maxExtent", 0.0f32)?,
+            style,
+        })
     }
 
     fn points(&self, g: Node<'a, 'i>) -> Result<Vec<Vec3>> {
@@ -2631,6 +2661,33 @@ impl<'a, 'i> Loader<'a, 'i> {
                         generation: 0,
                     });
                     AnimNode::Target(Target::Coordinate(self.scene.morphs.len() as u32 - 1))
+                }
+                // A Text whose `string` changes: drawn from a fixed-size vertex buffer, rewritten in place.
+                "Text" => {
+                    let layout = self.text_layout(n).ok()?;
+                    let old = self.mesh_for(n).ok()??;
+                    let capacity = (layout.fill().1.len() * 2).max(2048);
+                    let mut mesh = layout.fixed_mesh(capacity, old.solid);
+                    mesh.label = old.label.clone();
+                    let mesh = Arc::new(mesh);
+                    for d in &mut self.scene.draws {
+                        if Arc::ptr_eq(&d.mesh, &old) {
+                            d.mesh = Arc::clone(&mesh);
+                        }
+                    }
+                    self.meshes.insert(n.id(), Some(Arc::clone(&mesh)));
+                    self.scene.morphs.push(crate::scene::Morph {
+                        def: def.to_owned(),
+                        vertices: mesh.vertices.clone(),
+                        mesh,
+                        polys: crate::geometry::Polygons::default(),
+                        key: Vec::new(),
+                        rows: Vec::new(),
+                        points: Vec::new(),
+                        generation: 0,
+                    });
+                    let morph = self.scene.morphs.len() as u32 - 1;
+                    AnimNode::Target(Target::Text { morph, layout: Box::new(layout), capacity: capacity as u32 })
                 }
                 "ComposedShader" => {
                     let id = *self.shader_ids.get(&n.id())?;

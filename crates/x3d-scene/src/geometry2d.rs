@@ -35,7 +35,7 @@ fn line_strip(points: &[Vec2]) -> Mesh {
 }
 
 /// Flat triangles facing +Z, texture coordinates from the square `lo`..`hi`.
-fn flat(points: &[Vec2], triangles: &[[u32; 3]], lo: Vec2, hi: Vec2) -> Mesh {
+pub(crate) fn flat(points: &[Vec2], triangles: &[[u32; 3]], lo: Vec2, hi: Vec2) -> Mesh {
     let size = (hi - lo).max(Vec2::splat(1e-12));
     let vertices = points
         .iter()

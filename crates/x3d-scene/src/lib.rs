@@ -52,6 +52,7 @@ pub mod sound;
 #[cfg(feature = "gzip")]
 pub mod spz;
 pub mod support;
+pub mod text;
 
 // 🦀 Re-exports: users write `x3d_scene::Scene`, not `x3d_scene::scene::Scene`.
 pub use error::{Error, Result};
