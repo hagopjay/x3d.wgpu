@@ -698,6 +698,15 @@ impl<'a, 'i> Loader<'a, 'i> {
                     if let Some(&r) = avatar.first() {
                         self.avatar_radius = r.max(0.0);
                     }
+                    let nav = &mut self.scene.navigation;
+                    for (slot, v) in nav.avatar.iter_mut().zip(&avatar) {
+                        *slot = v.max(0.0);
+                    }
+                    nav.speed = n.field_or("speed", 1.0f32)?.max(0.0);
+                    let types: Vec<String> = n.field_or("type", Vec::new())?;
+                    if !types.is_empty() {
+                        nav.types = types.iter().map(|t| t.to_ascii_uppercase()).collect();
+                    }
                 }
                 Ok(())
             }

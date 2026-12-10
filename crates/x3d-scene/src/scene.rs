@@ -734,6 +734,8 @@ pub struct Scene {
     pub environment: Option<Environment>,
     /// NavigationInfo `headlight` (true unless a scene turns it off).
     pub headlight: bool,
+    /// The first NavigationInfo's `type`, `speed` and `avatarSize`.
+    pub navigation: crate::navigate::Navigation,
     pub report: Report,
     /// How many LOD nodes the draws' `LodTag`s refer to.
     pub lod_groups: u32,

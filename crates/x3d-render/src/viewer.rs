@@ -23,6 +23,7 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
+use x3d_scene::navigate::{Mode, Steer, Walker};
 use x3d_scene::{LoadOptions, Scene};
 
 use crate::budget::Profile;
@@ -40,6 +41,7 @@ B      back-face culling   L  lines               P  points
 + / -  exposure             [ / ]  thinner/thicker lines and points    Space  pause/run animation
 T      tone map (off · ACES · AgX)   G  bloom (glow)   O  sun shadows
 S      save screenshot     F5 reload              Esc quit
+N      navigation: examine · walk · fly (arrows move and turn, PgUp/PgDn fly up/down, drag to look)
 (a scene with a KeySensor or StringSensor gets every key but Esc)";
 
 /// A window key as an X3D KeySensor / StringSensor key.
@@ -221,6 +223,30 @@ struct Input {
     pressed_at: Option<(f64, f64)>,
     /// What the window title says about the Anchor under the cursor ("" for none).
     hover: String,
+    /// WALK / FLY navigation: the first-person viewer, the keys held, when it last moved, and
+    /// the camera it last set (another one means Tab or R moved the camera: start from there).
+    walker: Option<Walker>,
+    steer: Steer,
+    stepped_at: Option<Instant>,
+    walk_camera: Option<OrbitCamera>,
+}
+
+/// The orbit camera that shows what a walker sees.
+fn walk_camera(cam: &OrbitCamera, w: &Walker) -> OrbitCamera {
+    OrbitCamera { target: w.eye + w.forward(), distance: 1.0, yaw: w.yaw, pitch: -w.pitch, ..*cam }
+}
+
+/// Held keys that steer a walker: (forward, turn, up) for the key.
+fn steer_of(key: &Key) -> Option<(f32, f32, f32)> {
+    match key {
+        Key::Named(NamedKey::ArrowUp) => Some((1.0, 0.0, 0.0)),
+        Key::Named(NamedKey::ArrowDown) => Some((-1.0, 0.0, 0.0)),
+        Key::Named(NamedKey::ArrowLeft) => Some((0.0, 1.0, 0.0)),
+        Key::Named(NamedKey::ArrowRight) => Some((0.0, -1.0, 0.0)),
+        Key::Named(NamedKey::PageUp) => Some((0.0, 0.0, 1.0)),
+        Key::Named(NamedKey::PageDown) => Some((0.0, 0.0, -1.0)),
+        _ => None,
+    }
 }
 
 /// The Anchor under the cursor, if any.
@@ -310,6 +336,8 @@ impl App {
         self.scene.advance(0.0);
         renderer.set_scene(&self.scene);
         let camera = camera_for(&self.scene, None);
+        let mode = self.scene.navigation.mode();
+        let walker = (mode != Mode::Examine).then(|| Walker::new(camera.eye(), camera.forward(), mode));
         Ok(State {
             window,
             surface,
@@ -319,7 +347,7 @@ impl App {
             camera,
             settings: self.opts.settings,
             viewpoint: 0,
-            input: Input::default(),
+            input: Input { walker, ..Input::default() },
             frames: 0,
             title_updated: Instant::now() - Duration::from_secs(1),
             last_cpu_ms: 0.0,
@@ -455,6 +483,23 @@ impl App {
                 "l" => s.settings.show_lines = !s.settings.show_lines,
                 "p" => s.settings.show_points = !s.settings.show_points,
                 "f" => s.camera = OrbitCamera::framing(self.scene.bounds()),
+                "n" => {
+                    // Examine, then walk, then fly, then examine again.
+                    let next = match s.input.walker.map(|w| w.mode) {
+                        None => Some(Mode::Walk),
+                        Some(Mode::Walk) => Some(Mode::Fly),
+                        Some(_) => None,
+                    };
+                    s.input.walker = next.map(|m| Walker::new(s.camera.eye(), s.camera.forward(), m));
+                    s.input.walk_camera = None;
+                    s.input.steer = Steer::default();
+                    let name = match next {
+                        None => "examine",
+                        Some(Mode::Walk) => "walk",
+                        Some(_) => "fly",
+                    };
+                    println!("navigation: {name}");
+                }
                 "r" => {
                     s.viewpoint = 0;
                     s.camera = camera_for(&self.scene, None);
@@ -622,6 +667,25 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
+            // Walking or flying: the arrows (and Page Up / Down) steer while held.
+            WindowEvent::KeyboardInput { event, .. }
+                if self.state.as_ref().is_some_and(|s| s.input.walker.is_some())
+                    && steer_of(&event.logical_key).is_some() =>
+            {
+                if let (Some(s), Some((f, t, u))) = (&mut self.state, steer_of(&event.logical_key)) {
+                    let k = if event.state == ElementState::Pressed { 1.0 } else { 0.0 };
+                    if f != 0.0 {
+                        s.input.steer.forward = f * k;
+                    }
+                    if t != 0.0 {
+                        s.input.steer.turn = t * 1.5 * k;
+                    }
+                    if u != 0.0 {
+                        s.input.steer.up = u * k;
+                    }
+                    s.window.request_redraw();
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat => {
                 self.key(&event.logical_key, event_loop);
             }
@@ -659,6 +723,14 @@ impl ApplicationHandler<UserEvent> for App {
                         let (dx, dy) = ((p.0 - x) as f32, (p.1 - y) as f32);
                         if s.input.sensing {
                             // The sensor holding the pointer gets the motion (below).
+                        } else if s.input.orbiting && s.input.walker.is_some() {
+                            // Walking: drag to look around.
+                            if let Some(w) = &mut s.input.walker {
+                                w.look(dx * 0.004, -dy * 0.004);
+                                s.camera = walk_camera(&s.camera, w);
+                                s.input.walk_camera = Some(s.camera);
+                            }
+                            s.window.request_redraw();
                         } else if s.input.orbiting {
                             s.camera.orbit(dx, dy);
                             s.window.request_redraw();
@@ -697,7 +769,15 @@ impl ApplicationHandler<UserEvent> for App {
                         MouseScrollDelta::LineDelta(_, y) => y,
                         MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                     };
-                    s.camera.zoom(steps);
+                    if let Some(w) = &mut s.input.walker {
+                        // Walking: the wheel takes a step forward or back.
+                        let ahead = Steer { forward: steps.signum(), ..Steer::default() };
+                        w.step(&self.scene, ahead, 0.25 * steps.abs());
+                        s.camera = walk_camera(&s.camera, w);
+                        s.input.walk_camera = Some(s.camera);
+                    } else {
+                        s.camera.zoom(steps);
+                    }
                     s.window.request_redraw();
                 }
             }
@@ -728,6 +808,21 @@ impl ApplicationHandler<UserEvent> for App {
                 let t = s.clock.now();
                 let physics = self.physics.get_or_insert_with(|| x3d_physics::Physics::new(&self.scene));
                 let animated = !self.scene.animation.is_empty() || !physics.is_empty();
+                // Walking or flying: move by the keys held since the last frame.
+                let mut walking = false;
+                if let Some(w) = &mut s.input.walker {
+                    if s.input.walk_camera != Some(s.camera) {
+                        *w = Walker::new(s.camera.eye(), s.camera.forward(), w.mode);
+                    }
+                    let now = Instant::now();
+                    let dt = s.input.stepped_at.map_or(0.0, |t| (now - t).as_secs_f32()).min(0.1);
+                    let stepped = w.step(&self.scene, s.input.steer, dt);
+                    s.camera = walk_camera(&s.camera, w);
+                    s.input.walk_camera = Some(s.camera);
+                    let falling = w.mode == Mode::Walk && !stepped.grounded && w.fall > 0.0;
+                    walking = s.input.steer != Steer::default() || falling;
+                    s.input.stepped_at = walking.then_some(now);
+                }
                 if !animated && self.scene.follows_viewer() {
                     // Nothing runs, but Billboards follow the camera.
                     let aspect = s.config.width as f32 / s.config.height.max(1) as f32;
@@ -758,7 +853,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 s.draw(&name, &stats_line);
                 // Keep frames coming while something moves (Wait would stall otherwise).
-                if animated && matches!(s.clock, Clock::Running { .. }) {
+                if walking || animated && matches!(s.clock, Clock::Running { .. }) {
                     s.window.request_redraw();
                 }
 
