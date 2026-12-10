@@ -603,6 +603,10 @@ pub struct Background {
     pub ground_colors: Vec<Vec3>,
     pub ground_angles: Vec<f32>,
     pub transparency: f32,
+    /// The panorama at infinity, in the GPU's cube-face order (+X −X +Y −Y +Z −Z, as [`CubeMap`]): Background
+    /// `rightUrl`…`frontUrl`, or TextureBackground's textures. A missing face (or the clear parts of an image)
+    /// shows the sky and ground colours behind it.
+    pub panorama: [Option<TextureRef>; 6],
 }
 
 impl Default for Background {
@@ -613,12 +617,18 @@ impl Default for Background {
             ground_colors: vec![],
             ground_angles: vec![],
             transparency: 0.0,
+            panorama: Default::default(),
         }
     }
 }
 
 impl Background {
     /// A single clear colour (the zenith). Gradients are a LEARNING.md quest!
+    /// One colour everywhere, no picture: a clear does it all, no sky pass needed.
+    pub fn is_plain(&self) -> bool {
+        self.sky_colors.len() <= 1 && self.ground_colors.is_empty() && self.panorama.iter().all(Option::is_none)
+    }
+
     pub fn clear_color(&self) -> Vec4 {
         let c = self.sky_colors.first().copied().unwrap_or(Vec3::ZERO);
         c.extend(1.0 - self.transparency)

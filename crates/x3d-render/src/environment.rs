@@ -84,7 +84,7 @@ impl Cube {
     }
 }
 
-fn open(t: &TextureRef) -> Result<image::RgbaImage, String> {
+pub(crate) fn open(t: &TextureRef) -> Result<image::RgbaImage, String> {
     let img = match &t.inline {
         Some(bytes) => image::load_from_memory(bytes),
         None => image::open(&t.path),
