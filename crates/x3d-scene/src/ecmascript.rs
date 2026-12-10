@@ -19,8 +19,11 @@
 //! there, in the same cascade, as `directOutput` does. Readable: Transform, Material, lights, Switch,
 //! TextureTransform, Coordinate, Text and TimeSensor fields (see [`crate::access`]).
 //!
-//! Not yet: `Browser.createX3DFromString` and friends, adding or removing children through a node,
-//! `prepareEvents`, `shutdown`.
+//! `Browser.createX3DFromString`, `addChildren` / `removeChildren` / `children` on a Transform it holds and
+//! `Browser.currentScene.addRootNode` / `removeRootNode` change the scene graph (see [`crate::browser`]);
+//! `Browser.currentTime` is the timestamp of the event being handled.
+//!
+//! Not yet: `createX3DFromURL`, `createNode`, `prepareEvents`, `shutdown`.
 //!
 //! 🦀 A runaway loop is stopped by Boa's loop-iteration limit, and its error is logged like any other.
 
@@ -76,13 +79,23 @@ pub struct JsHost {
     pending_direct: Vec<(u32, String, Out)>,
     /// What Scripts printed, and their errors, one line each, oldest first (the last [`LOG_LINES`]).
     pub log: Vec<String>,
+    /// Scenes created and children added or removed outside a cascade (from `initialize`).
+    pending_created: Vec<String>,
+    pending_structure: Vec<crate::browser::StructEdit>,
 }
 
 impl JsHost {
     /// Load every ECMAScript Script of `scene` and run its `initialize()`. `load` reads a `.js` url
     /// (relative to the scene) when the code is not inline; `|_| None` for none.
     pub fn new(scene: &Scene, mut load: impl FnMut(&str) -> Option<Vec<u8>>) -> Self {
-        let mut host = Self { guests: Vec::new(), pending: Vec::new(), pending_direct: Vec::new(), log: Vec::new() };
+        let mut host = Self {
+            guests: Vec::new(),
+            pending: Vec::new(),
+            pending_direct: Vec::new(),
+            log: Vec::new(),
+            pending_created: Vec::new(),
+            pending_structure: Vec::new(),
+        };
         for decl in scene.scripts.iter().filter(|d| d.is_ecmascript()) {
             let code = decl.source.clone().or_else(|| {
                 let url = decl.js_url()?;
@@ -139,9 +152,13 @@ impl JsHost {
                 continue;
             }
             snapshot(&mut guest, scene, nodes, &Pool::default());
+            created_base(&mut guest, scene.created.len() + host.pending_created.len());
             let sent =
                 call(&mut guest.ctx, "__x3d_lifecycle", &[JsString::from("initialize").into(), LOAD_TIME.into()]);
             host.drain_prints(&mut guest);
+            let (created, structure) = structure_taken(&mut guest);
+            host.pending_created.extend(created);
+            host.pending_structure.extend(structure);
             host.pending_direct.extend(direct_writes(&mut guest));
             match sent {
                 Ok(v) => {
@@ -360,6 +377,39 @@ fn direct_writes(g: &mut Guest) -> Vec<(u32, String, Out)> {
     out
 }
 
+/// Tell the script where the scenes it creates next will go in [`Scene::created`].
+fn created_base(g: &mut Guest, base: usize) {
+    let _ = g.ctx.eval(Source::from_bytes(format!("__x3d_created_base = {base};").as_bytes()));
+}
+
+/// The scenes the script created this call (X3D texts) and the children it added or removed.
+fn structure_taken(g: &mut Guest) -> (Vec<String>, Vec<crate::browser::StructEdit>) {
+    use crate::browser::{Op, StructEdit};
+    let Ok(v) = call(&mut g.ctx, "__x3d_struct_take", &[]) else { return (Vec::new(), Vec::new()) };
+    let both = array(&mut g.ctx, &v);
+    let [texts, edits] = &both[..] else { return (Vec::new(), Vec::new()) };
+    let texts =
+        array(&mut g.ctx, texts).iter().filter_map(|t| t.as_string().map(|s| s.to_std_string_escaped())).collect();
+    let mut out = Vec::new();
+    for e in array(&mut g.ctx, edits) {
+        let parts = array(&mut g.ctx, &e);
+        let [parent, op, created] = &parts[..] else { continue };
+        let parent = parent.as_number().filter(|&p| p >= 0.0).map(|p| p as u32);
+        if parent.is_some_and(|p| !g.refs.contains(&p)) {
+            continue;
+        }
+        let op = match op.as_number() {
+            Some(0.0) => Op::Remove,
+            Some(2.0) => Op::Replace,
+            _ => Op::Add,
+        };
+        let created =
+            array(&mut g.ctx, created).iter().filter_map(boa_engine::JsValue::as_number).map(|k| k as u32).collect();
+        out.push(StructEdit { parent, op, created });
+    }
+    (texts, out)
+}
+
 /// Call global function `name`.
 fn call(ctx: &mut Context, name: &str, args: &[JsValue]) -> boa_engine::JsResult<JsValue> {
     let f = ctx.global_object().get(JsString::from(name), ctx)?;
@@ -496,11 +546,13 @@ impl ScriptHost for JsHost {
     fn event(&mut self, node: u32, field: &str, value: Value, now: f64) -> Vec<(String, Value)> {
         let scene = Scene::default();
         let mut pool = Pool::default();
-        let mut ctx = EventCtx { pool: &mut pool, scene: &scene, nodes: &[], direct: Vec::new() };
+        let mut ctx = EventCtx::new(&mut pool, &scene, &[], 0);
         self.event_with(node, field, value, now, &mut ctx)
     }
 
     fn take_pending_with(&mut self, ctx: &mut EventCtx<'_>) -> Vec<(u32, String, Value)> {
+        ctx.created.append(&mut self.pending_created);
+        ctx.structure.append(&mut self.pending_structure);
         for (n, f, o) in std::mem::take(&mut self.pending_direct) {
             let v = resolve(o, ctx.pool);
             ctx.direct.push((n, f, v));
@@ -529,6 +581,7 @@ impl ScriptHost for JsHost {
             None => self.note(&g.def, &format!("event to {wanted} dropped: not an input field")),
             Some(name) => {
                 snapshot(&mut g, ctx.scene, ctx.nodes, ctx.pool);
+                created_base(&mut g, ctx.created_base + ctx.created.len());
                 let raw = to_js(value, ctx.pool, &mut g.ctx);
                 let sent = call(&mut g.ctx, "__x3d_event", &[JsString::from(name.as_str()).into(), raw, now.into()]);
                 self.drain_prints(&mut g);
@@ -542,6 +595,9 @@ impl ScriptHost for JsHost {
                     let v = resolve(o, ctx.pool);
                     ctx.direct.push((n, f, v));
                 }
+                let (created, structure) = structure_taken(&mut g);
+                ctx.created.extend(created);
+                ctx.structure.extend(structure);
             }
         }
         // Put it back where it was (the order of guests is load order).

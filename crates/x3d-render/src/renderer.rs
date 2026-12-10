@@ -957,6 +957,10 @@ impl Renderer {
     /// Follow an animated scene: call after [`Scene::advance`] with what it
     /// changed. Cheap when nothing did.
     pub fn update(&mut self, scene: &Scene, changes: &Changes) {
+        // A Script added children: new draws, so everything is uploaded again (textures stay cached).
+        if changes.scene {
+            self.set_scene(scene);
+        }
         if changes.transforms || changes.materials {
             self.write_draw_uniforms(scene);
         }

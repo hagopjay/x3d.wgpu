@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile='Immersive' version='4.0'>
+  <head>
+    <component name='Scripting' level='1'/>
+    <meta name='description' content='Script Browser services: a Script grows a spiral of flowers with Browser.createX3DFromString and addChildren (each flower brings its own TimeSensor and ROUTEs, so it spins), then picks them again with removeChildren, oldest first, and lets them grow back. Browser.currentTime paces it. Run it with x3d-view view or render --time 4.'/>
+  </head>
+  <Scene>
+    <WorldInfo title='33 Script Browser'/>
+    <NavigationInfo headlight='true'/>
+    <Viewpoint description='Garden' position='0 4.2 6' orientation='1 0 0 -0.6'/>
+    <Background skyColor='0.1 0.12 0.1'/>
+    <DirectionalLight direction='-0.3 -1 -0.5' intensity='0.6'/>
+    <Shape><Appearance><Material diffuseColor='0.25 0.18 0.1'/></Appearance><Cylinder radius='3.2' height='0.1'/></Shape>
+    <!-- The bed the Script plants into, slowly turning. -->
+    <Transform DEF='Bed' translation='0 0.05 0'>
+      <Shape><Appearance><Material diffuseColor='0.9 0.8 0.3' emissiveColor='0.3 0.25 0'/></Appearance><Sphere radius='0.25'/></Shape>
+    </Transform>
+    <TimeSensor DEF='Slow' cycleInterval='30' loop='true'/>
+    <OrientationInterpolator DEF='Turn' key='0 0.5 1' keyValue='0 1 0 0, 0 1 0 3.1416, 0 1 0 6.2832'/>
+    <ROUTE fromNode='Slow' fromField='fraction_changed' toNode='Turn' toField='set_fraction'/>
+    <ROUTE fromNode='Turn' fromField='value_changed' toNode='Bed' toField='set_rotation'/>
+
+    <TimeSensor DEF='Tick' cycleInterval='0.1' loop='true'/>
+    <Script DEF='Gardener'>
+      <field name='set_time' type='SFTime' accessType='inputOnly'/>
+      <field name='bed' type='SFNode' accessType='initializeOnly'><Transform USE='Bed'/></field>
+      <![CDATA[ecmascript:
+        var flowers = [], started = -1, planted = 0, picked = 0;
+        var N = 12, EVERY = 0.3;
+        function flower(i) {
+          var a = i * 2.39996, r = 0.55 + 0.19 * i;
+          var x = (r * Math.cos(a)).toFixed(3), z = (r * Math.sin(a)).toFixed(3);
+          var hue = i / N;
+          var c = new SFColor(0, 0, 0); c.setHSV(hue * 6.2832, 0.75, 0.95);
+          var col = c.r.toFixed(3) + ' ' + c.g.toFixed(3) + ' ' + c.b.toFixed(3);
+          var h = (0.5 + 0.08 * (i % 5)).toFixed(3);
+          return Browser.createX3DFromString(
+            "<Transform translation='" + x + " 0 " + z + "'>" +
+            "  <Transform translation='0 " + (h / 2) + " 0'><Shape><Appearance><Material diffuseColor='0.2 0.6 0.2'/></Appearance>" +
+            "    <Cylinder radius='0.025' height='" + h + "'/></Shape></Transform>" +
+            "  <Transform DEF='Head' translation='0 " + h + " 0'>" +
+            "    <Shape><Appearance><Material diffuseColor='" + col + "'/></Appearance><Cone bottomRadius='0.16' height='0.12'/></Shape>" +
+            "    <Transform translation='0 0.06 0'><Shape><Appearance><Material diffuseColor='1 0.9 0.3'/></Appearance><Sphere radius='0.05'/></Shape></Transform>" +
+            "  </Transform>" +
+            "</Transform>" +
+            "<TimeSensor DEF='T' cycleInterval='" + (2 + i % 3) + "' loop='true'/>" +
+            "<OrientationInterpolator DEF='O' key='0 0.5 1' keyValue='0 1 0 0, 0 1 0 3.1416, 0 1 0 6.2832'/>" +
+            "<ROUTE fromNode='T' fromField='fraction_changed' toNode='O' toField='set_fraction'/>" +
+            "<ROUTE fromNode='O' fromField='value_changed' toNode='Head' toField='set_rotation'/>");
+        }
+        function set_time(t) {
+          if (started < 0) started = Browser.currentTime;
+          var due = Math.floor((Browser.currentTime - started) / EVERY);
+          while (planted + picked < due) {
+            if (planted < N) {
+              flowers.push(flower(planted));
+              bed.addChildren = flowers[planted].rootNodes;
+              planted++;
+            } else {
+              // A full bed: pick the oldest still standing, then let it grow back.
+              var k = picked % N;
+              if (Math.floor(picked / N) % 2 == 0) bed.removeChildren = flowers[k].rootNodes;
+              else bed.addChildren = flowers[k].rootNodes;
+              picked++;
+            }
+          }
+        }
+      ]]>
+    </Script>
+    <ROUTE fromNode='Tick' fromField='time' toNode='Gardener' toField='set_time'/>
+  </Scene>
+</X3D>

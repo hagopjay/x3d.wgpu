@@ -222,7 +222,41 @@ const Browser = {
   getCurrentFrameRate() { return 60; },
   getWorldURL() { return ""; },
   setDescription(d) { this.description = d; },
+  // The event's timestamp while a Script runs (set by the host before each call).
+  currentTime: 0,
+  // A scene from X3D text: parsed by the host at the end of the cascade. Its rootNodes hold one node that
+  // stands for all of them (they are added and removed together).
+  createX3DFromString(text) {
+    const k = __x3d_created_base + __x3d_created.length;
+    __x3d_created.push(String(text));
+    const root = {
+      __x3d_created: k,
+      getNodeName: () => "",
+      getNodeTypeName: () => "X3DRootNodes",
+      getTypeName: () => "X3DRootNodes",
+      toString: () => "X3DRootNodes " + k,
+    };
+    return { rootNodes: MFNode.from([root]), getRootNodes() { return this.rootNodes; } };
+  },
+  currentScene: {
+    addRootNode(n) { __x3d_struct.push([-1, 1, __x3d_created_of(n)]); },
+    removeRootNode(n) { __x3d_struct.push([-1, 0, __x3d_created_of(n)]); },
+  },
 };
+
+let __x3d_created = []; // X3D texts handed to createX3DFromString this call
+let __x3d_created_base = 0; // where the first of them goes in the scene's list
+let __x3d_struct = []; // [parent id (-1: root), 1 add / 0 remove / 2 replace, [created index…]]
+const __x3d_created_of = (v) =>
+  (v instanceof Array ? Array.from(v) : [v]).filter((n) => n && n.__x3d_created !== undefined).map((n) => n.__x3d_created);
+
+// What this call created and changed: [texts, edits].
+function __x3d_struct_take() {
+  const out = [__x3d_created, __x3d_struct];
+  __x3d_created = [];
+  __x3d_struct = [];
+  return out;
+}
 const X3DConstants = {
   initializeOnly: 0, inputOnly: 1, outputOnly: 2, inputOutput: 3,
 };
@@ -357,6 +391,7 @@ const __x3d_call = (name, ...args) => {
 
 // An event arrives on field `name` at `time`.
 function __x3d_event(name, raw, time) {
+  Browser.currentTime = time;
   const f = __x3d_fields[name];
   if (!f) return [];
   const v = __x3d_wrap(f.ty, raw);
@@ -373,6 +408,7 @@ function __x3d_event(name, raw, time) {
 }
 
 function __x3d_lifecycle(name, time) {
+  Browser.currentTime = time;
   __x3d_call(name, time);
   return __x3d_collect();
 }
@@ -458,7 +494,13 @@ function __x3d_make_node(desc) {
     set(t, p, v) {
       if (typeof p !== "string") return false;
       const name = __x3d_norm(p);
-      if (name in kids) return true; // replacing children is not supported
+      // Children made by Browser.createX3DFromString go in and out (see browser.rs).
+      if (name === "addChildren" || name === "removeChildren" || name === "children") {
+        const op = name === "removeChildren" ? 0 : name === "children" ? 2 : 1;
+        if (desc.id >= 0) __x3d_struct.push([desc.id, op, __x3d_created_of(v)]);
+        return true;
+      }
+      if (name in kids) return true; // replacing loaded children is not supported
       const ty = desc.fields[name] ?? __x3d_guess(v);
       local[name] = v;
       if (desc.id >= 0 && ty) __x3d_direct.push([desc.id, name, ty, v]);

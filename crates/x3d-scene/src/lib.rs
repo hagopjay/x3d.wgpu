@@ -27,6 +27,7 @@
 
 // 🦀 Module tree: each `mod` is a file in src/. `pub mod` is part of the API.
 pub mod access;
+pub mod browser;
 pub mod cubemap;
 #[cfg(feature = "ecmascript")]
 pub mod ecmascript;

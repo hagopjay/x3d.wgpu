@@ -118,6 +118,19 @@ pub struct EventCtx<'a> {
     /// Events the Script sends straight into other nodes' fields (SFNode fields, `directOutput`):
     /// (event-graph node, field in normal form, value). Applied in the same cascade.
     pub direct: Vec<(u32, String, Value)>,
+    /// X3D the Script handed to `Browser.createX3DFromString`, in order; the first becomes
+    /// [`Scene::created`]`[created_base]`.
+    pub created: Vec<String>,
+    pub created_base: usize,
+    /// Children it added or removed (applied at the end of the cascade, see [`crate::browser`]).
+    pub structure: Vec<crate::browser::StructEdit>,
+}
+
+impl<'a> EventCtx<'a> {
+    /// A context with nothing sent yet; `created_base` is where the next created scene will go in [`Scene::created`].
+    pub fn new(pool: &'a mut Pool, scene: &'a Scene, nodes: &'a [AnimNode], created_base: usize) -> Self {
+        Self { pool, scene, nodes, direct: Vec::new(), created: Vec::new(), created_base, structure: Vec::new() }
+    }
 }
 
 impl std::fmt::Debug for EventCtx<'_> {
@@ -505,6 +518,9 @@ pub struct Animation {
     pub viewer: Option<crate::envsense::Viewer>,
     /// Keys pressed (`true`) or released since the last cascade ([`Scene::key`]).
     pub keys: Vec<(crate::envsense::Key, bool)>,
+    /// Scenes Scripts created and children they added or removed this cascade (see [`crate::browser`]).
+    pub created: Vec<String>,
+    pub edits: Vec<crate::browser::StructEdit>,
 }
 
 impl Animation {
@@ -759,13 +775,21 @@ pub struct Changes {
     pub shader_fields: bool,
     /// A Coordinate took new points ([`Scene::morphs`]): their meshes need new vertices.
     pub morphs: bool,
+    /// Draws were added (a Script's `addChildren`): upload the scene again.
+    pub scene: bool,
     /// Events delivered this frame.
     pub events: usize,
 }
 
 impl Changes {
     pub fn any(&self) -> bool {
-        self.transforms || self.materials || self.lights || self.switches || self.shader_fields || self.morphs
+        self.transforms
+            || self.materials
+            || self.lights
+            || self.switches
+            || self.shader_fields
+            || self.morphs
+            || self.scene
     }
 
     /// Fold another frame's changes into these.
@@ -776,6 +800,7 @@ impl Changes {
         self.switches |= o.switches;
         self.shader_fields |= o.shader_fields;
         self.morphs |= o.morphs;
+        self.scene |= o.scene;
         self.events += o.events;
     }
 }
@@ -975,9 +1000,13 @@ impl Scene {
         let mut writes: Vec<(u32, String, Value)> = Vec::new();
         // Events Scripts raised before the cascade (their tick) start it, like sensors.
         if let Some(h) = host.as_deref_mut() {
-            let mut ctx = EventCtx { pool: &mut anim.pool, scene: self, nodes: &anim.nodes, direct: Vec::new() };
+            let created_base = self.created.len() + anim.created.len();
+            let mut ctx = EventCtx::new(&mut anim.pool, self, &anim.nodes, created_base);
             let pending = h.take_pending_with(&mut ctx);
             let direct = std::mem::take(&mut ctx.direct);
+            let (created, structure) = (std::mem::take(&mut ctx.created), std::mem::take(&mut ctx.structure));
+            anim.created.extend(created);
+            anim.edits.extend(structure);
             for (node, field, value) in pending {
                 queue.push_back((node, Cow::Owned(field), value));
             }
@@ -1151,6 +1180,16 @@ impl Scene {
         }
         if (changes.transforms || changes.morphs) && !self.skins.is_empty() {
             changes.morphs |= self.pose_skins();
+        }
+        // Children Scripts added or removed: spliced in (or hidden) last, so their ROUTEs run from the next cascade.
+        if !anim.created.is_empty() || !anim.edits.is_empty() {
+            let (texts, edits) = (std::mem::take(&mut anim.created), std::mem::take(&mut anim.edits));
+            let s = self.apply_structure(anim, texts, edits);
+            if s.transforms {
+                self.update_worlds();
+                self.update_light_worlds();
+            }
+            changes.merge(s);
         }
         changes
     }
@@ -1379,6 +1418,8 @@ impl Scene {
         c.lights |= r.lights;
         c.switches |= r.switches;
         c.shader_fields |= r.shader_fields;
+        c.morphs |= r.morphs;
+        c.scene |= r.scene;
         c.events += r.events;
         c
     }
@@ -1540,9 +1581,13 @@ fn deliver(
         return;
     }
     let Some(h) = host else { return };
-    let mut ctx = EventCtx { pool: &mut anim.pool, scene, nodes: &anim.nodes, direct: Vec::new() };
+    let created_base = scene.created.len() + anim.created.len();
+    let mut ctx = EventCtx::new(&mut anim.pool, scene, &anim.nodes, created_base);
     let out = h.event_with(to, field, value, now, &mut ctx);
     let direct = std::mem::take(&mut ctx.direct);
+    let (created, structure) = (std::mem::take(&mut ctx.created), std::mem::take(&mut ctx.structure));
+    anim.created.extend(created);
+    anim.edits.extend(structure);
     for (o, v) in out {
         queue.push_back((to, Cow::Owned(o), v));
     }
