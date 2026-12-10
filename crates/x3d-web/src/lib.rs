@@ -150,6 +150,25 @@ impl Viewer {
         vec![w.x, w.y, w.z, s.position.len() as f32]
     }
 
+    /// The loaded scene's X3D 4 Sound graphs as JSON (see `x3d_scene::sound::to_json`), for `web/sound.mjs`.
+    pub fn sound_graph(&self) -> String {
+        x3d_scene::sound::to_json(&self.scene.sounds)
+    }
+
+    /// Each sound graph's world pose now, 6 floats each (location xyz, direction xyz), in `sound_graph` order;
+    /// then the listener (the camera): eye xyz, forward xyz, up xyz.
+    pub fn sound_poses(&self) -> Vec<f32> {
+        let mut out = Vec::with_capacity(self.scene.sounds.len() * 6 + 9);
+        for g in &self.scene.sounds {
+            let (p, d) = g.pose(self.scene.nodes[g.node as usize].world);
+            out.extend_from_slice(&[p.x, p.y, p.z, d.x, d.y, d.z]);
+        }
+        let (e, f) = (self.camera.eye(), self.camera.forward());
+        let up = f.cross(glam::Vec3::Y).cross(f).normalize_or(glam::Vec3::Y);
+        out.extend_from_slice(&[e.x, e.y, e.z, f.x, f.y, f.z, up.x, up.y, up.z]);
+        out
+    }
+
     /// Replace the scene with X3D (XML encoding) text. Returns a one-line
     /// summary; a parse error comes back as the rejection, with its line.
     pub fn load_scene(&mut self, xml: &str) -> Result<String, JsValue> {

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Full" version="4.0">
+  <head><meta name="description" content="X3D 4 Sound: a filtered oscillator in a SpatialSound rides a sphere around the listener."/></head>
+  <Scene>
+    <Viewpoint position="0 1.5 8" description="Listener"/>
+    <NavigationInfo headlight="true"/>
+    <Background skyColor="0.05 0.07 0.1"/>
+    <!-- The floor, so the orbit reads. -->
+    <Transform translation="0 -1 0">
+      <Shape><Appearance><Material diffuseColor="0.2 0.25 0.3"/></Appearance><Box size="12 0.1 12"/></Shape>
+    </Transform>
+    <!-- The singer: a sphere carrying a SpatialSound round a 4 m circle every 8 s. -->
+    <Transform DEF="Singer">
+      <Shape><Appearance><PhysicalMaterial baseColor="1 0.45 0.3" roughness="0.4" emissiveColor="0.3 0.1 0.05"/></Appearance><Sphere radius="0.35"/></Shape>
+      <SpatialSound DEF="Voice" enableHRTF="true" distanceModel="INVERSE" referenceDistance="1" rolloffFactor="1" intensity="0.35" description="filtered sawtooth">
+        <Gain DEF="Level" gain="0.8">
+          <BiquadFilter DEF="Tone" type="LOWPASS" frequency="1200" qualityFactor="4">
+            <OscillatorSource DEF="Saw" frequency="110">
+              <PeriodicWave type="SAWTOOTH"/>
+            </OscillatorSource>
+            <OscillatorSource DEF="Fifth" frequency="165" gain="0.4">
+              <PeriodicWave type="CUSTOM" optionsReal="0 0 0 0" optionsImag="0 1 0.3 0.1"/>
+            </OscillatorSource>
+          </BiquadFilter>
+        </Gain>
+      </SpatialSound>
+    </Transform>
+    <TimeSensor DEF="Clock" cycleInterval="8" loop="true"/>
+    <PositionInterpolator DEF="Orbit" key="0 0.25 0.5 0.75 1"
+      keyValue="4 0 0  0 0 -4  -4 0 0  0 0 4  4 0 0"/>
+    <ROUTE fromNode="Clock" fromField="fraction_changed" toNode="Orbit" toField="set_fraction"/>
+    <ROUTE fromNode="Orbit" fromField="value_changed" toNode="Singer" toField="set_translation"/>
+  </Scene>
+</X3D>
