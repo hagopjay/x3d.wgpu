@@ -276,6 +276,9 @@ struct Common {
     /// AO radius in scene units (0 = 4 % of the scene's size).
     #[arg(long, default_value_t = 0.0)]
     ao_radius: f32,
+    /// Order-independent transparency (weighted-blended) instead of sorting transparent shapes.
+    #[arg(long)]
+    oit: bool,
 }
 
 impl Common {
@@ -301,6 +304,7 @@ impl Common {
             taa: self.taa,
             ao: self.ao,
             ao_radius: self.ao_radius,
+            oit: self.oit,
         }
     }
     fn load_options(&self) -> LoadOptions {

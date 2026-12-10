@@ -42,6 +42,13 @@ fn cases() -> Vec<(String, PathBuf, RenderSettings)> {
     cases.sort_by(|a, b| a.0.cmp(&b.0));
     let extras = RenderSettings { shadows: true, tone_map: ToneMap::Aces, bloom: 0.15, ..Default::default() };
     cases.push(("05_still_life+extras".into(), root().join("scenes/05_still_life.x3d"), extras));
+    // Projector shadows (the shadow-map path) and order-independent transparency are off by default.
+    let shadows_oit = RenderSettings { shadows: true, oit: true, ..Default::default() };
+    cases.push((
+        "25_reflect_project_oit+shadows_oit".into(),
+        root().join("scenes/25_reflect_project_oit.x3d"),
+        shadows_oit,
+    ));
     cases
 }
 

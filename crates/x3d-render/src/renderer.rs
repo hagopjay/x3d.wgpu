@@ -160,6 +160,9 @@ pub struct RenderSettings {
     pub ao: f32,
     /// AO radius in scene units; 0 picks 4 % of the scene's size.
     pub ao_radius: f32,
+    /// Weighted-blended order-independent transparency instead of sorting transparent shapes (see
+    /// `oit`; needs float render targets).
+    pub oit: bool,
 }
 
 /// The linear → display curve.
@@ -214,6 +217,7 @@ impl Default for RenderSettings {
             taa: false,
             ao: 0.0,
             ao_radius: 0.0,
+            oit: false,
         }
     }
 }
@@ -237,6 +241,8 @@ pub struct FrameStats {
     pub culled: u32,
     /// Shadow depth passes rendered.
     pub shadow_passes: u32,
+    /// GeneratedCubeMapTexture faces drawn.
+    pub cube_faces: u32,
     /// GPU milliseconds per pass from timestamp queries (`timing::PASSES`),
     /// for the newest frame whose readback finished; `None` if unsupported.
     pub gpu: Option<PassTimes>,
@@ -311,6 +317,10 @@ struct DrawItem {
     light_mask: u32,
     /// Bit i: ClipPlane i cuts this draw.
     clip_mask: u32,
+    /// Bit i: TextureProjector i reaches this draw.
+    projector_mask: u32,
+    /// The GeneratedCubeMapTexture this draw reflects (left out of that cube's own pictures).
+    generated: Option<u32>,
     /// Its X3D layer (0 outside a LayerSet).
     layer: u32,
     transparent: bool,
@@ -338,6 +348,23 @@ struct PipelineKey {
     program: Option<usize>,
     /// Drawing into the float HDR target instead of the output format.
     hdr: bool,
+    /// What the pass draws into.
+    target: PassTarget,
+}
+
+/// A draw and the pipeline it is drawn with.
+type Keyed = (DrawItem, PipelineKey);
+
+/// The kinds of pass a scene pipeline draws in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum PassTarget {
+    /// The frame (its colour format, or HDR; MSAA as set).
+    #[default]
+    Main,
+    /// A GeneratedCubeMapTexture face: RGBA8, one sample, mirrored (front faces clockwise).
+    Cube,
+    /// Weighted-blended OIT: the accumulation and revealage targets (see `oit.rs`).
+    Oit,
 }
 
 #[derive(Debug)]
@@ -386,6 +413,15 @@ pub struct Renderer {
     indirect_first_instance: bool,
     /// Clustered lighting for the lights past the 16 in the frame uniform (needs compute).
     clusters: Option<crate::cluster::Clusters>,
+    /// TextureProjectors and their pictures.
+    projectors: crate::projectors::Projectors,
+    /// Live GeneratedCubeMapTextures: the passes (made when a scene first has one) and, per cube,
+    /// its `update` and the draws that reflect it.
+    reflect: Option<crate::reflect::Reflect>,
+    generated: Vec<(u32, x3d_scene::CubeUpdate, Vec<usize>)>,
+    /// Weighted-blended OIT targets (`RenderSettings::oit`), made when first needed.
+    oit: Option<crate::oit::Oit>,
+    warned_oit: bool,
     particles: Option<Particles>,
     splats: Option<Splats>,
     /// Spatial Glass panels over the scene (HDR path only).
@@ -520,6 +556,16 @@ impl Renderer {
                 count: None,
             },
         ];
+        frame_entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 8,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        });
         if clustered {
             frame_entries.extend([storage_entry(6), storage_entry(7)]);
         }
@@ -554,8 +600,16 @@ impl Renderer {
             ..Default::default()
         });
         let clusters = clustered.then(|| crate::cluster::Clusters::new(&device));
-        let frame_bind_group =
-            frame_group(&device, &frame_layout, &frame_buffer, &shadow, &env_view, &env_sampler, clusters.as_ref());
+        let projectors = crate::projectors::Projectors::new(&device, &gpu.queue);
+        let frame_bind_group = frame_group(
+            &device,
+            &frame_layout,
+            &frame_buffer,
+            &shadow,
+            (&env_view, &env_sampler),
+            &projectors.view,
+            clusters.as_ref(),
+        );
 
         let align = device.limits().min_uniform_buffer_offset_alignment;
         let draw_stride = (size_of::<DrawUniform>() as u32).next_multiple_of(align);
@@ -599,6 +653,11 @@ impl Renderer {
             cull_counts: Vec::new(),
             indirect_first_instance: gpu.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE),
             clusters,
+            projectors,
+            reflect: None,
+            generated: Vec::new(),
+            oit: None,
+            warned_oit: false,
             culled_on_gpu: false,
             warned_budget: false,
             draw_layout,
@@ -678,6 +737,8 @@ impl Renderer {
         if let Some(t) = &mut self.temporal {
             t.reset();
         }
+        // Before the environment: that rebuilds the frame bind group, which holds the pictures.
+        self.projectors.set_scene(&self.device, &self.queue, scene);
         self.set_environment(scene);
         self.meshes.clear();
         self.draws.clear();
@@ -746,6 +807,11 @@ impl Renderer {
                 .iter()
                 .filter(|&&c| (c as usize) < crate::uniforms::MAX_CLIP_PLANES)
                 .fold(0u32, |mask, &c| mask | 1 << c);
+            let projector_mask = self.projectors.mask(draw.layer, &draw.scopes);
+            let generated = match &draw.material.textures.reflection {
+                Some(x3d_scene::Reflection::Generated(g)) => Some(g.id),
+                _ => None,
+            };
             // A ComposedShader? Compile it once per (shader, sprites).
             let custom = draw.material.shader.and_then(|id| {
                 let sprites = mesh.topology == Topology::Points;
@@ -782,6 +848,8 @@ impl Renderer {
                 texture_alpha,
                 light_mask,
                 clip_mask,
+                projector_mask,
+                generated,
                 layer: draw.layer,
                 transparent: false,
                 center: Vec3::ZERO,
@@ -801,6 +869,35 @@ impl Renderer {
             g.set_scene(&self.device, &self.queue, scene);
         }
         self.assign_batches();
+        self.generated.clear();
+        for (i, d) in self.draws.iter().enumerate() {
+            let Some(id) = d.generated else { continue };
+            match self.generated.iter_mut().find(|g| g.0 == id) {
+                Some(g) => g.2.push(i),
+                None => {
+                    let update = match &scene.draws[d.source].material.textures.reflection {
+                        Some(x3d_scene::Reflection::Generated(g)) => g.update,
+                        _ => x3d_scene::CubeUpdate::None,
+                    };
+                    self.generated.push((id, update, vec![i]));
+                }
+            }
+        }
+        let ids: Vec<u32> = self.generated.iter().map(|g| g.0).collect();
+        self.textures.keep_generated(&ids);
+        if let Some(r) = &mut self.reflect {
+            r.keep(&ids);
+        }
+        if !ids.is_empty() && self.reflect.is_none() {
+            self.reflect = Some(crate::reflect::Reflect::new(&self.device, &self.queue));
+        }
+        if self.generated.len() > crate::reflect::MAX_PER_FRAME {
+            log::warn!(
+                "{} GeneratedCubeMapTextures: the first {} are drawn, the rest keep the Background",
+                self.generated.len(),
+                crate::reflect::MAX_PER_FRAME
+            );
+        }
         self.mesh_index_of = index_of.iter().map(|(&k, &v)| (k as usize, v)).collect();
         // a scene loaded mid-animation (x3d-view render --time) already has morphed points: upload them now
         self.morph_seen = vec![u64::MAX; scene.morphs.len()];
@@ -865,6 +962,7 @@ impl Renderer {
         }
         if changes.transforms {
             self.set_clip_planes(scene);
+            self.projectors.set_worlds(scene);
         }
         if changes.lights {
             self.lights.clone_from(&scene.lights);
@@ -957,6 +1055,7 @@ impl Renderer {
             uniform.line[1] = (draw.label + 1) as f32; // the ObjectId view's colour (exact below 2^24)
             uniform.light_mask[1] = item.clip_mask;
             uniform.light_mask[2] = item.layer;
+            uniform.light_mask[3] = item.projector_mask & crate::uniforms::draw_bits::PROJECTORS;
             bytes[at..at + size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&uniform));
             // X_ITE's rule: blended if the material is transparent, the base
             // texture has alpha, or the colours come from a ColorRGBA node.
@@ -996,6 +1095,7 @@ impl Renderer {
             wireframe: false,
             program: None,
             hdr: false,
+            target: PassTarget::Main,
         };
         let probe = self.create_pipeline(&module, key);
         if let Some(err) = pollster::block_on(scope.pop()) {
@@ -1042,7 +1142,8 @@ impl Renderer {
             },
             primitive: wgpu::PrimitiveState {
                 topology,
-                front_face: wgpu::FrontFace::Ccw, // X3D's ccw='true'
+                // X3D's ccw='true'; a cube face is drawn mirrored, which turns the winding round.
+                front_face: if key.target == PassTarget::Cube { wgpu::FrontFace::Cw } else { wgpu::FrontFace::Ccw },
                 cull_mode: key.cull.then_some(wgpu::Face::Back),
                 polygon_mode: if key.wireframe { wgpu::PolygonMode::Line } else { wgpu::PolygonMode::Fill },
                 ..Default::default()
@@ -1056,16 +1157,27 @@ impl Renderer {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
-            multisample: wgpu::MultisampleState { count: self.sample_count, ..Default::default() },
+            multisample: wgpu::MultisampleState {
+                count: if key.target == PassTarget::Cube { 1 } else { self.sample_count },
+                ..Default::default()
+            },
             fragment: Some(wgpu::FragmentState {
                 module: shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(if key.target == PassTarget::Oit { "fs_oit" } else { "fs_main" }),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: if key.hdr { HDR_FORMAT } else { self.color_format },
-                    blend: key.blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &match key.target {
+                    PassTarget::Main => vec![Some(wgpu::ColorTargetState {
+                        format: if key.hdr { HDR_FORMAT } else { self.color_format },
+                        blend: key.blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    PassTarget::Cube => vec![Some(wgpu::ColorTargetState {
+                        format: crate::textures::GENERATED_FORMAT,
+                        blend: key.blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    PassTarget::Oit => crate::oit::targets().to_vec(),
+                },
             }),
             multiview_mask: None,
             cache: self.cache.as_ref().map(|c| &c.0),
@@ -1179,7 +1291,7 @@ impl Renderer {
             .into_iter()
             .chain(self.lights.iter().cloned())
             .collect();
-        let plan = if settings.shadows {
+        let mut plan = if settings.shadows {
             shadows::plan(
                 &scene_lights[..scene_lights.len().min(MAX_LIGHTS)],
                 camera,
@@ -1190,6 +1302,12 @@ impl Renderer {
         } else {
             ShadowPlan::none()
         };
+        // Projectors that stop at what they meet take shadow layers after the lights'.
+        let (projectors, projector_count) = self.projectors.frame(
+            &self.bounds,
+            settings.shadows.then_some(&mut plan),
+            if self.shadow.local_size > 0 { self.budget.local_shadow_layers } else { 0 },
+        );
         let mut lights: Vec<GpuLight> = scene_lights.iter().map(GpuLight::from).collect();
         for &(i, m) in &plan.local {
             lights[i].spot[2] = m as f32;
@@ -1277,6 +1395,8 @@ impl Renderer {
             cluster_z,
             clip_planes: self.clip_world,
             layers: self.gpu_layers(camera, proj, view, aspect, jitter),
+            projectors,
+            projector_count: [projector_count, 0, 0, 0],
         };
         for (slot, light) in frame.lights.iter_mut().zip(&lights) {
             *slot = *light;
@@ -1296,6 +1416,7 @@ impl Renderer {
                 wireframe: wireframe && m.topology() == Topology::Triangles && d.custom.is_none(),
                 program: d.custom.map(|(p, _)| p),
                 hdr,
+                target: PassTarget::Main,
             }
         };
         let planes = cull::frustum_planes(camera.projection(aspect) * view);
@@ -1360,6 +1481,37 @@ impl Renderer {
         let ordered: Vec<(DrawItem, PipelineKey)> =
             opaque.into_iter().chain(transparent).map(|d| (d, key_for(&d, &self.meshes))).collect();
 
+        // Weighted-blended OIT: the built-in transparent draws go to the accumulation pass instead.
+        let oit_on = settings.oit
+            && self.budget.hdr
+            && settings.view != DebugView::ObjectId
+            && ordered.iter().any(|(d, k)| d.transparent && k.program.is_none());
+        if settings.oit && !self.budget.hdr && !std::mem::replace(&mut self.warned_oit, true) {
+            log::warn!("order-independent transparency needs float render targets: sorted blending instead");
+        }
+        let (ordered, oit_items): (Vec<Keyed>, Vec<Keyed>) = if oit_on {
+            ordered.into_iter().partition(|(d, k)| !(d.transparent && k.program.is_none()))
+        } else {
+            (ordered, Vec::new())
+        };
+        let oit_items: Vec<Keyed> =
+            oit_items.into_iter().map(|(d, k)| (d, PipelineKey { target: PassTarget::Oit, ..k })).collect();
+        if oit_on {
+            let samples = self.sample_count;
+            if self.oit.as_ref().is_none_or(|o| !o.fits(size, samples)) {
+                self.oit = Some(crate::oit::Oit::new(&self.device, size, samples));
+            }
+            if let Some(o) = &mut self.oit {
+                o.prepare(&self.device, if hdr { HDR_FORMAT } else { self.color_format }, DEPTH_FORMAT);
+            }
+        }
+        for (_, key) in &oit_items {
+            if !self.pipelines.contains_key(key) {
+                let p = self.create_pipeline(&self.shader, *key);
+                self.pipelines.insert(*key, p);
+            }
+        }
+
         // Build any pipelines this frame needs (before the pass borrows them).
         let mut broken: Vec<PipelineKey> = Vec::new();
         for (_, key) in &ordered {
@@ -1415,7 +1567,9 @@ impl Renderer {
         }
 
         // --- 3. record the render pass -------------------------------------
-        let targets = self.targets.as_ref().expect("ensure_targets ran");
+        // 🦀 Taken out for the frame (and put back before submitting): the passes below borrow it
+        // while `self` is borrowed mutably for the cube faces.
+        let targets = self.targets.take().expect("ensure_targets ran");
         // The ObjectId view clears to 0, "nothing there", whatever the Background says.
         let clear = if settings.view == DebugView::ObjectId {
             wgpu::Color::TRANSPARENT
@@ -1463,6 +1617,10 @@ impl Renderer {
             let timing = self.timer.as_mut().map_or((None, None), |t| t.span(timing::SHADOW));
             self.shadow.record(&mut encoder, &plan, &self.draw_bind_group, &casters, &timing);
             stats.shadow_passes = plan.passes.len() as u32;
+        }
+        // Live reflections first: the scene pass samples them.
+        if !self.generated.is_empty() && settings.view != DebugView::ObjectId {
+            self.render_generated(&mut encoder, &frame, settings, &mut stats);
         }
         if let Some(c) = &mut self.clusters {
             c.record(&self.queue, &mut encoder, &extra, view, proj, near, far);
@@ -1524,6 +1682,12 @@ impl Renderer {
             };
             let two_phase = occluding && self.occlusion.is_some();
             let depth_store = if two_phase { wgpu::StoreOp::Store } else { keep };
+            // With OIT the frame is finished (and resolved) by the composite pass, after the accumulation.
+            let (scene_resolve, scene_store, scene_depth_store) = if oit_on {
+                (None, wgpu::StoreOp::Store, wgpu::StoreOp::Store)
+            } else {
+                (resolve_target, store, depth_store)
+            };
             // 🦀 The timestamp writes borrow the timer for the passes, while drawing borrows `self`:
             // take the timer out for the duration and put it back below.
             let mut timer = self.timer.take();
@@ -1553,7 +1717,14 @@ impl Renderer {
                 if let Some(sky) = self.sky.as_ref().filter(|_| sky_on) {
                     stats.draw_calls += sky.draw(&mut pass);
                 }
-                self.record_draws(&mut pass, &ordered[..n_opaque], indirect, &|_| false, &mut stats);
+                self.record_draws(
+                    &mut pass,
+                    &self.frame_bind_group,
+                    &ordered[..n_opaque],
+                    indirect,
+                    &|_| false,
+                    &mut stats,
+                );
                 drop(pass);
                 if let (Some(occ), Some(gc)) = (&self.occlusion, &self.gpu_cull) {
                     occ.record_test(&self.device, &mut encoder, &targets.depth);
@@ -1570,12 +1741,12 @@ impl Renderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
-                    resolve_target,
-                    ops: wgpu::Operations { load: load_color, store },
+                    resolve_target: scene_resolve,
+                    ops: wgpu::Operations { load: load_color, store: scene_store },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth,
-                    depth_ops: Some(wgpu::Operations { load: load_depth, store: depth_store }),
+                    depth_ops: Some(wgpu::Operations { load: load_depth, store: scene_depth_store }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: timestamps,
@@ -1592,14 +1763,22 @@ impl Renderer {
                 let (meshes, fi) = (&self.meshes, self.indirect_first_instance);
                 self.record_draws(
                     &mut pass,
+                    &self.frame_bind_group,
                     &ordered[..n_opaque],
                     args2,
                     &|d| !indirect_draw(d, meshes, fi),
                     &mut stats,
                 );
-                self.record_draws(&mut pass, &ordered[n_opaque..], args2, &|_| false, &mut stats);
+                self.record_draws(
+                    &mut pass,
+                    &self.frame_bind_group,
+                    &ordered[n_opaque..],
+                    args2,
+                    &|_| false,
+                    &mut stats,
+                );
             } else {
-                self.record_draws(&mut pass, &ordered, indirect, &|_| false, &mut stats);
+                self.record_draws(&mut pass, &self.frame_bind_group, &ordered, indirect, &|_| false, &mut stats);
             }
             // Glow (particles, additive splats) is not a thing anyone sees as an object: left out of ObjectId.
             let ids = settings.view == DebugView::ObjectId;
@@ -1613,6 +1792,46 @@ impl Renderer {
                 stats.draw_calls += g.draw(&mut pass);
             }
             drop(pass);
+            if let Some(oit) = self.oit.as_ref().filter(|_| oit_on) {
+                // Accumulate every built-in transparent draw, tested against (not writing) the opaque depth.
+                let args =
+                    if two_phase { self.occlusion.as_ref().map(crate::occlusion::Occlusion::args2) } else { indirect };
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("transparency (OIT accumulation)"),
+                    color_attachments: &oit.attachments(),
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &targets.depth,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                self.record_draws(&mut pass, &self.frame_bind_group, &oit_items, args, &|_| false, &mut stats);
+                drop(pass);
+                // Lay the average over the frame, resolve it; ComposedShader transparents follow, sorted.
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("transparency (OIT composite)"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &targets.depth,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: depth_store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                oit.composite(&mut pass, if hdr { HDR_FORMAT } else { self.color_format });
+                stats.draw_calls += 1;
+                drop(pass);
+            }
             self.timer = timer;
         } // 🦀 the pass borrows the encoder; it must end (drop) before `finish`
 
@@ -1648,6 +1867,8 @@ impl Renderer {
             post.run(&self.queue, &mut encoder, target, settings, self.timer.as_mut());
         }
 
+        self.targets = Some(targets);
+
         // --- 4. submit -----------------------------------------------------
         if let Some(timer) = &self.timer {
             timer.resolve(&mut encoder);
@@ -1659,6 +1880,128 @@ impl Renderer {
         }
         stats.cpu_ms = started.elapsed().as_secs_f32() * 1000.0;
         stats
+    }
+
+    /// Draw the scene into the six faces of every GeneratedCubeMapTexture due for a picture (see
+    /// `reflect.rs`), from the centre of the shapes that reflect it, those shapes left out.
+    fn render_generated(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &FrameUniform,
+        settings: &RenderSettings,
+        stats: &mut FrameStats,
+    ) {
+        let Some(background) = self.textures.background_cube().map(|c| c.view.clone()) else { return };
+        let Some(mut reflect) = self.reflect.take() else { return };
+        let jobs: Vec<(u32, Vec<usize>)> = self
+            .generated
+            .iter()
+            .take(crate::reflect::MAX_PER_FRAME)
+            .filter(|(id, update, _)| {
+                self.textures
+                    .generated_mut(*id)
+                    .is_some_and(|t| !t.rendered || *update == x3d_scene::CubeUpdate::Always)
+            })
+            .map(|(id, _, members)| (*id, members.clone()))
+            .collect();
+        for (k, (id, members)) in jobs.into_iter().enumerate() {
+            let Some(target) = self.textures.generated_mut(id) else { continue };
+            target.rendered = true;
+            let (size, faces, depth) = (target.size, target.faces.clone(), target.depth.clone());
+            let eye = members.iter().map(|&m| self.draws[m].center).sum::<Vec3>() / members.len().max(1) as f32;
+
+            // What the cube sees: layer 0, built-in shading, everything but the shapes that reflect it.
+            let selected = |d: &&DrawItem| {
+                let shown = match self.meshes[d.mesh].topology() {
+                    Topology::Triangles => true,
+                    Topology::Lines => settings.show_lines,
+                    Topology::Points => settings.show_points,
+                };
+                shown
+                    && d.layer == 0
+                    && d.custom.is_none()
+                    && d.generated != Some(id)
+                    && self.guards[d.guard].iter().all(|g| self.switches[g.switch as usize] == g.child as i32)
+                    && self.lods[d.lod].iter().all(|t| t.active(eye))
+            };
+            let (mut transparent, mut opaque): (Vec<DrawItem>, Vec<DrawItem>) =
+                self.draws.iter().filter(selected).partition(|d| d.transparent);
+            opaque.sort_by_key(|d| (d.offset, d.first));
+            transparent.sort_by(|a, b| b.center.distance_squared(eye).total_cmp(&a.center.distance_squared(eye)));
+            let ordered: Vec<(DrawItem, PipelineKey)> = opaque
+                .into_iter()
+                .chain(transparent)
+                .map(|d| {
+                    let m = &self.meshes[d.mesh];
+                    let key = PipelineKey {
+                        topology: m.topology(),
+                        blend: d.transparent,
+                        cull: settings.cull_back_faces && m.solid(),
+                        wireframe: false,
+                        program: None,
+                        hdr: false,
+                        target: PassTarget::Cube,
+                    };
+                    (d, key)
+                })
+                .collect();
+            for (_, key) in &ordered {
+                if !self.pipelines.contains_key(key) {
+                    let p = self.create_pipeline(&self.shader, *key);
+                    self.pipelines.insert(*key, p);
+                }
+            }
+
+            let range = crate::reflect::near_far(eye, &self.bounds);
+            let frames: [FrameUniform; 6] =
+                std::array::from_fn(|f| crate::reflect::face_frame(frame, f, eye, size, range));
+            let buffers = reflect.write_frames(&self.device, &self.queue, id, &frames);
+            let groups: Vec<wgpu::BindGroup> = buffers
+                .iter()
+                .map(|b| {
+                    frame_group(
+                        &self.device,
+                        &self.frame_layout,
+                        b,
+                        &self.shadow,
+                        (&self.env_view, &self.env_sampler),
+                        &self.projectors.view,
+                        self.clusters.as_ref(),
+                    )
+                })
+                .collect();
+            let sky = reflect.sky_group(&self.device, &self.queue, k, size, &background);
+            for (f, (face, group)) in faces.iter().zip(&groups).enumerate() {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("GeneratedCubeMapTexture face"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: face,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                reflect.draw_sky(&mut pass, &sky, k, f);
+                self.record_draws(&mut pass, group, &ordered, None, &|_| false, stats);
+                stats.draw_calls += 1;
+            }
+            stats.cube_faces += 6;
+        }
+        self.reflect = Some(reflect);
     }
 
     /// Where layer `i` is drawn among the layers, back (0) to front; `None` when it is not drawn.
@@ -1722,12 +2065,13 @@ impl Renderer {
     fn record_draws(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
+        frame: &wgpu::BindGroup,
         ordered: &[(DrawItem, PipelineKey)],
         indirect: Option<&wgpu::Buffer>,
         skip: &dyn Fn(&DrawItem) -> bool,
         stats: &mut FrameStats,
     ) {
-        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        pass.set_bind_group(0, frame, &[]);
         let mut current: Option<PipelineKey> = None;
         let mut next = 0;
         while next < ordered.len() {
@@ -1773,7 +2117,7 @@ impl Renderer {
             if current != Some(*key) {
                 pass.set_pipeline(&self.pipelines[key]);
                 // A ComposedShader may have used group 0: rebind the frame.
-                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_bind_group(0, frame, &[]);
                 current = Some(*key);
                 stats.pipeline_switches += 1;
             }
@@ -1993,8 +2337,8 @@ fn frame_group(
     layout: &wgpu::BindGroupLayout,
     frame_buffer: &wgpu::Buffer,
     shadow: &ShadowMaps,
-    env_view: &wgpu::TextureView,
-    env_sampler: &wgpu::Sampler,
+    (env_view, env_sampler): (&wgpu::TextureView, &wgpu::Sampler),
+    projectors: &wgpu::TextureView,
     clusters: Option<&crate::cluster::Clusters>,
 ) -> wgpu::BindGroup {
     let mut entries = vec![
@@ -2004,6 +2348,7 @@ fn frame_group(
         wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&shadow.local_array) },
         wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(env_view) },
         wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(env_sampler) },
+        wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(projectors) },
     ];
     if let Some(c) = clusters {
         entries.push(wgpu::BindGroupEntry { binding: 6, resource: c.lights.as_entire_binding() });
@@ -2079,8 +2424,8 @@ impl Renderer {
             &self.frame_layout,
             &self.frame_buffer,
             &self.shadow,
-            &self.env_view,
-            &self.env_sampler,
+            (&self.env_view, &self.env_sampler),
+            &self.projectors.view,
             self.clusters.as_ref(),
         );
     }

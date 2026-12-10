@@ -582,6 +582,8 @@ impl Viewer {
             "taa" => self.settings.taa = value != 0.0,
             "ao" => self.settings.ao = value as f32,
             "ao_radius" => self.settings.ao_radius = value as f32,
+            // Order-independent transparency (WebGPU: float targets).
+            "oit" => self.settings.oit = value != 0.0,
             "cull_back_faces" => self.settings.cull_back_faces = value != 0.0,
             // 0 CPU frustum, 1 GPU frustum, 2 GPU frustum + Hi-Z occlusion (compute only; else CPU).
             "cull" => {

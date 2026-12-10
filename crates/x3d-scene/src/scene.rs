@@ -240,9 +240,45 @@ pub struct Textures {
 pub enum Reflection {
     /// ComposedCubeMapTexture's six images, or an ImageCubeMapTexture's one image cut into six at load.
     Faces(Box<CubeMap>),
-    /// GeneratedCubeMapTexture, approximated: the scene's Background (sky, ground and panorama), not the
-    /// other shapes around it.
+    /// A cube of the Background alone (sky, ground and panorama): what a renderer that cannot draw a
+    /// [`Reflection::Generated`] cube shows instead, and what one shows before its first update.
     Background,
+    /// GeneratedCubeMapTexture: the scene around the shape, rendered into six faces from the shape's
+    /// centre (see [`GeneratedCube`]).
+    Generated(GeneratedCube),
+}
+
+/// A GeneratedCubeMapTexture (19775-1 34.4.4): the renderer draws the scene into its six faces from
+/// the centre of the shapes that use it, leaving those shapes out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GeneratedCube {
+    /// Tells the cubes of one load apart (DEF / USE share one).
+    pub id: u32,
+    /// Texels across each face (`size`, rounded to a power of two, 8 to 1024).
+    pub size: u32,
+    pub update: CubeUpdate,
+}
+
+/// GeneratedCubeMapTexture `update`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CubeUpdate {
+    /// No updates after the first picture (taken when the scene is first drawn).
+    #[default]
+    None,
+    /// One picture, on the next frame.
+    NextFrameOnly,
+    /// A new picture every frame.
+    Always,
+}
+
+impl CubeUpdate {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "ALWAYS" => Self::Always,
+            "NEXT_FRAME_ONLY" => Self::NextFrameOnly,
+            _ => Self::None,
+        }
+    }
 }
 
 impl Textures {
@@ -743,6 +779,8 @@ pub struct Scene {
     pub light_scopes: u32,
     /// X3D `ClipPlane`s: each cuts away what is on its negative side, for its siblings and what is below them.
     pub clip_planes: Vec<ClipPlane>,
+    /// X3D 4 TextureProjector and TextureProjectorParallel (see [`crate::projector`]).
+    pub projectors: Vec<crate::projector::Projector>,
     /// X3D `Anchor`s (see [`Draw::anchor`]).
     pub anchors: Vec<Anchor>,
     /// X3D Layering: layer 0 (outside the LayerSet) then the LayerSet's layers; empty without one.
@@ -975,6 +1013,12 @@ impl Scene {
             }
         }));
         self.clip_planes.extend(child.clip_planes.iter().map(|c| ClipPlane { node: c.node + o.nodes, ..*c }));
+        self.projectors.extend(child.projectors.iter().map(|p| crate::projector::Projector {
+            node: p.node + o.nodes,
+            scope: p.scope.map(|s| s + scope_offset),
+            layer,
+            ..p.clone()
+        }));
         self.anchors.extend(child.anchors.iter().cloned());
         let layout_offset = self.layouts.len() as u32;
         self.layouts.extend(child.layouts.iter().map(|b| crate::layering::LayoutBox {

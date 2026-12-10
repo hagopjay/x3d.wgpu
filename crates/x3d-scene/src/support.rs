@@ -31,6 +31,9 @@ impl Support {
 }
 
 const DRAWN: &[&str] = &[
+    "TextureProjector",
+    "TextureProjectorParallel",
+    "GeneratedCubeMapTexture",
     "Text",
     "FontStyle",
     "Transform",
@@ -144,8 +147,7 @@ const DRAWN: &[&str] = &[
     "ROUTE",
 ];
 
-const APPROXIMATED: &[&str] =
-    &["MultiTextureCoordinate", "TextureCoordinateGenerator", "TwoSidedMaterial", "GeneratedCubeMapTexture"];
+const APPROXIMATED: &[&str] = &["MultiTextureCoordinate", "TextureCoordinateGenerator", "TwoSidedMaterial"];
 
 const SILENT: &[&str] =
     &["WorldInfo", "ProtoDeclare", "ExternProtoDeclare", "IMPORT", "EXPORT", "IS", "connect", "field", "fieldValue"];

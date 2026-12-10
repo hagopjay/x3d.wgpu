@@ -480,6 +480,7 @@ impl App {
                 "t" => s.settings.tone_map = s.settings.tone_map.next(),
                 "g" => s.settings.bloom = if s.settings.bloom > 0.0 { 0.0 } else { 0.15 },
                 "o" => s.settings.shadows = !s.settings.shadows,
+                "i" => s.settings.oit = !s.settings.oit,
                 "l" => s.settings.show_lines = !s.settings.show_lines,
                 "p" => s.settings.show_points = !s.settings.show_points,
                 "f" => s.camera = OrbitCamera::framing(self.scene.bounds()),
