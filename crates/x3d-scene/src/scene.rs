@@ -715,7 +715,16 @@ impl Morph {
         }
         let (lo, hi, t) = crate::runtime::bracket(&self.key, f);
         let (a, b) = (&self.rows[lo * n..(lo + 1) * n], &self.rows[hi * n..(hi + 1) * n]);
-        self.points = a.iter().zip(b).map(|(p, q)| p.lerp(*q, t)).collect();
+        let points: Vec<Vec3> = a.iter().zip(b).map(|(p, q)| p.lerp(*q, t)).collect();
+        self.set_points(&points)
+    }
+
+    /// Take new points (as many as the Coordinate had). False if the count differs.
+    pub fn set_points(&mut self, points: &[Vec3]) -> bool {
+        if points.len() != self.polys.points.len() || points.is_empty() {
+            return false;
+        }
+        self.points = points.to_vec();
         let mut polys = self.polys.clone();
         polys.points.clone_from(&self.points);
         let mesh = polys.tessellate_unwelded();
@@ -975,6 +984,21 @@ pub struct ScriptDecl {
     /// ECMAScript code, when the Script has no Wasm or WGSL url: the CDATA text or an inline
     /// `ecmascript:` / `javascript:` url, without that prefix. `None` with a `.js` url: a host loads it.
     pub source: Option<String>,
+    /// Its SFNode / MFNode fields: (field name, the nodes in it).
+    pub nodes: Vec<(String, Vec<NodeRef>)>,
+}
+
+/// A node a Script holds in an SFNode / MFNode field, and the nodes inside it (so
+/// `shape.appearance.material` reaches the Material).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NodeRef {
+    /// Its event-graph node, when events can change or read it.
+    pub anim: Option<u32>,
+    pub def: String,
+    /// The X3D node type, e.g. `Transform`.
+    pub type_name: String,
+    /// Child nodes by containerField: (field, is MF, nodes).
+    pub kids: Vec<(String, bool, Vec<NodeRef>)>,
 }
 
 impl ScriptDecl {

@@ -94,6 +94,8 @@ const DRAWN: &[&str] = &[
     "ColorInterpolator",
     "OrientationInterpolator",
     "CoordinateInterpolator",
+    "CoordinateInterpolator2D",
+    "NormalInterpolator",
     "IntegerSequencer",
     "BooleanSequencer",
     "SplinePositionInterpolator",
@@ -201,6 +203,6 @@ mod tests {
         assert_eq!(static_support("Inline3D"), Support::Skipped);
         assert_eq!(static_support("CADPart"), Support::Drawn);
         assert_eq!(static_support("PositionDamper"), Support::Drawn);
-        assert_eq!(static_support("CoordinateChaser"), Support::Skipped);
+        assert_eq!(static_support("CoordinateChaser"), Support::Drawn);
     }
 }

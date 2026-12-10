@@ -163,7 +163,7 @@ fn floats_of(v: Value) -> Vec<f32> {
             vec![axis.x, axis.y, axis.z, angle]
         }
         // The float ABI carries no text: a Wasm guest sees an SFString event with no values.
-        Value::Str(_) => Vec::new(),
+        Value::Str(_) | Value::List(_) => Vec::new(),
     }
 }
 
