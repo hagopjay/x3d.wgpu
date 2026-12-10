@@ -138,6 +138,7 @@ pub fn static_support(name: &str) -> Support {
     if CONDITIONAL.contains(&name) {
         Support::Conditional
     } else if DRAWN.contains(&name)
+        || crate::follow::FOLLOWERS.contains(&name)
         || crate::sound::is_sound_node(name)
         || crate::physics::PHYSICS_NODES.contains(&name) && !matches!(name, "MotorJoint" | "CollisionSpace")
         || name.starts_with("CAD") && matches!(name, "CADAssembly" | "CADLayer" | "CADPart" | "CADFace")
@@ -163,5 +164,7 @@ mod tests {
         assert_eq!(static_support("WorldInfo"), Support::Silent);
         assert_eq!(static_support("Text"), Support::Skipped);
         assert_eq!(static_support("CADPart"), Support::Drawn);
+        assert_eq!(static_support("PositionDamper"), Support::Drawn);
+        assert_eq!(static_support("CoordinateChaser"), Support::Skipped);
     }
 }

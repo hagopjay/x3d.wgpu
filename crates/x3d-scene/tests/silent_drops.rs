@@ -14,9 +14,10 @@ fn unseen_children_of_an_appearance_are_counted() {
 
 #[test]
 fn sensors_and_chasers_are_counted_as_not_run() {
-    let s = scene("<TouchSensor/><PositionChaser/><Shape><Box/></Shape>");
+    // (PositionChaser runs now: X3D 4 Followers. The array followers still do not.)
+    let s = scene("<TouchSensor/><CoordinateChaser/><Shape><Box/></Shape>");
     assert!(s.report.ignored.keys().any(|k| k.starts_with("TouchSensor ")));
-    assert!(s.report.ignored.keys().any(|k| k.starts_with("PositionChaser ")));
+    assert!(s.report.ignored.keys().any(|k| k.starts_with("CoordinateChaser ")));
 }
 
 #[test]

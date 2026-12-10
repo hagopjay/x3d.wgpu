@@ -374,7 +374,7 @@ fn main() -> Result<()> {
                 scene.bind_viewpoint(i);
                 scene.advance(0.0);
             }
-            scene.advance(time);
+            scene.advance_to(time);
             let gpu = Gpu::headless_with(common.backend, common.profile)?;
             let shot = Shot {
                 size: (common.size.0, common.size.1),
@@ -404,7 +404,7 @@ fn main() -> Result<()> {
                 scene.bind_viewpoint(i);
                 scene.advance(0.0);
             }
-            scene.advance(time);
+            scene.advance_to(time);
             let gpu = Gpu::headless_with(common.backend, common.profile)?;
             let mut r = x3d_render::Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
             r.set_scene(&scene);
@@ -464,7 +464,7 @@ fn main() -> Result<()> {
                 scene.bind_viewpoint(i);
                 scene.advance(0.0);
             }
-            scene.advance(time);
+            scene.advance_to(time);
             // Rigid bodies: simulate from load to `time` in fixed steps (reproducible).
             x3d_physics::Physics::new(&scene).step_to(&mut scene, time);
             let t_load = t0.elapsed();

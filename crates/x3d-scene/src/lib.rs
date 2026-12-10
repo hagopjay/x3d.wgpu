@@ -28,6 +28,7 @@
 // 🦀 Module tree: each `mod` is a file in src/. `pub mod` is part of the API.
 pub mod error;
 pub mod fields;
+pub mod follow;
 pub mod geometry;
 pub mod net;
 mod parse;
