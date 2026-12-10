@@ -123,6 +123,13 @@ impl OrbitCamera {
         directx::perspective(self.fov_y(aspect), aspect, near, far)
     }
 
+    /// Where this camera is and what it sees, for the scene's ProximitySensors and VisibilitySensors.
+    pub fn viewer(&self, aspect: f32) -> x3d_scene::envsense::Viewer {
+        let view = self.view();
+        let (_, orientation, _) = view.inverse().to_scale_rotation_translation();
+        x3d_scene::envsense::Viewer { position: self.eye(), orientation, view_proj: self.projection(aspect) * view }
+    }
+
     /// The ray under a screen point, for picking: `ndc` is (−1, −1) at the bottom left to (1, 1) at the top
     /// right. Returns (origin, unit direction) in world space.
     pub fn ray(&self, ndc: glam::Vec2, aspect: f32) -> (Vec3, Vec3) {

@@ -198,6 +198,8 @@ impl Viewer {
         self.now = seconds;
         self.renderer.advance_particles(&self.scene, seconds);
         if !self.scene.animation.is_empty() || !self.physics.is_empty() {
+            let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
+            self.scene.set_viewer(self.camera.viewer(aspect));
             let mut changes = self.scene.advance(seconds);
             if self.physics.step_to(&mut self.scene, seconds) {
                 changes.transforms = true;
@@ -495,6 +497,22 @@ impl Viewer {
             self.renderer.update(&self.scene, &p.changes);
         }
         p.captured
+    }
+
+    /// A key went down (`down`) or up; `key` is the browser's `KeyboardEvent.key`. KeySensors and StringSensors
+    /// answer in the next frame. Returns true when the scene listens to the keyboard (the page should then not
+    /// use the key itself).
+    pub fn key(&mut self, key: &str, down: bool) -> bool {
+        if !self.scene.has_key_sensors() {
+            return false;
+        }
+        match x3d_scene::envsense::Key::from_dom(key) {
+            Some(k) => {
+                self.scene.key(k, down);
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn orbit(&mut self, dx: f32, dy: f32) {

@@ -39,7 +39,46 @@ W      wireframe           H  headlight on/off    C  colour mode (display ↔ li
 B      back-face culling   L  lines               P  points
 + / -  exposure             [ / ]  thinner/thicker lines and points    Space  pause/run animation
 T      tone map (off · ACES · AgX)   G  bloom (glow)   O  sun shadows
-S      save screenshot     F5 reload              Esc quit";
+S      save screenshot     F5 reload              Esc quit
+(a scene with a KeySensor or StringSensor gets every key but Esc)";
+
+/// A window key as an X3D KeySensor / StringSensor key.
+fn scene_key(key: &Key) -> Option<x3d_scene::envsense::Key> {
+    use x3d_scene::envsense::Key as K;
+    Some(match key {
+        Key::Character(c) => K::Char(c.chars().next()?),
+        Key::Named(n) => match n {
+            NamedKey::Space => K::Char(' '),
+            NamedKey::Enter => K::Enter,
+            NamedKey::Backspace => K::Backspace,
+            NamedKey::Shift => K::Shift,
+            NamedKey::Control => K::Control,
+            NamedKey::Alt => K::Alt,
+            NamedKey::Home => K::Action(K::HOME),
+            NamedKey::End => K::Action(K::END),
+            NamedKey::PageUp => K::Action(K::PGUP),
+            NamedKey::PageDown => K::Action(K::PGDN),
+            NamedKey::ArrowUp => K::Action(K::UP),
+            NamedKey::ArrowDown => K::Action(K::DOWN),
+            NamedKey::ArrowLeft => K::Action(K::LEFT),
+            NamedKey::ArrowRight => K::Action(K::RIGHT),
+            NamedKey::F1 => K::Action(1),
+            NamedKey::F2 => K::Action(2),
+            NamedKey::F3 => K::Action(3),
+            NamedKey::F4 => K::Action(4),
+            NamedKey::F5 => K::Action(5),
+            NamedKey::F6 => K::Action(6),
+            NamedKey::F7 => K::Action(7),
+            NamedKey::F8 => K::Action(8),
+            NamedKey::F9 => K::Action(9),
+            NamedKey::F10 => K::Action(10),
+            NamedKey::F11 => K::Action(11),
+            NamedKey::F12 => K::Action(12),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct ViewerOptions {
@@ -496,6 +535,19 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::DroppedFile(path) => self.reload_scene(&path),
+            // A scene that listens to the keyboard gets the keys (all but Esc).
+            WindowEvent::KeyboardInput { event, .. }
+                if self.scene.has_key_sensors() && event.logical_key != Key::Named(NamedKey::Escape) =>
+            {
+                if let Some(k) = scene_key(&event.logical_key) {
+                    if !event.repeat {
+                        self.scene.key(k, event.state == ElementState::Pressed);
+                    }
+                    if let Some(s) = &self.state {
+                        s.window.request_redraw();
+                    }
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat => {
                 self.key(&event.logical_key, event_loop);
             }
@@ -577,6 +629,8 @@ impl ApplicationHandler<UserEvent> for App {
                 let animated = !self.scene.animation.is_empty() || !physics.is_empty();
                 if animated {
                     s.renderer.advance_particles(&self.scene, t);
+                    let aspect = s.config.width as f32 / s.config.height.max(1) as f32;
+                    self.scene.set_viewer(s.camera.viewer(aspect));
                     let mut changes = self.scene.advance(t);
                     if physics.step_to(&mut self.scene, t) {
                         changes.transforms = true;
