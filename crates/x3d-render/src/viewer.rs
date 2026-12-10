@@ -728,10 +728,10 @@ impl ApplicationHandler<UserEvent> for App {
                 let t = s.clock.now();
                 let physics = self.physics.get_or_insert_with(|| x3d_physics::Physics::new(&self.scene));
                 let animated = !self.scene.animation.is_empty() || !physics.is_empty();
-                if !animated && self.scene.has_billboards() {
+                if !animated && self.scene.follows_viewer() {
                     // Nothing runs, but Billboards follow the camera.
                     let aspect = s.config.width as f32 / s.config.height.max(1) as f32;
-                    if self.scene.set_viewer(s.camera.viewer(aspect)) {
+                    if self.scene.set_view(s.camera.viewer(aspect), s.config.width, s.config.height) {
                         let changes = x3d_scene::runtime::Changes { transforms: true, ..Default::default() };
                         s.renderer.update(&self.scene, &changes);
                     }
@@ -739,7 +739,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if animated {
                     s.renderer.advance_particles(&self.scene, t);
                     let aspect = s.config.width as f32 / s.config.height.max(1) as f32;
-                    let turned = self.scene.set_viewer(s.camera.viewer(aspect));
+                    let turned = self.scene.set_view(s.camera.viewer(aspect), s.config.width, s.config.height);
                     let dir = self.opts.scene.parent();
                     let scripts = self.scripts.get_or_insert_with(|| crate::scripts::Scripts::new(&self.scene, dir));
                     let mut changes = scripts.advance(&mut self.scene, t);

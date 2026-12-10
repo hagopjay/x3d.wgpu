@@ -386,7 +386,26 @@ impl Scene {
     /// [`crate::runtime::Changes::transforms`]).
     pub fn set_viewer(&mut self, viewer: Viewer) -> bool {
         self.animation.viewer = Some(viewer);
-        self.has_billboards() && self.face_billboards(viewer.position, viewer.orientation * Vec3::Y)
+        let turned = self.has_billboards() && self.face_billboards(viewer.position, viewer.orientation * Vec3::Y);
+        let sized = self.has_layouts() && self.face_screen_text(viewer.view_proj, viewer.orientation);
+        if sized {
+            self.update_worlds();
+            self.update_light_worlds();
+        }
+        turned || sized
+    }
+
+    /// [`Scene::set_viewport`] then [`Scene::set_viewer`]: a host's every frame, for a window of
+    /// `width` × `height` pixels. True if anything moved.
+    pub fn set_view(&mut self, viewer: Viewer, width: u32, height: u32) -> bool {
+        let laid_out = self.set_viewport(width, height);
+        self.set_viewer(viewer) || laid_out
+    }
+
+    /// Whether anything turns or resizes with the viewer or the window (Billboards, Layouts,
+    /// screen text): a host then calls [`Scene::set_view`] every frame.
+    pub fn follows_viewer(&self) -> bool {
+        self.has_billboards() || self.has_layouts()
     }
 
     /// A key went down (`down`) or up. KeySensors and StringSensors send their events in the next

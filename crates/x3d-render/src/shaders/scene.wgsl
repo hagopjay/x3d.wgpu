@@ -46,6 +46,15 @@ struct Frame {
     clusters: vec4u,            // clustered lights: grid x, y, z, w = extra light count (0 = none)
     cluster_z: vec4f,           // near, far, ln(far / near) of the depth slices
     clip_planes: array<vec4f, 8>, // X3D ClipPlanes, world space: keep a·x + b·y + c·z + d ≥ 0
+    layers: array<LayerCam, 8>,   // X3D layers; a draw's light_mask.z says which
+}
+
+// One X3D layer: its own camera into its viewport, and its slice of the depth range.
+struct LayerCam {
+    view_proj: mat4x4f,         // world → window clip space (layer 0 uses frame.view_proj)
+    eye: vec4f,                 // its camera's position
+    depth: vec4f,               // z' = x·z + y; z = 1 if fog reaches it
+    rect: vec4f,                // its viewport in window NDC: min x, min y, max x, max y
 }
 
 struct Draw {
@@ -59,6 +68,7 @@ struct Draw {
     flags: vec4u,               // x = unlit, y = vertex colours, z = 1 for PhysicalMaterial, w = texture bits
     light_mask: vec4u,          // x: bit i = scene light i reaches this draw (X3D light scoping)
                                 // y: bit i = clip plane i cuts it
+                                // z: its X3D layer (0 outside a LayerSet)
     line: vec4f,                // x: line width / point size in pixels
     khr: vec4f,                 // PhysicalMaterial: ior, clearcoat, clearcoat roughness, 0
     sheen: vec4f,               // KHR_materials_sheen: colour, roughness
@@ -117,6 +127,18 @@ const TEX_EMISSIVE: u32 = 16u;
 const TEX_REFLECTION: u32 = 32u;  // multiplied into the base colour…
 const TEX_REFLECT_ADD: u32 = 64u; // …or added to it
 
+// This draw's layer, its camera's clip space (depth slice included) and its eye.
+fn layer_cam() -> LayerCam { return frame.layers[min(draw.light_mask.z, 7u)]; }
+fn to_clip(world: vec4f) -> vec4f {
+    if draw.light_mask.z == 0u { return frame.view_proj * world; }
+    return layer_cam().view_proj * world;
+}
+fn sliced(c: vec4f) -> vec4f {
+    let d = layer_cam().depth;
+    return vec4f(c.xy, c.z * d.x + d.y * c.w, c.w);
+}
+fn eye_pos() -> vec3f { return layer_cam().eye.xyz; }
+
 struct VsIn {
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
@@ -139,7 +161,7 @@ fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     draw = draws[inst];
     let world = draw.model * vec4f(in.position, 1.0);
     var out: VsOut;
-    out.clip = frame.view_proj * world;
+    out.clip = sliced(to_clip(world));
     out.world_pos = world.xyz;
     out.normal = (draw.normal_matrix * vec4f(in.normal, 0.0)).xyz;
     out.color = in.color;
@@ -174,8 +196,8 @@ fn vs_wide(@builtin(vertex_index) vi: u32, in: SegmentIn) -> VsOut {
     let corner = corners[vi];
     let world_a = draw.model * vec4f(in.a, 1.0);
     let world_b = draw.model * vec4f(in.b, 1.0);
-    var ca = frame.view_proj * world_a;
-    var cb = frame.view_proj * world_b;
+    var ca = to_clip(world_a);
+    var cb = to_clip(world_b);
     var out: VsOut;
     // wgpu's clip space keeps 0 ≤ z ≤ w: cut what lies in front of z = 0.
     if ca.z < 0.0 && cb.z < 0.0 {
@@ -200,7 +222,7 @@ fn vs_wide(@builtin(vertex_index) vi: u32, in: SegmentIn) -> VsOut {
 
     let at_b = corner.x > 0.0;
     let c = select(ca, cb, at_b);
-    out.clip = c + vec4f(offset / half * c.w, 0.0, 0.0);
+    out.clip = sliced(c + vec4f(offset / half * c.w, 0.0, 0.0));
     out.world_pos = select(world_a, world_b, at_b).xyz;
     out.normal = vec3f(0.0);
     out.color = select(in.color_a, in.color_b, at_b);
@@ -383,7 +405,7 @@ fn classic_light(light: Light, p: vec3f, n: vec3f, v: vec3f, base: vec3f, specul
 }
 
 fn shade_classic(p: vec3f, n: vec3f, base: vec3f, emissive: vec3f, specular: vec3f, linear_mode: bool) -> vec3f {
-    let v = normalize(frame.camera_pos.xyz - p);
+    let v = normalize(eye_pos() - p);
     let shininess = max(draw.specular.w * 128.0, 1.0);
     var sum = vec3f(0.0);
     for (var i = 0u; i < frame.params.x; i++) {
@@ -391,7 +413,7 @@ fn shade_classic(p: vec3f, n: vec3f, base: vec3f, emissive: vec3f, specular: vec
         sum += classic_light(frame.lights[i], p, n, v, base, specular, shininess, linear_mode, unshadowed(i, p, n));
     }
     // #cluster
-    if frame.clusters.w > 0u {
+    if frame.clusters.w > 0u && draw.light_mask.z == 0u {
         let start = cluster_start(p);
         let count = min(light_grid[start], CLUSTER_MAX);
         for (var k = 0u; k < count; k++) {
@@ -506,7 +528,7 @@ fn pbr_light(light: Light, p: vec3f, s: Surface, ao: f32, shadow: f32) -> vec3f 
 fn shade_pbr(p: vec3f, n: vec3f, base: vec3f, metallic: f32, roughness: f32, ao: f32, emissive: vec3f) -> vec3f {
     var s: Surface;
     s.n = n;
-    s.v = normalize(frame.camera_pos.xyz - p);
+    s.v = normalize(eye_pos() - p);
     s.n_dot_v = max(dot(n, s.v), 1e-4);
     s.roughness = roughness;
     // KHR_materials_ior and _specular: the dielectric F0 and F90; metals keep their colour.
@@ -533,7 +555,7 @@ fn shade_pbr(p: vec3f, n: vec3f, base: vec3f, metallic: f32, roughness: f32, ao:
         sum += pbr_light(frame.lights[i], p, s, ao, unshadowed(i, p, n));
     }
     // #cluster
-    if frame.clusters.w > 0u {
+    if frame.clusters.w > 0u && draw.light_mask.z == 0u {
         let start = cluster_start(p);
         let count = min(light_grid[start], CLUSTER_MAX);
         for (var k = 0u; k < count; k++) {
@@ -653,7 +675,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f 
     let duv_dy = dpdy(in.uv);
     // The cube map along the view ray bounced off the surface (the geometric normal, facing the eye).
     let n_geo = select(vec3f(0.0, 0.0, 1.0), normalize(in.normal), dot(in.normal, in.normal) > 1e-12);
-    let r_dir = reflect(normalize(in.world_pos - frame.camera_pos.xyz), select(-n_geo, n_geo, front));
+    let r_dir = reflect(normalize(in.world_pos - eye_pos()), select(-n_geo, n_geo, front));
     let tex_reflect = textureSample(t_reflection, s_material, r_dir).rgb;
 
     let linear_mode = frame.params.z == 1u;
@@ -727,6 +749,13 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f 
         base_shown = select(base, emissive, unlit);
     }
 
+    // A layer is drawn only inside its Viewport.
+    if draw.light_mask.z != 0u {
+        let r = layer_cam().rect;
+        let ndc = vec2f(in.clip.x / frame.viewport.x * 2.0 - 1.0, 1.0 - in.clip.y / frame.viewport.y * 2.0);
+        if any(ndc < r.xy) || any(ndc > r.zw) { discard; }
+    }
+
     // ClipPlanes (19775-1 11.4.1): what lies on a plane's negative side is not drawn.
     let clips = draw.light_mask.y;
     if clips != 0u {
@@ -736,8 +765,8 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f 
     }
 
     // Fog (19775-1 24.2.1): toward the fog colour with the distance from the eye.
-    if frame.fog.x > 0.5 {
-        let d = length(in.world_pos - frame.camera_pos.xyz);
+    if frame.fog.x > 0.5 && layer_cam().depth.z > 0.5 {
+        let d = length(in.world_pos - eye_pos());
         var f = clamp((frame.fog.y - d) / frame.fog.y, 0.0, 1.0);
         if frame.fog.x > 1.5 { f = select(exp(-d / (frame.fog.y - d)), 0.0, d >= frame.fog.y); }
         rgb = mix(frame.fog_color.rgb, rgb, f);
