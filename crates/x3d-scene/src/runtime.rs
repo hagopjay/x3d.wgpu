@@ -253,6 +253,8 @@ pub enum Behaviour {
     },
     /// `set_boolean` (either value) → `triggerTime` = now.
     TimeTrigger,
+    /// A chaser or damper (X3D 4 Followers): ticks every frame while active.
+    Follower(Box<crate::follow::Follower>),
     /// `set_triggerTime` → `triggerTrue` TRUE.
     BooleanTrigger,
     /// `set_boolean` (either value) → `triggerValue` = `integerKey`.
@@ -408,7 +410,7 @@ fn step(key: &[f32], f: f32) -> usize {
     key.partition_point(|&k| k <= f).saturating_sub(1)
 }
 
-fn rgb_to_hsv(c: Vec3) -> Vec3 {
+pub(crate) fn rgb_to_hsv(c: Vec3) -> Vec3 {
     let (max, min) = (c.max_element(), c.min_element());
     let d = max - min;
     let h = if d <= 0.0 {
@@ -424,7 +426,7 @@ fn rgb_to_hsv(c: Vec3) -> Vec3 {
     Vec3::new(h, s, max)
 }
 
-fn hsv_to_rgb(hsv: Vec3) -> Vec3 {
+pub(crate) fn hsv_to_rgb(hsv: Vec3) -> Vec3 {
     let (h, s, v) = (hsv.x.rem_euclid(1.0) * 6.0, hsv.y, hsv.z);
     let c = v * s;
     let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
@@ -517,6 +519,21 @@ impl Scene {
     /// time-driven animation, so `render --time 2.5` is reproducible.
     pub fn advance(&mut self, t: f64) -> Changes {
         self.advance_with(t, None)
+    }
+
+    /// [`Scene::advance`] to `t` from wherever the scene is, for a still at `t`: one step, or, when
+    /// the scene has Followers (which integrate frame by frame), 60 steps a second from load.
+    pub fn advance_to(&mut self, t: f64) -> Changes {
+        let follows = self.animation.nodes.iter().any(|n| matches!(n, AnimNode::Behaviour(Behaviour::Follower(_))));
+        if !follows {
+            return self.advance(t);
+        }
+        let mut changes = Changes::default();
+        let frames = (t.max(0.0) * 60.0).ceil() as u64;
+        for k in 1..=frames {
+            changes.merge(self.advance((k as f64 / 60.0).min(t)));
+        }
+        changes
     }
 
     /// [`Scene::advance`] with a host for the scene's Scripts. Without one,
@@ -655,6 +672,15 @@ impl Scene {
                 if running != *active {
                     *active = running;
                     queue.push_back((i, Cow::Borrowed("isActive"), Value::Bool(running)));
+                }
+            }
+        }
+
+        // Followers glide one frame on.
+        for (i, node) in anim.nodes.iter_mut().enumerate() {
+            if let AnimNode::Behaviour(Behaviour::Follower(f)) = node {
+                for (field, v) in f.tick(now) {
+                    queue.push_back((i as u32, Cow::Borrowed(field), v));
                 }
             }
         }
@@ -1010,6 +1036,7 @@ impl Scene {
 fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64) -> Vec<(&'static str, Value)> {
     match b {
         Behaviour::RigidBody { .. } => Vec::new(),
+        Behaviour::Follower(f) => f.receive(field, v, now),
         Behaviour::Interpolator { key, values } => match (field, v.float()) {
             ("fraction", Some(f)) => interpolate(key, values, f).map(|v| ("value", v)).into_iter().collect(),
             _ => Vec::new(),

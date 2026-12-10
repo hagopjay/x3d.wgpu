@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Full" version="4.0">
+  <head><meta name="description" content="X3D 4 Followers: four balls chase a target that jumps from side to side every 3 s. Top to bottom: PositionDamper of order 1, 3 and 5, then a PositionChaser. A ColorDamper fades the floor and an OrientationChaser turns the arrow."/></head>
+  <Scene>
+    <Viewpoint position="0 0.3 9" description="Followers"/>
+    <Background skyColor="0.07 0.08 0.1"/>
+    <DirectionalLight direction="-0.3 -0.8 -0.5" intensity="1.2"/>
+    <TimeSensor DEF='Clock' cycleInterval='6' loop='true'/>
+    <Transform DEF='Ball0' translation='-3 1.5 0'><Shape><Appearance><PhysicalMaterial baseColor='1 0.45 0.2' metallic='0' roughness='0.35'/></Appearance><Sphere radius='0.3'/></Shape></Transform>
+    <PositionDamper DEF='F0' order='1' tau='0.35' initialValue='-3 1.5 0' initialDestination='-3 1.5 0'/>
+    <PositionInterpolator DEF='Target0' key='0 0.5 0.5 1' keyValue='-3 1.5 0, -3 1.5 0, 3 1.5 0, 3 1.5 0'/>
+    <ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Target0' toField='set_fraction'/>
+    <ROUTE fromNode='Target0' fromField='value_changed' toNode='F0' toField='set_destination'/>
+    <ROUTE fromNode='F0' fromField='value_changed' toNode='Ball0' toField='set_translation'/>
+    <Transform DEF='Ball1' translation='-3 0.5 0'><Shape><Appearance><PhysicalMaterial baseColor='1 0.8 0.2' metallic='0' roughness='0.35'/></Appearance><Sphere radius='0.3'/></Shape></Transform>
+    <PositionDamper DEF='F1' order='3' tau='0.25' initialValue='-3 0.5 0' initialDestination='-3 0.5 0'/>
+    <PositionInterpolator DEF='Target1' key='0 0.5 0.5 1' keyValue='-3 0.5 0, -3 0.5 0, 3 0.5 0, 3 0.5 0'/>
+    <ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Target1' toField='set_fraction'/>
+    <ROUTE fromNode='Target1' fromField='value_changed' toNode='F1' toField='set_destination'/>
+    <ROUTE fromNode='F1' fromField='value_changed' toNode='Ball1' toField='set_translation'/>
+    <Transform DEF='Ball2' translation='-3 -0.5 0'><Shape><Appearance><PhysicalMaterial baseColor='0.4 0.9 0.3' metallic='0' roughness='0.35'/></Appearance><Sphere radius='0.3'/></Shape></Transform>
+    <PositionDamper DEF='F2' order='5' tau='0.18' initialValue='-3 -0.5 0' initialDestination='-3 -0.5 0'/>
+    <PositionInterpolator DEF='Target2' key='0 0.5 0.5 1' keyValue='-3 -0.5 0, -3 -0.5 0, 3 -0.5 0, 3 -0.5 0'/>
+    <ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Target2' toField='set_fraction'/>
+    <ROUTE fromNode='Target2' fromField='value_changed' toNode='F2' toField='set_destination'/>
+    <ROUTE fromNode='F2' fromField='value_changed' toNode='Ball2' toField='set_translation'/>
+    <Transform DEF='Ball3' translation='-3 -1.5 0'><Shape><Appearance><PhysicalMaterial baseColor='0.3 0.7 1' metallic='0' roughness='0.35'/></Appearance><Sphere radius='0.3'/></Shape></Transform>
+    <PositionChaser DEF='F3' duration='0.9' initialValue='-3 -1.5 0' initialDestination='-3 -1.5 0'/>
+    <PositionInterpolator DEF='Target3' key='0 0.5 0.5 1' keyValue='-3 -1.5 0, -3 -1.5 0, 3 -1.5 0, 3 -1.5 0'/>
+    <ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Target3' toField='set_fraction'/>
+    <ROUTE fromNode='Target3' fromField='value_changed' toNode='F3' toField='set_destination'/>
+    <ROUTE fromNode='F3' fromField='value_changed' toNode='Ball3' toField='set_translation'/>
+    <Transform translation='0 -2.6 0'><Shape><Appearance><PhysicalMaterial DEF='Floor' baseColor='0.3 0.3 0.6' metallic='0' roughness='0.8'/></Appearance><Box size='8 0.1 3'/></Shape></Transform>
+    <ColorDamper DEF='Fade' tau='0.5' order='2' initialValue='0.3 0.3 0.6' initialDestination='0.3 0.3 0.6'/>
+    <ColorInterpolator DEF='FloorTarget' key='0 0.5 0.5 1' keyValue='0.3 0.3 0.6, 0.3 0.3 0.6, 0.6 0.3 0.2, 0.6 0.3 0.2'/>
+    <ROUTE fromNode='Clock' fromField='fraction_changed' toNode='FloorTarget' toField='set_fraction'/>
+    <ROUTE fromNode='FloorTarget' fromField='value_changed' toNode='Fade' toField='set_destination'/>
+    <ROUTE fromNode='Fade' fromField='value_changed' toNode='Floor' toField='set_baseColor'/>
+    <Transform DEF='Arrow' translation='0 2.6 0'><Transform rotation='0 0 1 -1.5708'><Shape><Appearance><PhysicalMaterial baseColor='0.9 0.9 0.95' metallic='0' roughness='0.3'/></Appearance><Cone bottomRadius='0.25' height='0.8'/></Shape></Transform></Transform>
+    <OrientationChaser DEF='Turn' duration='1.2'/>
+    <OrientationInterpolator DEF='TurnTarget' key='0 0.5 0.5 1' keyValue='0 1 0 3.1416, 0 1 0 3.1416, 0 1 0 0, 0 1 0 0'/>
+    <ROUTE fromNode='Clock' fromField='fraction_changed' toNode='TurnTarget' toField='set_fraction'/>
+    <ROUTE fromNode='TurnTarget' fromField='value_changed' toNode='Turn' toField='set_destination'/>
+    <ROUTE fromNode='Turn' fromField='value_changed' toNode='Arrow' toField='set_rotation'/>
+  </Scene>
+</X3D>

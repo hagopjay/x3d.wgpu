@@ -2195,6 +2195,43 @@ impl<'a, 'i> Loader<'a, 'i> {
     }
 
     /// The event-graph node for a DEF name, created on first use.
+    /// A chaser or damper from its fields (X3D 4 Followers; see [`crate::follow`]).
+    fn follower(&self, n: Node<'a, 'i>, kind: crate::follow::Kind, damper: bool) -> Option<crate::follow::Follower> {
+        use crate::follow::{Fv, Kind};
+        use crate::runtime::Value;
+        let read = |field: &str| -> Option<Fv> {
+            let v = match kind {
+                Kind::Scalar => Value::Float(n.field_or(field, 0.0f32).ok()?),
+                Kind::Vec2 => Value::Vec2(n.field_or(field, glam::Vec2::ZERO).ok()?),
+                Kind::Vec3 | Kind::Color => Value::Vec3(n.field_or(field, glam::Vec3::ZERO).ok()?),
+                Kind::Rotation => Value::Rotation(n.field_or(field, glam::Quat::IDENTITY).ok()?),
+            };
+            Fv::from_value(kind, v)
+        };
+        let value = read("initialValue")?;
+        let destination = read("initialDestination")?;
+        let now = crate::runtime::LOAD_TIME;
+        Some(if damper {
+            crate::follow::Follower::damper(
+                kind,
+                f64::from(n.field_or("tau", 0.3f32).unwrap_or(0.3)),
+                n.field_or("order", 3).unwrap_or(3),
+                n.field_or("tolerance", -1.0f32).unwrap_or(-1.0),
+                value,
+                destination,
+                now,
+            )
+        } else {
+            crate::follow::Follower::chaser(
+                kind,
+                f64::from(n.field_or("duration", 1.0f32).unwrap_or(1.0)),
+                value,
+                destination,
+                now,
+            )
+        })
+    }
+
     fn anim_node(&mut self, def: &str) -> Option<u32> {
         let n = *self.defs.get(def)?;
         self.anim_node_of(n, def)
@@ -2243,6 +2280,10 @@ impl<'a, 'i> Loader<'a, 'i> {
                 "RigidBody" => {
                     let &(collection, body) = self.body_ids.get(&n.id())?;
                     AnimNode::Behaviour(Behaviour::RigidBody { collection, body })
+                }
+                name if crate::follow::kind_of(name).is_some() => {
+                    let (kind, damper) = crate::follow::kind_of(name)?;
+                    AnimNode::Behaviour(Behaviour::Follower(Box::new(self.follower(n, kind, damper)?)))
                 }
                 "BooleanFilter" => AnimNode::Behaviour(Behaviour::BooleanFilter),
                 "BooleanToggle" => AnimNode::Behaviour(Behaviour::BooleanToggle {
