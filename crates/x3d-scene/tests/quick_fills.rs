@@ -97,5 +97,6 @@ fn texture_background_takes_its_sky_colour() {
     assert!(s.report.unsupported.is_empty(), "{:?}", s.report.unsupported);
     let s =
         scene("<TextureBackground><ImageTexture containerField='frontTexture' url='\"a.png\"'/></TextureBackground>");
-    assert!(s.report.unsupported.contains_key("TextureBackground textures"), "{:?}", s.report.unsupported);
+    // Parsed from a string there is no folder for the image: reported, and the face stays empty.
+    assert!(s.background.panorama.iter().all(Option::is_none));
 }

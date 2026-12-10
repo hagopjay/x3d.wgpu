@@ -424,6 +424,8 @@ pub struct Renderer {
     /// TAA and GTAO (HDR path, needs compute).
     temporal: Option<crate::temporal::Temporal>,
     background: Background,
+    /// The sky pass, when the Background is more than one colour.
+    sky: Option<crate::sky::Sky>,
     scene_headlight: bool,
     targets: Option<Targets>,
     warned_lights: bool,
@@ -610,6 +612,7 @@ impl Renderer {
             shader_fields: Vec::new(),
             lights: Vec::new(),
             background: Background::default(),
+            sky: None,
             scene_headlight: true,
             targets: None,
             post: None,
@@ -801,6 +804,14 @@ impl Renderer {
         self.lights.clone_from(&scene.lights);
         self.switches.clone_from(&scene.switches);
         self.background = scene.background.clone();
+        self.sky = (!self.background.is_plain()).then(|| {
+            let faces = self.background.panorama.each_ref().map(|t| {
+                t.as_ref().and_then(|t| {
+                    crate::environment::open(t).map_err(|e| log::warn!("Background image {e}; left out")).ok()
+                })
+            });
+            crate::sky::Sky::new(&self.device, &self.queue, &self.background, &faces)
+        });
         self.fog = scene.fog.map_or(([0.0; 4], [0.0; 4]), |f| {
             ([if f.exponential { 2.0 } else { 1.0 }, f.visibility_range, 0.0, 0.0], f.color.extend(1.0).to_array())
         });
@@ -1346,6 +1357,19 @@ impl Renderer {
         } else {
             clear_color(&self.background, srgb_out)
         };
+        let sky_on = settings.view != DebugView::ObjectId && self.sky.is_some();
+        if let Some(sky) = self.sky.as_mut().filter(|_| sky_on) {
+            let format = if hdr { HDR_FORMAT } else { self.color_format };
+            sky.prepare(
+                &self.device,
+                &self.queue,
+                view,
+                camera.projection(aspect),
+                format,
+                self.sample_count,
+                srgb_out,
+            );
+        }
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         if !plan.passes.is_empty() {
             if self.shadow.pipeline.is_none() {
@@ -1461,6 +1485,9 @@ impl Renderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                if let Some(sky) = self.sky.as_ref().filter(|_| sky_on) {
+                    stats.draw_calls += sky.draw(&mut pass);
+                }
                 self.record_draws(&mut pass, &ordered[..n_opaque], indirect, &|_| false, &mut stats);
                 drop(pass);
                 if let (Some(occ), Some(gc)) = (&self.occlusion, &self.gpu_cull) {
@@ -1490,6 +1517,9 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if let Some(sky) = self.sky.as_ref().filter(|_| sky_on && !two_phase) {
+                stats.draw_calls += sky.draw(&mut pass);
+            }
             if two_phase {
                 // Phase 2: the newly visible opaque draws (phase 1 issued the direct ones already),
                 // then every transparent one, all from the arguments the Hi-Z test wrote.

@@ -1756,6 +1756,11 @@ impl<'a, 'i> Loader<'a, 'i> {
             return Ok(None);
         }
         let urls: Vec<String> = el.field_or("url", Vec::new())?;
+        self.texture_from_urls(el, &urls)
+    }
+
+    /// The first of `urls` that loads: a `data:` url, or a file next to the scene. `el` gives repeatS / repeatT.
+    fn texture_from_urls(&mut self, el: Node<'a, 'i>, urls: &[String]) -> Result<Option<TextureRef>> {
         // 🦀 `data:` urls carry the image itself (base64), no folder needed.
         if let Some(bytes) = urls.iter().find_map(|u| data_url_bytes(u)) {
             use std::hash::{Hash, Hasher};
@@ -2098,24 +2103,34 @@ impl<'a, 'i> Loader<'a, 'i> {
         if std::mem::replace(&mut self.seen_background, true) {
             return Ok(()); // only the first Background is bound
         }
-        let b = Background {
+        let mut b = Background {
             sky_colors: n.field_or("skyColor", vec![Vec3::ZERO])?,
             sky_angles: n.field_or("skyAngle", Vec::new())?,
             ground_colors: n.field_or("groundColor", Vec::new())?,
             ground_angles: n.field_or("groundAngle", Vec::new())?,
             transparency: n.field_or("transparency", 0.0)?,
+            panorama: Default::default(),
         };
-        if b.sky_colors.len() > 1 || !b.ground_colors.is_empty() {
-            self.scene.report.approximated("Background gradient (zenith colour only; see the sky quest)");
+        // GPU cube-face order: +X −X +Y −Y +Z −Z; X3D's front is −Z, back +Z.
+        let order = ["right", "left", "top", "bottom", "back", "front"];
+        for (slot, face) in b.panorama.iter_mut().zip(order) {
+            if n.has_tag_name("TextureBackground") {
+                let long = format!("{face}Texture");
+                let child =
+                    elements(n).find(|c| matches!(c.attribute("containerField"), Some(f) if f == face || f == long));
+                if let Some(c) = child {
+                    let c = self.resolve(c)?;
+                    *slot = self.texture(c)?;
+                }
+            } else {
+                let urls: Vec<String> = n.field_or(&format!("{face}Url"), Vec::new())?;
+                if !urls.is_empty() {
+                    *slot = self.texture_from_urls(n, &urls)?;
+                }
+            }
         }
-        if n.has_tag_name("TextureBackground") && elements(n).next().is_some() {
-            self.scene.report.unsupported("TextureBackground textures");
-        }
-        if ["frontUrl", "backUrl", "leftUrl", "rightUrl", "topUrl", "bottomUrl"]
-            .iter()
-            .any(|u| n.attribute(*u).is_some())
-        {
-            self.scene.report.unsupported("Background panorama images");
+        if b.ground_colors.len() > b.ground_angles.len() + 1 || b.sky_colors.len() > b.sky_angles.len() + 1 {
+            self.scene.report.warn(format!("{}: more colours than angles + 1; the extra ones are ignored", n.label()));
         }
         self.scene.background = b;
         Ok(())
