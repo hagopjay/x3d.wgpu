@@ -20,6 +20,7 @@ use roxmltree::{Document, Node, NodeId};
 use crate::error::{Error, Result};
 use crate::fields::FieldValue;
 use crate::geometry::{self, IndexError, Parts, Polygons};
+use crate::geometry2d;
 use crate::pointer::{Drag, DragKind, POINTER_SENSORS, SensorRef};
 use crate::runtime::{
     AnimNode, Behaviour, KeyValues, Local, Route, Target, TextureTransform2D, TransformNode, Trs, Value, field_name,
@@ -523,7 +524,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                 }
                 Ok(())
             }
-            "Background" => self.background(n),
+            "Background" | "TextureBackground" => self.background(n),
             "Fog" => self.fog(n),
             "Inline" => self.inline(n, world),
             "RigidBodyCollection" => self.rigid_body_collection(n, world),
@@ -536,7 +537,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                 Ok(())
             }
             // TimeSensors, interpolators… are wired up from the ROUTEs at the end.
-            _ if is_behaviour(name) => Ok(()),
+            _ if is_behaviour(name) || name == "EaseInEaseOut" || name.ends_with("Interpolator2D") => Ok(()),
             _ if is_silent(name) => Ok(()),
             other => {
                 self.scene.report.unsupported(other);
@@ -869,6 +870,25 @@ impl<'a, 'i> Loader<'a, 'i> {
             "ElevationGrid" => self.elevation_grid(g)?.tessellate(),
             "Extrusion" => self.extrusion(g)?.tessellate(),
             "IndexedLineSet" | "LineSet" => self.lines(g)?,
+            "Arc2D" => geometry2d::arc(
+                g.field_or("radius", 1.0)?,
+                g.field_or("startAngle", 0.0)?,
+                g.field_or("endAngle", std::f32::consts::FRAC_PI_2)?,
+                segments,
+            ),
+            "ArcClose2D" => geometry2d::arc_close(
+                g.field_or("radius", 1.0)?,
+                g.field_or("startAngle", 0.0)?,
+                g.field_or("endAngle", std::f32::consts::FRAC_PI_2)?,
+                g.attribute("closureType").is_none_or(|c| c.trim().trim_matches('"') != "CHORD"),
+                segments,
+            ),
+            "Circle2D" => geometry2d::circle(g.field_or("radius", 1.0)?, segments),
+            "Disk2D" => geometry2d::disk(g.field_or("innerRadius", 0.0)?, g.field_or("outerRadius", 1.0)?, segments),
+            "Rectangle2D" => geometry2d::rectangle(g.field_or("size", Vec2::splat(2.0))?),
+            "TriangleSet2D" => geometry2d::triangle_set(&g.field_or::<Vec<Vec2>>("vertices", Vec::new())?),
+            "Polyline2D" => geometry2d::polyline(&g.field_or::<Vec<Vec2>>("lineSegments", Vec::new())?),
+            "Polypoint2D" => geometry2d::polypoint(&g.field_or::<Vec<Vec2>>("point", Vec::new())?),
             "PointSet" => {
                 let points = self.points(g)?;
                 let colors = self.colors(g)?;
@@ -880,7 +900,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
         };
         if mesh.topology == Topology::Triangles {
-            mesh.solid = g.field_or("solid", true)?;
+            // Geometry2D's filled shapes are two-sided unless told otherwise.
+            let two_d = g.name().ends_with("2D");
+            mesh.solid = g.field_or("solid", !two_d)?;
         }
         mesh.rgba_colors = self.child(g, &["ColorRGBA"])?.is_some();
         mesh.label = g.label();
@@ -2086,6 +2108,9 @@ impl<'a, 'i> Loader<'a, 'i> {
         if b.sky_colors.len() > 1 || !b.ground_colors.is_empty() {
             self.scene.report.approximated("Background gradient (zenith colour only; see the sky quest)");
         }
+        if n.has_tag_name("TextureBackground") && elements(n).next().is_some() {
+            self.scene.report.unsupported("TextureBackground textures");
+        }
         if ["frontUrl", "backUrl", "leftUrl", "rightUrl", "topUrl", "bottomUrl"]
             .iter()
             .any(|u| n.attribute(*u).is_some())
@@ -2372,6 +2397,43 @@ impl<'a, 'i> Loader<'a, 'i> {
                     let (kind, damper) = crate::follow::kind_of(name)?;
                     AnimNode::Behaviour(Behaviour::Follower(Box::new(self.follower(n, kind, damper)?)))
                 }
+                "SplinePositionInterpolator" | "SplinePositionInterpolator2D" | "SplineScalarInterpolator" => {
+                    let (values, velocity, dims): (Vec<Vec4>, Vec<Vec4>, u8) = match n.name() {
+                        "SplineScalarInterpolator" => {
+                            let f = |name| n.field_or::<Vec<f32>>(name, Vec::new()).unwrap_or_default();
+                            let v4 = |v: Vec<f32>| v.into_iter().map(|x| Vec4::new(x, 0.0, 0.0, 0.0)).collect();
+                            (v4(f("keyValue")), v4(f("keyVelocity")), 1)
+                        }
+                        "SplinePositionInterpolator2D" => {
+                            let f = |name| n.field_or::<Vec<Vec2>>(name, Vec::new()).unwrap_or_default();
+                            let v4 = |v: Vec<Vec2>| v.into_iter().map(|x| x.extend(0.0).extend(0.0)).collect();
+                            (v4(f("keyValue")), v4(f("keyVelocity")), 2)
+                        }
+                        _ => {
+                            let f = |name| n.field_or::<Vec<Vec3>>(name, Vec::new()).unwrap_or_default();
+                            let v4 = |v: Vec<Vec3>| v.into_iter().map(|x| x.extend(0.0)).collect();
+                            (v4(f("keyValue")), v4(f("keyVelocity")), 3)
+                        }
+                    };
+                    AnimNode::Behaviour(Behaviour::Spline(Box::new(crate::interp::Spline::new(
+                        &key,
+                        &values,
+                        &velocity,
+                        n.field_or("closed", false).unwrap_or(false),
+                        n.field_or("normalizeVelocity", false).unwrap_or(false),
+                        dims,
+                    ))))
+                }
+                "SquadOrientationInterpolator" => {
+                    AnimNode::Behaviour(Behaviour::Squad(Box::new(crate::interp::Squad::new(
+                        &key,
+                        &n.field_or::<Vec<Quat>>("keyValue", Vec::new()).unwrap_or_default(),
+                    ))))
+                }
+                "EaseInEaseOut" => AnimNode::Behaviour(Behaviour::Ease {
+                    key: key.clone(),
+                    ease: n.field_or("easeInEaseOut", Vec::new()).unwrap_or_default(),
+                }),
                 "BooleanFilter" => AnimNode::Behaviour(Behaviour::BooleanFilter),
                 "BooleanToggle" => AnimNode::Behaviour(Behaviour::BooleanToggle {
                     state: n.field_or("toggle", false).unwrap_or(false),
