@@ -1953,7 +1953,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                         from_field: field_name(from_field).to_owned(),
                         to,
                         to_field: field_name(to_field).to_owned(),
-                    })
+                    });
                 }
                 (None, _) => self.scene.report.ignored(&format!("ROUTE from {from_kind}")),
                 (_, None) => self.scene.report.ignored(&format!("ROUTE to {to_kind}.{}", field_name(to_field))),
