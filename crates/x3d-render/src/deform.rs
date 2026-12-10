@@ -133,4 +133,21 @@ impl ScriptHost for Both<'_> {
         v.extend(self.1.event(node, field, value, now));
         v
     }
+    fn take_pending_with(&mut self, strings: &mut Vec<String>) -> Vec<(u32, String, Value)> {
+        let mut v = self.0.take_pending_with(strings);
+        v.extend(self.1.take_pending_with(strings));
+        v
+    }
+    fn event_with(
+        &mut self,
+        node: u32,
+        field: &str,
+        value: Value,
+        now: f64,
+        strings: &mut Vec<String>,
+    ) -> Vec<(String, Value)> {
+        let mut v = self.0.event_with(node, field, value, now, strings);
+        v.extend(self.1.event_with(node, field, value, now, strings));
+        v
+    }
 }

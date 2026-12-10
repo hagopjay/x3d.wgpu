@@ -972,9 +972,30 @@ pub struct ScriptDecl {
     pub binds: Vec<ScriptBind>,
     /// The Script's other `MetadataString`s (name, values), e.g. a WGSL Script's `entries`.
     pub meta: Vec<(String, Vec<String>)>,
+    /// ECMAScript code, when the Script has no Wasm or WGSL url: the CDATA text or an inline
+    /// `ecmascript:` / `javascript:` url, without that prefix. `None` with a `.js` url: a host loads it.
+    pub source: Option<String>,
 }
 
 impl ScriptDecl {
+    /// Its code is ECMAScript (run by `ecmascript::JsHost`), rather than Wasm or WGSL.
+    pub fn is_ecmascript(&self) -> bool {
+        self.source.is_some() || (!self.is_wasm() && !self.is_wgsl() && self.js_url().is_some())
+    }
+
+    /// Its code is Wasm (run by `script::ScriptRunner`).
+    pub fn is_wasm(&self) -> bool {
+        self.url.iter().any(|u| {
+            let u = u.trim();
+            u.ends_with(".wasm") || u.starts_with("data:application/wasm")
+        })
+    }
+
+    /// The first url naming a `.js` file.
+    pub fn js_url(&self) -> Option<&str> {
+        self.url.iter().map(|u| u.trim()).find(|u| u.ends_with(".js") || u.ends_with(".mjs"))
+    }
+
     /// Its code is WGSL (a compute kernel, run by a GPU host) rather than Wasm.
     pub fn is_wgsl(&self) -> bool {
         self.url.iter().any(|u| {

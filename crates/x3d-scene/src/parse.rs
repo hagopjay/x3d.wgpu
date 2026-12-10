@@ -2205,8 +2205,28 @@ impl<'a, 'i> Loader<'a, 'i> {
                 || u.ends_with(".wgsl")
                 || u.starts_with("data:text/wgsl")
         };
-        if !url.iter().any(code) {
-            self.scene.report.ignored("Script (only Wasm or WGSL code runs here)");
+        // ECMAScript: inline in a url, or in the element's CDATA (XML puts the code there).
+        let strip = |c: &str| -> Option<String> {
+            let c = c.trim_start();
+            let lower = c.get(..11).unwrap_or_default().to_ascii_lowercase();
+            ["ecmascript:", "javascript:", "vrmlscript:"]
+                .iter()
+                .any(|p| lower.starts_with(p))
+                .then(|| c[11..].to_owned())
+        };
+        let cdata: String = n.children().filter(Node::is_text).filter_map(|c| c.text()).collect();
+        let source = if url.iter().any(code) {
+            None
+        } else if let Some(s) = url.iter().find_map(|u| strip(u)) {
+            Some(s)
+        } else if !cdata.trim().is_empty() {
+            Some(strip(&cdata).unwrap_or(cdata))
+        } else {
+            None
+        };
+        let js_file = url.iter().any(|u| u.trim().ends_with(".js") || u.trim().ends_with(".mjs"));
+        if !url.iter().any(code) && source.is_none() && !js_file {
+            self.scene.report.ignored("Script without code");
             return None;
         }
         let fields = elements(n)
@@ -2248,12 +2268,21 @@ impl<'a, 'i> Loader<'a, 'i> {
             let targets = kids.into_iter().filter_map(|c| self.anim_node_of(c, group)).collect();
             binds.push(crate::scene::ScriptBind { field: field.clone(), writable, targets, splat: None });
         }
-        let decl = crate::scene::ScriptDecl { anim: 0, def: def.to_owned(), url, fields, binds, meta };
-        self.scene.report.approximated(if decl.is_wgsl() {
-            "Script with WGSL code (compute ROUTE, project extension; runs only with a GPU host)"
+        let decl = crate::scene::ScriptDecl { anim: 0, def: def.to_owned(), url, fields, binds, meta, source };
+        if decl.is_ecmascript() {
+            let fields = &decl.fields;
+            if !cfg!(feature = "ecmascript") {
+                self.scene.report.ignored("Script with ECMAScript code (build with the `ecmascript` feature)");
+            } else if fields.iter().any(|f| f.ty.ends_with("Node")) {
+                self.scene.report.approximated("Script SFNode / MFNode fields (the script sees null; no scene access)");
+            }
         } else {
-            "Script with Wasm code (project extension; runs only with a ScriptHost)"
-        });
+            self.scene.report.approximated(if decl.is_wgsl() {
+                "Script with WGSL code (compute ROUTE, project extension; runs only with a GPU host)"
+            } else {
+                "Script with Wasm code (project extension; runs only with a ScriptHost)"
+            });
+        }
         Some(decl)
     }
 

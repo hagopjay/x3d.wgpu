@@ -169,7 +169,7 @@ impl EnvSensor {
     }
 }
 
-fn intern(strings: &mut Vec<String>, s: &str) -> Value {
+pub(crate) fn intern(strings: &mut Vec<String>, s: &str) -> Value {
     let i = match strings.iter().position(|x| x == s) {
         Some(i) => i,
         None => {
@@ -295,7 +295,8 @@ impl Animation {
                 }
             }
         }
-        let keys = std::mem::take(&mut self.keys);
+        // One key per cascade (the cascade runs again while keys wait).
+        let keys: Vec<(Key, bool)> = if self.keys.is_empty() { Vec::new() } else { vec![self.keys.remove(0)] };
         let Self { nodes, strings, .. } = self;
         for (key, down) in keys {
             for (i, node) in nodes.iter_mut().enumerate() {

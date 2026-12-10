@@ -116,7 +116,7 @@ pub fn run(opts: ViewerOptions) -> Result<()> {
         Arc::new(Mutex::new(std::iter::once(opts.scene.clone()).chain(opts.shader.clone()).collect::<Vec<_>>()));
     spawn_watcher(Arc::clone(&watched), event_loop.create_proxy());
 
-    let mut app = App { opts, scene, watched, state: None, failure: None, physics: None };
+    let mut app = App { opts, scene, watched, state: None, failure: None, physics: None, scripts: None };
     event_loop.run_app(&mut app)?;
     // 🦀 Errors inside callbacks can't be returned through winit, so we
     // park the first one and return it here.
@@ -165,6 +165,8 @@ struct App {
     failure: Option<anyhow::Error>,
     /// Rigid body physics for the scene, built on the first frame.
     physics: Option<x3d_physics::Physics>,
+    /// The scene's Scripts, loaded on the first frame.
+    scripts: Option<crate::scripts::Scripts>,
 }
 
 /// Everything that exists only while we have a window.
@@ -311,6 +313,7 @@ impl App {
                 }
                 self.scene = scene;
                 self.physics = None;
+                self.scripts = None;
                 if path != self.opts.scene {
                     let mut w = self.watched.lock().expect("watch list lock");
                     w.retain(|p| *p != self.opts.scene);
@@ -631,7 +634,9 @@ impl ApplicationHandler<UserEvent> for App {
                     s.renderer.advance_particles(&self.scene, t);
                     let aspect = s.config.width as f32 / s.config.height.max(1) as f32;
                     self.scene.set_viewer(s.camera.viewer(aspect));
-                    let mut changes = self.scene.advance(t);
+                    let dir = self.opts.scene.parent();
+                    let scripts = self.scripts.get_or_insert_with(|| crate::scripts::Scripts::new(&self.scene, dir));
+                    let mut changes = scripts.advance(&mut self.scene, t);
                     if physics.step_to(&mut self.scene, t) {
                         changes.transforms = true;
                         changes.lights = true;

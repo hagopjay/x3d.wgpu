@@ -465,12 +465,16 @@ fn main() -> Result<()> {
             // shot is taken from the start, so ProximitySensors and VisibilitySensors see it.
             let aspect = common.size.0 as f32 / common.size.1.max(1) as f32;
             scene.set_viewer(x3d_render::headless::camera_for(&scene, viewpoint).viewer(aspect));
-            scene.advance(0.0); // load: the first Viewpoint is bound, intros start
+            let mut scripts = x3d_render::scripts::Scripts::new(&scene, file.parent());
+            scripts.advance(&mut scene, 0.0); // load: the first Viewpoint is bound, intros start
             if let Some(i) = viewpoint {
                 scene.bind_viewpoint(i);
-                scene.advance(0.0);
+                scripts.advance(&mut scene, 0.0);
             }
-            scene.advance_to(time);
+            scripts.advance_to(&mut scene, time);
+            for line in scripts.log() {
+                eprintln!("{line}");
+            }
             // Rigid bodies: simulate from load to `time` in fixed steps (reproducible).
             x3d_physics::Physics::new(&scene).step_to(&mut scene, time);
             let t_load = t0.elapsed();

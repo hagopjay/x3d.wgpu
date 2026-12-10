@@ -135,6 +135,7 @@ const SILENT: &[&str] =
 /// Conditional: BooleanToggle and PositionInterpolator2D need a ROUTE;
 /// the pointing-device sensors (Touch, Plane, Cylinder, Sphere), the environmental sensors
 /// (Proximity, Visibility, Transform) and the keyboard sensors (Key, String) need a ROUTE from them;
+/// a Script runs when its code is ECMAScript (feature `ecmascript`), Wasm or WGSL and a host runs it;
 /// ComposedCubeMapTexture is read only by an EnvironmentLight; and these three
 /// are approximated only in some cases, so the report says so only then:
 /// MultiTextureCoordinate (when there is a second set), TextureCoordinateGenerator
@@ -150,6 +151,7 @@ const CONDITIONAL: &[&str] = &[
     "TransformSensor",
     "KeySensor",
     "StringSensor",
+    "Script",
     "PositionInterpolator2D",
     "ComposedCubeMapTexture",
     "MultiTextureCoordinate",
