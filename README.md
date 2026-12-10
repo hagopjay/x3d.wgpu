@@ -66,7 +66,7 @@ warnings:
 | `info FILE [--shapes]` | Loss report, bounds, viewpoints, routes, per-shape triangle counts. |
 | `shaders FILE [--show]` | Lists each ComposedShader and whether it compiles; `--show` prints the translated GLSL. |
 | `adapters [--backend vulkan] [--budget] [--profile weak]` | Lists the GPUs wgpu can see; `--budget` prints every setting this GPU gets and the limit or feature it came from. |
-| `bench FILE [--frames 60] [--cull cpu\|gpu\|off]` | N frames off-screen: GPU ms per pass (shadow, cull, scene, bloom, tone map) from timestamp queries (`null` where unsupported, never a CPU stand-in), CPU ms, culling counts, pipeline-cache effect. |
+| `bench FILE [--frames 60] [--cull cpu\|gpu\|occlusion\|off]` | N frames off-screen: GPU ms per pass (shadow, cull, scene, bloom, tone map) from timestamp queries (`null` where unsupported, never a CPU stand-in), CPU ms, culling counts, pipeline-cache effect. |
 | `behaviour FILE --targets A,B [--ptr spec.json] [--dur-ms 5000] [--dt-ms 16.667] [--click DEF@MS]` | Runs the animation on a **virtual clock** (sample k at exactly k·dt, each click at its exact time) and prints every Transform / material / visibility sample as JSON, in the rows of x3d.loom's behaviour judge. No GPU. See [below](#behaviour-a-third-runtime-under-the-judge). |
 | `conform [conformance] [--receipt r.json]` | Renders scenes whose expected pixels were measured in X_ITE (Loom record) and validated by x3d_mcp; writes a receipt where every number names its source. |
 
@@ -74,7 +74,7 @@ Shared options: `--backend auto|vulkan|metal|dx12|gl`, `--size 1920x1080`, `--ms
 `--view lit|normals|depth|base-color|lighting-only|facing|uv`, `--color-mode display|linear`,
 `--exposure 1.0`, `--wireframe`, `--headlight true|false`, `--no-cull`, `--segments 48`, `--strict`,
 `--load-all-inlines`, `--line-scale 1.0`, `--hide-lines`, `--hide-points`,
-`--tone-map off|aces|agx`, `--bloom 0.15`, `--bloom-threshold 0.8`, `--shadows`, `--cull off|cpu|gpu`,
+`--tone-map off|aces|agx`, `--bloom 0.15`, `--bloom-threshold 0.8`, `--shadows`, `--cull off|cpu|gpu|occlusion` (`occlusion`: GPU frustum culling plus two-phase Hi-Z occlusion culling, `occlusion.rs`),
 `--profile auto|weak` (`weak` emulates a WebGL2-class GPU: downlevel limits, no optional features),
 `--ibl single|split|multi` (EnvironmentLight energy model), `--encode srgb|gamma22` (`gamma22` = X_ITE's output curve).
 
