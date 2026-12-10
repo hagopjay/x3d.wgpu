@@ -269,15 +269,12 @@ impl StringSensor {
 impl Animation {
     /// `s` as an event value (strings are kept in [`Animation::strings`]).
     pub fn intern(&mut self, s: &str) -> Value {
-        intern(&mut self.strings, s)
+        self.pool.string(s)
     }
 
     /// The text of a [`Value::Str`].
     pub fn string(&self, v: Value) -> Option<&str> {
-        match v {
-            Value::Str(i) => self.strings.get(i as usize).map(String::as_str),
-            _ => None,
-        }
+        self.pool.text(v)
     }
 
     /// Step 1 of a cascade: environmental and keyboard sensors send what changed.
@@ -297,7 +294,8 @@ impl Animation {
         }
         // One key per cascade (the cascade runs again while keys wait).
         let keys: Vec<(Key, bool)> = if self.keys.is_empty() { Vec::new() } else { vec![self.keys.remove(0)] };
-        let Self { nodes, strings, .. } = self;
+        let Self { nodes, pool, .. } = self;
+        let strings = &mut pool.strings;
         for (key, down) in keys {
             for (i, node) in nodes.iter_mut().enumerate() {
                 let i = i as u32;

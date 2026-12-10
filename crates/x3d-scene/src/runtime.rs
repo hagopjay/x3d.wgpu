@@ -36,8 +36,94 @@ pub enum Value {
     Vec3(Vec3),
     Vec4(glam::Vec4),
     Rotation(Quat),
-    /// An SFString, kept in [`Animation::strings`] (see [`Scene::string`]) so `Value` stays `Copy`.
+    /// An SFString, kept in [`Pool::strings`] (see [`Scene::string`]) so `Value` stays `Copy`.
     Str(u32),
+    /// An MF value (MFVec3f, MFString, …), kept in [`Pool::lists`] until the next frame.
+    List(u32),
+}
+
+/// One MF value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum List {
+    Bool(Vec<bool>),
+    Int(Vec<i32>),
+    Float(Vec<f32>),
+    Time(Vec<f64>),
+    Vec2(Vec<Vec2>),
+    Vec3(Vec<Vec3>),
+    Vec4(Vec<glam::Vec4>),
+    Rotation(Vec<Quat>),
+    Str(Vec<String>),
+}
+
+impl List {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Bool(v) => v.len(),
+            Self::Int(v) => v.len(),
+            Self::Float(v) => v.len(),
+            Self::Time(v) => v.len(),
+            Self::Vec2(v) => v.len(),
+            Self::Vec3(v) => v.len(),
+            Self::Vec4(v) => v.len(),
+            Self::Rotation(v) => v.len(),
+            Self::Str(v) => v.len(),
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// What event values point into: strings (kept) and MF lists (dropped at the start of each frame,
+/// [`Scene::advance_with`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Pool {
+    pub strings: Vec<String>,
+    pub lists: Vec<List>,
+}
+
+impl Pool {
+    /// `s` as an event value (equal strings share one entry).
+    pub fn string(&mut self, s: &str) -> Value {
+        crate::envsense::intern(&mut self.strings, s)
+    }
+    /// `l` as an event value.
+    pub fn list(&mut self, l: List) -> Value {
+        self.lists.push(l);
+        Value::List(self.lists.len() as u32 - 1)
+    }
+    /// The text of a [`Value::Str`].
+    pub fn text(&self, v: Value) -> Option<&str> {
+        match v {
+            Value::Str(i) => self.strings.get(i as usize).map(String::as_str),
+            _ => None,
+        }
+    }
+    /// The MF value of a [`Value::List`].
+    pub fn get(&self, v: Value) -> Option<&List> {
+        match v {
+            Value::List(i) => self.lists.get(i as usize),
+            _ => None,
+        }
+    }
+}
+
+/// What a [`ScriptHost`] may look at and change while an event is delivered.
+pub struct EventCtx<'a> {
+    pub pool: &'a mut Pool,
+    pub scene: &'a Scene,
+    /// The event graph's nodes (Targets read through [`Scene::read_field`]).
+    pub nodes: &'a [AnimNode],
+    /// Events the Script sends straight into other nodes' fields (SFNode fields, `directOutput`):
+    /// (event-graph node, field in normal form, value). Applied in the same cascade.
+    pub direct: Vec<(u32, String, Value)>,
+}
+
+impl std::fmt::Debug for EventCtx<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EventCtx").field("direct", &self.direct).finish_non_exhaustive()
+    }
 }
 
 impl Value {
@@ -203,6 +289,11 @@ pub enum KeyValues {
     /// [`Value`] cannot carry, so it sends the fraction on and the [`Target::Coordinate`] it is ROUTEd to
     /// blends the rows itself (see [`crate::scene::Morph`]).
     Coords(Vec<Vec3>),
+    /// NormalInterpolator: `keys × normals`, row by row; sends an MFVec3f of unit vectors (each turned
+    /// along the great circle).
+    Normals(Vec<Vec3>),
+    /// CoordinateInterpolator2D: `keys × points`, row by row; sends an MFVec2f.
+    Coords2D(Vec<Vec2>),
 }
 
 /// Nodes that *process* events.
@@ -270,6 +361,8 @@ pub enum Behaviour {
     TimeTrigger,
     /// A chaser or damper (X3D 4 Followers): ticks every frame while active.
     Follower(Box<crate::follow::Follower>),
+    /// CoordinateChaser/Damper, TexCoordChaser2D/Damper2D: a whole array follows.
+    MfFollower(Box<crate::follow::MfFollower>),
     /// `set_triggerTime` → `triggerTrue` TRUE.
     BooleanTrigger,
     /// `set_boolean` (either value) → `triggerValue` = `integerKey`.
@@ -298,22 +391,24 @@ pub trait ScriptHost {
     fn take_pending(&mut self) -> Vec<(u32, String, Value)>;
     /// An event arrives at Script node `node`; return the events it sends back.
     fn event(&mut self, node: u32, field: &str, value: Value, now: f64) -> Vec<(String, Value)>;
-    /// [`ScriptHost::take_pending`] with the scene's string table, for hosts whose Scripts send SFString
-    /// events ([`Value::Str`]). The cascade calls this one; by default it is `take_pending`.
-    fn take_pending_with(&mut self, strings: &mut Vec<String>) -> Vec<(u32, String, Value)> {
-        let _ = strings;
+    /// [`ScriptHost::take_pending`] with the scene's value pool and the scene to read, for hosts whose Scripts
+    /// send SFString or MF events ([`Value::Str`], [`Value::List`]) or write other nodes' fields
+    /// ([`EventCtx::direct`]). The cascade calls this one; by default it is `take_pending`.
+    fn take_pending_with(&mut self, ctx: &mut EventCtx<'_>) -> Vec<(u32, String, Value)> {
+        let _ = ctx;
         self.take_pending()
     }
-    /// [`ScriptHost::event`] with the scene's string table (see [`ScriptHost::take_pending_with`]).
+    /// [`ScriptHost::event`] with the value pool and the scene to read (see [`EventCtx`]).
+    /// The cascade calls this one; by default it is `event`.
     fn event_with(
         &mut self,
         node: u32,
         field: &str,
         value: Value,
         now: f64,
-        strings: &mut Vec<String>,
+        ctx: &mut EventCtx<'_>,
     ) -> Vec<(String, Value)> {
-        let _ = strings;
+        let _ = ctx;
         self.event(node, field, value, now)
     }
 }
@@ -380,8 +475,8 @@ pub struct Animation {
     pub inputs: Vec<Input>,
     /// Which pointing-device sensors the pointer is over, and which it holds.
     pub pointer: crate::pointer::PointerState,
-    /// The text of every [`Value::Str`].
-    pub strings: Vec<String>,
+    /// The strings and MF lists event values point into.
+    pub pool: Pool,
     /// Where the viewer is ([`Scene::set_viewer`]), for ProximitySensors and VisibilitySensors.
     pub viewer: Option<crate::envsense::Viewer>,
     /// Keys pressed (`true`) or released since the last cascade ([`Scene::key`]).
@@ -545,7 +640,67 @@ fn interpolate(key: &[f32], values: &KeyValues, f: f32) -> Option<Value> {
         KeyValues::Int(v) => Value::Int(*v.get(step(key, f))?),
         KeyValues::Bool(v) => Value::Bool(*v.get(step(key, f))?),
         KeyValues::Coords(_) => Value::Float(f),
+        KeyValues::Normals(_) | KeyValues::Coords2D(_) => return None,
     })
+}
+
+/// The row of `rows` (`key.len()` rows of equal length) at fraction `f`, blended by `mix`.
+fn rows_at<T: Copy>(key: &[f32], rows: &[T], f: f32, mix: impl Fn(T, T, f32) -> T) -> Option<Vec<T>> {
+    if key.is_empty() || rows.len() % key.len() != 0 {
+        return None;
+    }
+    let n = rows.len() / key.len();
+    let (lo, hi, t) = bracket(key, f);
+    let (a, b) = (&rows[lo * n..(lo + 1) * n], &rows[hi * n..(hi + 1) * n]);
+    Some(a.iter().zip(b).map(|(&p, &q)| mix(p, q, t)).collect())
+}
+
+/// Turn unit vector `a` toward `b` along the great circle (X3D's NormalInterpolator).
+fn slerp_normal(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    let (a, b) = (a.normalize_or_zero(), b.normalize_or_zero());
+    let cos = a.dot(b).clamp(-1.0, 1.0);
+    let angle = cos.acos();
+    if angle < 1e-5 || (std::f32::consts::PI - angle) < 1e-5 {
+        return a.lerp(b, t).normalize_or(a);
+    }
+    let s = angle.sin();
+    (a * ((1.0 - t) * angle).sin() / s + b * (t * angle).sin() / s).normalize_or(a)
+}
+
+/// An MF value's items as follower values (empty if it is not an array of `kind`).
+fn fvs_of(l: Option<&List>, kind: crate::follow::Kind) -> Vec<crate::follow::Fv> {
+    use crate::follow::{Fv, Kind};
+    match (l, kind) {
+        (Some(List::Vec3(v)), Kind::Vec3) => v.iter().map(|p| Fv::Lin(p.extend(0.0))).collect(),
+        (Some(List::Vec2(v)), Kind::Vec2) => v.iter().map(|p| Fv::Lin(p.extend(0.0).extend(0.0))).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// What an MF follower sends: its array (`value_changed`) and `isActive`.
+fn mf_follower_events(
+    node: u32,
+    kind: crate::follow::Kind,
+    value: Option<Vec<crate::follow::Fv>>,
+    active: Option<bool>,
+    pool: &mut Pool,
+    queue: &mut Queue,
+) {
+    use crate::follow::{Fv, Kind};
+    if let Some(items) = value {
+        let lin = |f: &Fv| match f {
+            Fv::Lin(v) => *v,
+            _ => glam::Vec4::ZERO,
+        };
+        let list = match kind {
+            Kind::Vec2 => List::Vec2(items.iter().map(|f| lin(f).truncate().truncate()).collect()),
+            _ => List::Vec3(items.iter().map(|f| lin(f).truncate()).collect()),
+        };
+        queue.push_back((node, Cow::Borrowed("value"), pool.list(list)));
+    }
+    if let Some(a) = active {
+        queue.push_back((node, Cow::Borrowed("isActive"), Value::Bool(a)));
+    }
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -605,11 +760,9 @@ impl Scene {
 
     /// [`Scene::advance_to`] with a host for the scene's Scripts.
     pub fn advance_to_with(&mut self, t: f64, mut host: Option<&mut dyn ScriptHost>) -> Changes {
-        let steps = self
-            .animation
-            .nodes
-            .iter()
-            .any(|n| matches!(n, AnimNode::Behaviour(Behaviour::Follower(_) | Behaviour::Env(_))));
+        let steps = self.animation.nodes.iter().any(|n| {
+            matches!(n, AnimNode::Behaviour(Behaviour::Follower(_) | Behaviour::MfFollower(_) | Behaviour::Env(_)))
+        });
         if !steps {
             return self.advance_with(t, host);
         }
@@ -629,6 +782,8 @@ impl Scene {
     /// events routed to a Script are dropped.
     pub fn advance_with(&mut self, t: f64, host: Option<&mut dyn ScriptHost>) -> Changes {
         let mut anim = std::mem::take(&mut self.animation);
+        // A new frame: last frame's MF values are gone.
+        anim.pool.lists.clear();
         let changes = self.cascade(&mut anim, LOAD_TIME + t.max(0.0), Vec::new(), Vec::new(), None, host);
         self.animation = anim;
         changes
@@ -746,17 +901,25 @@ impl Scene {
         // Environmental and keyboard sensors look at the scene as it is (sent after the clocks).
         let nodes = &self.nodes;
         let sensed = anim.sense(&|i| nodes.get(i as usize).map(|n| n.world), now);
-        // Routes by (source node, source field).
+        // Routes by (source node, source field). (Out of `anim` while events flow: delivery changes the rest.)
+        let all_routes = std::mem::take(&mut anim.routes);
         let mut by_source: HashMap<(u32, &str), Vec<usize>> = HashMap::new();
-        for (i, r) in anim.routes.iter().enumerate() {
+        for (i, r) in all_routes.iter().enumerate() {
             by_source.entry((r.from, r.from_field.as_str())).or_default().push(i);
         }
-        let mut fired = vec![false; anim.routes.len()];
+        let mut fired = vec![false; all_routes.len()];
         let mut queue: VecDeque<(u32, Cow<'static, str>, Value)> = VecDeque::new();
+        let mut writes: Vec<(u32, String, Value)> = Vec::new();
         // Events Scripts raised before the cascade (their tick) start it, like sensors.
         if let Some(h) = host.as_deref_mut() {
-            for (node, field, value) in h.take_pending_with(&mut anim.strings) {
+            let mut ctx = EventCtx { pool: &mut anim.pool, scene: self, nodes: &anim.nodes, direct: Vec::new() };
+            let pending = h.take_pending_with(&mut ctx);
+            let direct = std::mem::take(&mut ctx.direct);
+            for (node, field, value) in pending {
                 queue.push_back((node, Cow::Owned(field), value));
+            }
+            for (n, f, v) in direct {
+                deliver_plain(anim, (n, &f, v), now, &mut queue, &mut writes);
             }
         }
 
@@ -808,10 +971,18 @@ impl Scene {
 
         // Followers glide one frame on.
         for (i, node) in anim.nodes.iter_mut().enumerate() {
-            if let AnimNode::Behaviour(Behaviour::Follower(f)) = node {
-                for (field, v) in f.tick(now) {
-                    queue.push_back((i as u32, Cow::Borrowed(field), v));
+            match node {
+                AnimNode::Behaviour(Behaviour::Follower(f)) => {
+                    for (field, v) in f.tick(now) {
+                        queue.push_back((i as u32, Cow::Borrowed(field), v));
+                    }
                 }
+                AnimNode::Behaviour(Behaviour::MfFollower(f)) => {
+                    let kind = f.kind();
+                    let (value, active) = f.tick(now);
+                    mf_follower_events(i as u32, kind, value, active, &mut anim.pool, &mut queue);
+                }
+                _ => {}
             }
         }
 
@@ -860,24 +1031,9 @@ impl Scene {
         queue.extend(from);
 
         // 2. Events flow along routes until nothing new happens.
-        let mut writes: Vec<(u32, String, Value)> = Vec::new();
         // Events from outside (SAI) arrive first, as if routed in.
         for (to, field, value) in inject {
-            match &mut anim.nodes[to as usize] {
-                AnimNode::Behaviour(Behaviour::Script { .. }) => {
-                    if let Some(h) = host.as_deref_mut() {
-                        for (out, v) in h.event_with(to, &field, value, now, &mut anim.strings) {
-                            queue.push_back((to, Cow::Owned(out), v));
-                        }
-                    }
-                }
-                AnimNode::Behaviour(b) => {
-                    for (out, v) in receive(b, &field, value, now) {
-                        queue.push_back((to, Cow::Borrowed(out), v));
-                    }
-                }
-                AnimNode::Target(_) => writes.push((to, field, value)),
-            }
+            deliver(self, anim, reborrow(&mut host), (to, &field, value), now, &mut queue, &mut writes);
         }
         while let Some((from, field, value)) = queue.pop_front() {
             if let Some(t) = trace.as_deref_mut() {
@@ -891,30 +1047,26 @@ impl Scene {
                     continue; // each route fires once per timestamp
                 }
                 changes.events += 1;
-                let route = &anim.routes[ri];
-                let to = route.to;
-                match &mut anim.nodes[to as usize] {
-                    AnimNode::Behaviour(Behaviour::Script { .. }) => {
-                        if let Some(h) = host.as_deref_mut() {
-                            for (out, v) in h.event_with(to, &route.to_field, value, now, &mut anim.strings) {
-                                queue.push_back((to, Cow::Owned(out), v));
-                            }
-                        }
-                    }
-                    AnimNode::Behaviour(b) => {
-                        for (out, v) in receive(b, &route.to_field, value, now) {
-                            queue.push_back((to, Cow::Borrowed(out), v));
-                        }
-                    }
-                    AnimNode::Target(_) => writes.push((to, route.to_field.clone(), value)),
-                }
+                let route = &all_routes[ri];
+                deliver(
+                    self,
+                    anim,
+                    reborrow(&mut host),
+                    (route.to, &route.to_field, value),
+                    now,
+                    &mut queue,
+                    &mut writes,
+                );
             }
         }
+
+        drop(by_source);
+        anim.routes = all_routes;
 
         // 3. Targets apply what reached them.
         for (to, field, value) in writes {
             if let AnimNode::Target(target) = &mut anim.nodes[to as usize] {
-                self.apply(target, &field, value, &mut changes, &anim.strings);
+                self.apply(target, &field, value, &mut changes, &anim.pool);
             }
         }
         if changes.transforms {
@@ -926,7 +1078,7 @@ impl Scene {
         changes
     }
 
-    fn apply(&mut self, target: &mut Target, field: &str, v: Value, changes: &mut Changes, strings: &[String]) {
+    fn apply(&mut self, target: &mut Target, field: &str, v: Value, changes: &mut Changes, pool: &Pool) {
         match target {
             Target::Transform { visible, .. } | Target::Visible(visible) if field == "visible" => {
                 if let Some(b) = v.boolean() {
@@ -1033,17 +1185,28 @@ impl Scene {
             }
             // The interpolator sent its fraction (see KeyValues::Coords); the morph blends the rows.
             Target::Coordinate(m) => {
-                if let (true, Some(f), Some(morph)) = (field == "point", v.float(), self.morphs.get_mut(*m as usize)) {
-                    changes.morphs |= morph.blend(f);
+                let Some(morph) = self.morphs.get_mut(*m as usize) else { return };
+                match (field, pool.get(v)) {
+                    // MFVec3f: new points (from a Script, or any MF source).
+                    ("point", Some(List::Vec3(points))) => changes.morphs |= morph.set_points(points),
+                    _ => {
+                        if let (true, Some(f)) = (field == "point", v.float()) {
+                            changes.morphs |= morph.blend(f);
+                        }
+                    }
                 }
             }
             Target::Text { morph, layout, capacity } => {
                 match (field, v) {
                     // An SFString (Text.string is MFString: a newline starts the next line).
                     ("string", Value::Str(i)) => {
-                        let text = strings.get(i as usize).map_or("", String::as_str);
+                        let text = pool.strings.get(i as usize).map_or("", String::as_str);
                         layout.strings = text.split('\n').map(str::to_owned).collect();
                     }
+                    ("string", v @ Value::List(_)) => match pool.get(v) {
+                        Some(List::Str(lines)) => layout.strings.clone_from(lines),
+                        _ => return,
+                    },
                     ("maxExtent", v) => match v.float() {
                         Some(x) => layout.max_extent = x,
                         None => return,
@@ -1068,7 +1231,7 @@ impl Scene {
         let mut changes = Changes::default();
         let mut anim = std::mem::take(&mut self.animation);
         if let Some(AnimNode::Target(target)) = anim.nodes.get_mut(node as usize) {
-            self.apply(target, field, v, &mut changes, &anim.strings);
+            self.apply(target, field, v, &mut changes, &anim.pool);
         }
         self.animation = anim;
         changes
@@ -1190,13 +1353,84 @@ impl Scene {
     }
 }
 
+type Queue = VecDeque<(u32, Cow<'static, str>, Value)>;
+
+/// 🦀 Lend the host out again (`as_deref_mut` would tie the loan to the trait object's own lifetime).
+fn reborrow<'b>(h: &'b mut Option<&mut dyn ScriptHost>) -> Option<&'b mut dyn ScriptHost> {
+    match h {
+        Some(h) => Some(&mut **h),
+        None => None,
+    }
+}
+
+/// One event arrives at a node that is not a Script: a Behaviour reacts, a Target keeps it for step 3.
+fn deliver_plain(
+    anim: &mut Animation,
+    (to, field, value): (u32, &str, Value),
+    now: f64,
+    queue: &mut Queue,
+    writes: &mut Vec<(u32, String, Value)>,
+) {
+    match anim.nodes.get_mut(to as usize) {
+        Some(AnimNode::Behaviour(Behaviour::Script { .. })) | None => {}
+        Some(AnimNode::Behaviour(Behaviour::MfFollower(f))) => {
+            let kind = f.kind();
+            let items = fvs_of(anim.pool.get(value), kind);
+            let (value, active) = f.receive(field, &items, now);
+            mf_follower_events(to, kind, value, active, &mut anim.pool, queue);
+        }
+        Some(AnimNode::Behaviour(b)) => {
+            for (out, v) in receive(b, field, value, now, &mut anim.pool) {
+                queue.push_back((to, Cow::Borrowed(out), v));
+            }
+        }
+        Some(AnimNode::Target(_)) => writes.push((to, field.to_owned(), value)),
+    }
+}
+
+/// One event arrives at node `to`: a Script hands it to the host (whose direct writes are delivered
+/// too), anything else goes to [`deliver_plain`].
+fn deliver(
+    scene: &Scene,
+    anim: &mut Animation,
+    host: Option<&mut dyn ScriptHost>,
+    (to, field, value): (u32, &str, Value),
+    now: f64,
+    queue: &mut Queue,
+    writes: &mut Vec<(u32, String, Value)>,
+) {
+    if !matches!(anim.nodes.get(to as usize), Some(AnimNode::Behaviour(Behaviour::Script { .. }))) {
+        deliver_plain(anim, (to, field, value), now, queue, writes);
+        return;
+    }
+    let Some(h) = host else { return };
+    let mut ctx = EventCtx { pool: &mut anim.pool, scene, nodes: &anim.nodes, direct: Vec::new() };
+    let out = h.event_with(to, field, value, now, &mut ctx);
+    let direct = std::mem::take(&mut ctx.direct);
+    for (o, v) in out {
+        queue.push_back((to, Cow::Owned(o), v));
+    }
+    for (n, f, v) in direct {
+        deliver_plain(anim, (n, &f, v), now, queue, writes);
+    }
+}
+
 /// A behaviour receives one event and answers with zero or more events.
-fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64) -> Vec<(&'static str, Value)> {
+fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) -> Vec<(&'static str, Value)> {
     match b {
-        Behaviour::RigidBody { .. } => Vec::new(),
+        Behaviour::RigidBody { .. } | Behaviour::MfFollower(_) => Vec::new(),
         Behaviour::Follower(f) => f.receive(field, v, now),
         Behaviour::Interpolator { key, values } => match (field, v.float()) {
-            ("fraction", Some(f)) => interpolate(key, values, f).map(|v| ("value", v)).into_iter().collect(),
+            ("fraction", Some(f)) => match values {
+                KeyValues::Normals(rows) => rows_at(key, rows, f, slerp_normal)
+                    .map(|r| ("value", pool.list(List::Vec3(r))))
+                    .into_iter()
+                    .collect(),
+                KeyValues::Coords2D(rows) => {
+                    rows_at(key, rows, f, Vec2::lerp).map(|r| ("value", pool.list(List::Vec2(r)))).into_iter().collect()
+                }
+                _ => interpolate(key, values, f).map(|v| ("value", v)).into_iter().collect(),
+            },
             _ => Vec::new(),
         },
         Behaviour::Spline(sp) => match (field, v.float()) {
