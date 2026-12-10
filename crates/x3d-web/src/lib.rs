@@ -500,6 +500,10 @@ impl Viewer {
                 }
             }
             "exposure" => self.settings.exposure = value as f32,
+            // Temporal AA and GTAO (WebGPU only: they need float targets and compute).
+            "taa" => self.settings.taa = value != 0.0,
+            "ao" => self.settings.ao = value as f32,
+            "ao_radius" => self.settings.ao_radius = value as f32,
             "cull_back_faces" => self.settings.cull_back_faces = value != 0.0,
             "tone_map" => {
                 self.settings.tone_map = match value as i32 {

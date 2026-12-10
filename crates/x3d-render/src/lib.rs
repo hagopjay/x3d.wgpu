@@ -39,6 +39,7 @@ pub mod post;
 pub mod renderer;
 pub mod shadows;
 pub mod splats;
+pub mod temporal;
 pub mod textures;
 pub mod timing;
 pub mod uniforms;
