@@ -19,6 +19,8 @@ pub const MAX_SHADOW_MATS: usize = 20;
 /// Shadow matrices before the local-light ones start.
 pub const SUN_CASCADES_MAX: usize = 4;
 pub const MAX_LIGHTS: usize = 16;
+/// ClipPlanes a scene can have (more are left out, and reported).
+pub const MAX_CLIP_PLANES: usize = 8;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -98,10 +100,23 @@ pub struct FrameUniform {
     pub clusters: [u32; 4],
     /// Near, far and ln(far / near) of the cluster depth slices.
     pub cluster_z: [f32; 4],
+    /// X3D ClipPlanes in world space (a draw's `light_mask[1]` says which cut it).
+    pub clip_planes: [[f32; 4]; MAX_CLIP_PLANES],
 }
 const _: () = assert!(
     size_of::<FrameUniform>()
-        == 64 + 64 + 16 * 4 + 16 * 4 + 64 * MAX_SHADOW_MATS + 16 * 2 + 64 + 16 * 9 + 16 * 2 + 80 * MAX_LIGHTS + 16 * 2
+        == 64
+            + 64
+            + 16 * 4
+            + 16 * 4
+            + 64 * MAX_SHADOW_MATS
+            + 16 * 2
+            + 64
+            + 16 * 9
+            + 16 * 2
+            + 80 * MAX_LIGHTS
+            + 16 * 2
+            + 16 * MAX_CLIP_PLANES
 );
 
 /// Per-draw data: matrices + material. Bound at group 1 with a dynamic offset.
@@ -136,6 +151,10 @@ pub mod texture_bits {
     pub const METAL_ROUGH: u32 = 4;
     pub const OCCLUSION: u32 = 8;
     pub const EMISSIVE: u32 = 16;
+    /// A cube map the surface reflects (multiplied into the base colour)…
+    pub const REFLECTION: u32 = 32;
+    /// …or added to it.
+    pub const REFLECT_ADD: u32 = 64;
 }
 
 impl DrawUniform {
