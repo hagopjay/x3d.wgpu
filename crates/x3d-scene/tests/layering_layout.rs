@@ -159,3 +159,11 @@ fn layers_outside_a_layer_set_are_reported() {
     assert_eq!(s.draws[0].layer, 0);
     assert!(s.report.to_string().contains("Layer outside a LayerSet"), "{}", s.report);
 }
+
+#[test]
+fn an_ortho_viewpoint_keeps_its_box() {
+    let s = scene("<OrthoViewpoint position='0 0 5' fieldOfView='-3 -2 3 2'/><Shape><Box/></Shape>");
+    assert!(s.report.is_lossless(), "{}", s.report);
+    assert_eq!(s.viewpoints[0].ortho, Some([-3.0, -2.0, 3.0, 2.0]));
+    assert_eq!(s.viewpoints[0].field_of_view, std::f32::consts::FRAC_PI_4);
+}

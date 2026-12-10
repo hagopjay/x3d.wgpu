@@ -141,7 +141,7 @@ pub fn fov_y(fov: f32, aspect: f32) -> f32 {
 }
 
 /// An OrthoViewpoint's `fieldOfView` box widened (never cut) to `aspect`.
-fn ortho_box(fov: [f32; 4], aspect: f32) -> (Vec2, Vec2) {
+pub fn ortho_box(fov: [f32; 4], aspect: f32) -> (Vec2, Vec2) {
     let lo = Vec2::new(fov[0], fov[1]);
     let hi = Vec2::new(fov[2], fov[3]);
     let (c, mut s) = ((lo + hi) * 0.5, (hi - lo).abs().max(Vec2::splat(1e-6)));

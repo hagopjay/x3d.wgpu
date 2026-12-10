@@ -97,6 +97,7 @@ const DRAWN: &[&str] = &[
     "ViewpointGroup",
     "LoadSensor",
     "Viewpoint",
+    "OrthoViewpoint",
     "NavigationInfo",
     "Background",
     "Fog",
@@ -144,7 +145,6 @@ const DRAWN: &[&str] = &[
 ];
 
 const APPROXIMATED: &[&str] = &[
-    "OrthoViewpoint",
     "MultiTextureCoordinate",
     "TextureCoordinateGenerator",
     "TwoSidedMaterial",

@@ -2489,9 +2489,14 @@ impl<'a, 'i> Loader<'a, 'i> {
         if self.layer != 0 {
             return self.layer_viewpoint(n, world);
         }
-        if n.has_tag_name("OrthoViewpoint") {
-            self.scene.report.approximated("OrthoViewpoint (shown in perspective)");
-        }
+        // OrthoViewpoint: `fieldOfView` is a box, not an angle.
+        let ortho = if n.has_tag_name("OrthoViewpoint") {
+            let f: Vec<f32> = n.field_or("fieldOfView", vec![-1.0, -1.0, 1.0, 1.0])?;
+            let get = |i: usize, d: f32| f.get(i).copied().unwrap_or(d);
+            Some([get(0, -1.0), get(1, -1.0), get(2, 1.0), get(3, 1.0)])
+        } else {
+            None
+        };
         let d = Viewpoint::default();
         let (_, rotation, _) = world.to_scale_rotation_translation();
         let index = self.scene.viewpoints.len() as u32;
@@ -2511,7 +2516,8 @@ impl<'a, 'i> Loader<'a, 'i> {
             displayed: self.viewpoint_groups.iter().all(|(_, shown)| *shown),
             position: world.transform_point3(n.field_or("position", d.position)?),
             orientation: rotation * n.field_or("orientation", Quat::IDENTITY)?,
-            field_of_view: n.field_or("fieldOfView", d.field_of_view)?,
+            field_of_view: if ortho.is_some() { d.field_of_view } else { n.field_or("fieldOfView", d.field_of_view)? },
+            ortho,
             center_of_rotation: world.transform_point3(n.field_or("centerOfRotation", Vec3::ZERO)?),
         });
         Ok(())

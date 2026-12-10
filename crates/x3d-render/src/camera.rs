@@ -27,6 +27,10 @@ pub struct OrbitCamera {
     pub field_of_view: f32,
     /// Size of the scene, for near/far planes and pan/zoom speed.
     pub scene_radius: f32,
+    /// An OrthoViewpoint's box (min x, min y, max x, max y): a parallel projection, which zooming
+    /// (`distance`) scales from `ortho_distance`.
+    pub ortho: Option<[f32; 4]>,
+    pub ortho_distance: f32,
 }
 
 impl OrbitCamera {
@@ -45,6 +49,8 @@ impl OrbitCamera {
             pitch: 0.0,
             field_of_view: fov,
             scene_radius: radius,
+            ortho: None,
+            ortho_distance: 1.0,
         }
     }
 
@@ -52,6 +58,13 @@ impl OrbitCamera {
     /// that lies in front of the camera, else around the scene's centre.
     /// (Roll around the view axis is dropped: an orbit camera keeps +Y up.)
     pub fn from_viewpoint(vp: &Viewpoint, bounds: Aabb) -> Self {
+        let mut cam = Self::aimed_at(vp, bounds);
+        cam.ortho = vp.ortho;
+        cam.ortho_distance = cam.distance.max(1e-6);
+        cam
+    }
+
+    fn aimed_at(vp: &Viewpoint, bounds: Aabb) -> Self {
         let mut cam = Self::framing(bounds);
         let forward = vp.forward();
         let pick = |p: Vec3| (p - vp.position).dot(forward);
@@ -120,6 +133,13 @@ impl OrbitCamera {
 
     pub fn projection(&self, aspect: f32) -> Mat4 {
         let (near, far) = self.near_far();
+        if let Some(fov) = self.ortho {
+            // Parallel: the box widened to the screen, grown as the camera backs off.
+            let (lo, hi) = x3d_scene::layering::ortho_box(fov, aspect);
+            let s = self.distance / self.ortho_distance;
+            let r = self.scene_radius * 4.0;
+            return directx::orthographic(lo.x * s, hi.x * s, lo.y * s, hi.y * s, self.distance - r, far);
+        }
         directx::perspective(self.fov_y(aspect), aspect, near, far)
     }
 
@@ -136,7 +156,9 @@ impl OrbitCamera {
         let inv = (self.projection(aspect) * self.view()).inverse();
         let near = inv.project_point3(ndc.extend(0.0));
         let far = inv.project_point3(ndc.extend(1.0));
-        (self.eye(), (far - near).normalize_or(self.forward()))
+        // Parallel rays start on the near plane; perspective ones at the eye.
+        let origin = if self.ortho.is_some() { near } else { self.eye() };
+        (origin, (far - near).normalize_or(self.forward()))
     }
 
     /// [`OrbitCamera::ray`] for pixel (`x`, `y`) of a `width` × `height` viewport (y down, as in a window).
@@ -230,6 +252,31 @@ mod tests {
         let cam = OrbitCamera::from_viewpoint(&vp, Aabb { min: Vec3::splat(-1.0), max: Vec3::ONE });
         let screen_up = cam.view().inverse().y_axis.truncate();
         assert!((screen_up - vp.up()).length() < 1e-2, "screen up {screen_up}, viewpoint up {}", vp.up());
+    }
+
+    #[test]
+    fn an_ortho_viewpoint_sees_its_box_in_parallel() {
+        let vp = Viewpoint { ortho: Some([-2.0, -1.0, 2.0, 1.0]), ..Default::default() };
+        let cam = OrbitCamera::from_viewpoint(&vp, Aabb { min: Vec3::splat(-1.0), max: Vec3::ONE });
+        let m = cam.projection(2.0) * cam.view();
+        // The box's corner lands on the screen's, near or far: no perspective.
+        for z in [0.0, -5.0] {
+            let p = m.project_point3(Vec3::new(2.0, 1.0, z));
+            assert!((p.x - 1.0).abs() < 1e-4 && (p.y - 1.0).abs() < 1e-4, "{p} at z {z}");
+        }
+        // A squarer screen widens the box upward instead of squashing it.
+        let p = (cam.projection(1.0) * cam.view()).project_point3(Vec3::new(2.0, 2.0, 0.0));
+        assert!((p.x - 1.0).abs() < 1e-4 && (p.y - 1.0).abs() < 1e-4, "{p}");
+        // Rays are parallel, and start in front of everything.
+        let (oa, da) = cam.pixel_ray(10.0, 10.0, 200.0, 100.0);
+        let (ob, db) = cam.pixel_ray(190.0, 90.0, 200.0, 100.0);
+        assert!(da.abs_diff_eq(db, 1e-5) && da.abs_diff_eq(Vec3::NEG_Z, 1e-5), "{da} {db}");
+        assert!(oa.z > 1.0 && (oa.x - ob.x).abs() > 3.0, "{oa} {ob}");
+        // Zooming out (backing off) grows the box.
+        let mut far = cam;
+        far.distance *= 2.0;
+        let p = (far.projection(2.0) * far.view()).project_point3(Vec3::new(2.0, 1.0, 0.0));
+        assert!((p.x - 0.5).abs() < 1e-4, "{p}");
     }
 
     #[test]
