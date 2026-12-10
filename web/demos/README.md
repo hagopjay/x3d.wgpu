@@ -120,3 +120,7 @@ v7 stays as it was in `agent-studio-arena.html`. v8 adds:
 ## Phosphor Treads (`phosphor-treads.html`)
 
 An original tank arena shooter drawn with WebGPU: four hover-tanks in a neon X3D 4.0 arena, ricochet shells, power-up prisms, bloom and spatial sound. Modes: a duel against one bot, a four-way match against three scripted bots, or four bots on their own. An optional Claude commander picks one bot's tactics. A wire panel shows DIS-style entity state packets and dead-reckoning ghosts, as a preview of the DIS component.
+
+## Rain Delay (`rain-delay.html`)
+
+An original night street racer in the rain, drawn with WebGPU: four neon cars on a generated X3D 4.0 circuit through a wet city, with reflections, lens droplets and tail-light bloom. Rival cars arrive over a simulated laggy network, and you can switch live between five smoothing methods (snap, dead reckoning, linear and cubic blending, an interpolation buffer) or split the screen into the truth and your view.
