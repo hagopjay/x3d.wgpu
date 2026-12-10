@@ -39,6 +39,7 @@
     <label>bloom <input type="range" id="bloom" min="0" max="0.5" step="0.05" value="0"></label>
     <label>backend <select id="backend"><option value="auto">auto (WebGPU, then WebGL2)</option><option value="webgpu">WebGPU only</option><option value="gl">WebGL2 only</option></select></label>
     <button id="restart">Apply backend</button>
+    <button id="sound" aria-pressed="false">Sound off</button>
   </div>
 
   <div class="card"><div id="status">starting…</div></div>
@@ -55,11 +56,13 @@
 </main>
 <script type="module">
 import init, { Viewer } from "./pkg/x3d_web.js";
+import { X3DSound } from "./sound.mjs";
 
 const $ = (id) => document.getElementById(id);
 const SCENES = [
   ["01_primitives", "01 primitives"], ["02_indexed_face_sets", "02 indexed face sets"], ["03_def_use_switch", "03 DEF/USE and Switch"],
   ["04_lines_and_points", "04 lines and points"], ["05_still_life", "05 still life (lights)"], ["06_terrain", "06 terrain"], ["07_strips_and_fans", "07 strips and fans"],
+  ["10_sound", "10 sound (X3D 4 SpatialSound)"], ["11_physics", "11 physics (RigidBodyCollection, Rapier)"],
 ];
 for (const [f, label] of SCENES) $("scene").add(new Option(label, f));
 $("scene").value = "05_still_life";
@@ -106,9 +109,25 @@ async function loadSceneFile(name) {
   $("src").value = xml; loadXml(xml);
 }
 function loadXml(xml) {
-  try { sceneLine = viewer.load_scene(xml); $("loadmsg").textContent = sceneLine; $("loadmsg").className = "ok"; }
+  try { sceneLine = viewer.load_scene(xml); $("loadmsg").textContent = sceneLine; $("loadmsg").className = "ok"; reloadSound(); }
   catch (e) { $("loadmsg").textContent = String(e); $("loadmsg").className = "bad"; }
 }
+
+// X3D 4 Sound: the renderer reads the graphs; Web Audio plays them. Browsers only start audio after a click.
+let sound = null;
+async function reloadSound() {
+  if (!sound || !viewer) return;
+  const json = viewer.sound_graph();
+  const notes = await sound.load(json, new URL("./scenes/", location.href).href);
+  const n = JSON.parse(json).length;
+  $("sound").title = `${n} sound graph${n === 1 ? "" : "s"}${notes.length ? "; " + notes.join("; ") : ""}`;
+}
+$("sound").onclick = async () => {
+  if (sound) { sound.stop(); await sound.ctx.close(); sound = null; $("sound").textContent = "Sound off"; $("sound").setAttribute("aria-pressed", "false"); return; }
+  sound = new X3DSound(); await sound.ctx.resume();
+  $("sound").textContent = "Sound on"; $("sound").setAttribute("aria-pressed", "true");
+  await reloadSound();
+};
 
 function report(notes) {
   const a = viewer.adapter();
@@ -124,7 +143,7 @@ function report(notes) {
 
 function loop(now) {
   if (viewer) {
-    try { viewer.frame((now - t0) / 1000); } catch (e) { err = String(e); }
+    try { viewer.frame((now - t0) / 1000); if (sound) sound.update(viewer.sound_poses()); } catch (e) { err = String(e); }
     frames++;
     if (now - fpsT > 500) { fps = frames * 1000 / (now - fpsT); frames = 0; fpsT = now; }
     $("hud").textContent = `${fps.toFixed(0)} fps · ${canvas.width}×${canvas.height} · ${sceneLine}${err ? " · " + err : ""}`;

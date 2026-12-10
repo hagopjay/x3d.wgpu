@@ -17,6 +17,7 @@ bytemuck = { workspace = true }
 wgpu = { workspace = true, features = ["naga-ir"] }
 pollster = { workspace = true }
 thiserror = { workspace = true }
+x3d-physics = { workspace = true }
 anyhow = { workspace = true }
 log = { workspace = true }
 env_logger = { workspace = true }

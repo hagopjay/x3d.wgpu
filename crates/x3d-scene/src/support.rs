@@ -138,6 +138,8 @@ pub fn static_support(name: &str) -> Support {
     if CONDITIONAL.contains(&name) {
         Support::Conditional
     } else if DRAWN.contains(&name)
+        || crate::sound::is_sound_node(name)
+        || crate::physics::PHYSICS_NODES.contains(&name) && !matches!(name, "MotorJoint" | "CollisionSpace")
         || name.starts_with("CAD") && matches!(name, "CADAssembly" | "CADLayer" | "CADPart" | "CADFace")
     {
         Support::Drawn

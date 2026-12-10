@@ -82,7 +82,8 @@ button{font:inherit;color:inherit}
 .prow{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 /* menu */
 #menu,#end{position:fixed;inset:0;z-index:6;display:flex;align-items:flex-end;justify-content:flex-start;padding:max(4vh,20px) max(4vw,18px);background:linear-gradient(90deg,rgba(4,5,13,.86),rgba(4,5,13,.35) 55%,rgba(4,5,13,0));overflow:auto}
-#menu[hidden],#end[hidden]{display:none}
+#menu[hidden],#end[hidden],[hidden]{display:none!important}
+#menu,#end{align-items:flex-start}.card{margin-top:auto}
 .card{width:min(560px,100%);display:flex;flex-direction:column;gap:14px}
 .card h1{margin:0;font:700 clamp(40px,7vw,72px)/1 'Chakra Petch';color:#e6fff1;text-shadow:0 0 34px rgba(125,255,178,.5),0 0 2px #fff}
 .card .lede{margin:0;color:#c3cce4;font-size:16.5px;max-width:52ch}

@@ -453,6 +453,8 @@ fn main() -> Result<()> {
                 scene.advance(0.0);
             }
             scene.advance(time);
+            // Rigid bodies: simulate from load to `time` in fixed steps (reproducible).
+            x3d_physics::Physics::new(&scene).step_to(&mut scene, time);
             let t_load = t0.elapsed();
             if !scene.report.is_lossless() {
                 eprint!("{}", scene.report);

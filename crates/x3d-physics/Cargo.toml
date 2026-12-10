@@ -1,0 +1,16 @@
+[package]
+name = "x3d-physics"
+description = "X3D 4 Rigid Body Physics for x3d.wgpu: RigidBodyCollections from x3d-scene, simulated by Rapier."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.86"
+license.workspace = true
+publish = false
+
+[dependencies]
+x3d-scene = { workspace = true }
+glam = { workspace = true }
+rapier3d = "0.36.1"
+
+[lints]
+workspace = true

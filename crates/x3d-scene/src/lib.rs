@@ -31,6 +31,7 @@ pub mod fields;
 pub mod geometry;
 pub mod net;
 mod parse;
+pub mod physics;
 pub mod probe;
 pub mod proto;
 pub mod report;
@@ -40,6 +41,7 @@ pub mod scene;
 pub mod script;
 #[cfg(feature = "smart-asset")]
 pub mod smart;
+pub mod sound;
 #[cfg(feature = "gzip")]
 pub mod spz;
 pub mod support;
