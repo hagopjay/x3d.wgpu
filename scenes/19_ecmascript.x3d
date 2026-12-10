@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Immersive" version="4.0">
+  <head><meta name="description" content="An orrery run by an ECMAScript Script. One TimeSensor drives the script; it places four planets on tilted orbits with SFVec3f and SFRotation arithmetic, spins the ringed planet, and cycles the sun's glow through hues with SFColor.setHSV. The still at load shows the planets where the script's initialize() would put them only when a host runs it; render with --time 3 to see the script at work."/></head>
+  <Scene>
+    <Viewpoint position="0 8 15" orientation="1 0 0 -0.5" fieldOfView="0.85" description="Above the plane"/>
+    <NavigationInfo headlight="false"/>
+    <Background skyColor="0.02 0.02 0.05"/>
+    <PointLight location="0 0 0" intensity="1.6" radius="100" attenuation="1 0 0"/>
+    <DirectionalLight direction="0 -1 -0.4" intensity="0.15"/>
+
+    <Shape><Appearance><Material DEF="SunGlow" diffuseColor="0 0 0" emissiveColor="1 0.8 0.3"/></Appearance><Sphere radius="0.9"/></Shape>
+    <Transform DEF="P0"><Shape><Appearance><Material diffuseColor="0.7 0.6 0.5"/></Appearance><Sphere radius="0.2"/></Shape></Transform>
+    <Transform DEF="P1"><Shape><Appearance><Material diffuseColor="0.9 0.6 0.3"/></Appearance><Sphere radius="0.35"/></Shape></Transform>
+    <Transform DEF="P2"><Shape><Appearance><Material diffuseColor="0.25 0.45 0.9"/></Appearance><Sphere radius="0.4"/></Shape></Transform>
+    <Transform DEF="P3">
+      <Shape><Appearance><Material diffuseColor="0.85 0.75 0.5"/></Appearance><Sphere radius="0.55"/></Shape>
+      <Transform rotation="1 0 0 0.4"><Shape><Appearance><Material diffuseColor="0.7 0.65 0.5" transparency="0.3"/></Appearance><Cylinder radius="1" height="0.02"/></Shape></Transform>
+    </Transform>
+
+    <TimeSensor DEF="Clock" cycleInterval="12" loop="true"/>
+    <Script DEF="Orrery">
+      <field name="set_fraction" type="SFFloat" accessType="inputOnly"/>
+      <field name="radii" type="MFFloat" accessType="initializeOnly" value="1.8 3 4.3 6"/>
+      <field name="periods" type="MFFloat" accessType="initializeOnly" value="1 2 3 6"/>
+      <field name="tilt" type="SFRotation" accessType="initializeOnly" value="1 0 0 0.12"/>
+      <field name="p0" type="SFVec3f" accessType="outputOnly"/>
+      <field name="p1" type="SFVec3f" accessType="outputOnly"/>
+      <field name="p2" type="SFVec3f" accessType="outputOnly"/>
+      <field name="p3" type="SFVec3f" accessType="outputOnly"/>
+      <field name="spin" type="SFRotation" accessType="outputOnly"/>
+      <field name="glow" type="SFColor" accessType="outputOnly"/>
+      <![CDATA[ecmascript:
+        function place(f) {
+          var out = [];
+          for (var i = 0; i < radii.length; i++) {
+            var a = 2 * Math.PI * f / periods[i] * 6 + i;   // each planet at its own pace
+            var flat = new SFVec3f(Math.cos(a), 0, -Math.sin(a)).multiply(radii[i]);
+            // Each orbit tilted a little more than the one inside it.
+            out.push(new SFRotation(tilt.x, tilt.y, tilt.z, tilt.angle * (i + 1) / 2).multVec(flat));
+          }
+          p0 = out[0]; p1 = out[1]; p2 = out[2]; p3 = out[3];
+          spin = new SFRotation(0, 1, 0, f * 40);
+          var c = new SFColor(0, 0, 0);
+          c.setHSV(0.15 + 0.5 * Math.sin(f * 2 * Math.PI) * 0.5, 0.75, 1);
+          glow = c;
+        }
+        function initialize() { place(0); }
+        function set_fraction(f) { place(f); }
+      ]]>
+    </Script>
+    <ROUTE fromNode="Clock" fromField="fraction_changed" toNode="Orrery" toField="set_fraction"/>
+    <ROUTE fromNode="Orrery" fromField="p0" toNode="P0" toField="set_translation"/>
+    <ROUTE fromNode="Orrery" fromField="p1" toNode="P1" toField="set_translation"/>
+    <ROUTE fromNode="Orrery" fromField="p2" toNode="P2" toField="set_translation"/>
+    <ROUTE fromNode="Orrery" fromField="p3" toNode="P3" toField="set_translation"/>
+    <ROUTE fromNode="Orrery" fromField="spin" toNode="P3" toField="set_rotation"/>
+    <ROUTE fromNode="Orrery" fromField="glow" toNode="SunGlow" toField="set_emissiveColor"/>
+  </Scene>
+</X3D>

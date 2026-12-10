@@ -42,6 +42,8 @@ pub struct Viewer {
     now: f64,
     /// Rigid body physics (X3D RigidBodyCollection), stepped in `frame`.
     physics: x3d_physics::Physics,
+    /// The scene's ECMAScript Scripts, run in `frame`.
+    scripts: x3d_render::scripts::Scripts,
     /// What the page watches: a probe with its event-graph index, and its TimeSensor's.
     watched: Vec<(Probe, Option<u32>, Option<u32>)>,
     stats: FrameStats,
@@ -118,6 +120,7 @@ impl Viewer {
             msaa,
             now: 0.0,
             physics: x3d_physics::Physics::new(&Scene::default()),
+            scripts: x3d_render::scripts::Scripts::default(),
             watched: Vec::new(),
             stats: FrameStats::default(),
             pm: None,
@@ -187,6 +190,7 @@ impl Viewer {
             scene.animation.routes.len()
         );
         self.physics = x3d_physics::Physics::new(&scene);
+        self.scripts = x3d_render::scripts::Scripts::new(&scene, None);
         self.scene = scene;
         self.now = 0.0;
         self.watched.clear();
@@ -200,7 +204,7 @@ impl Viewer {
         if !self.scene.animation.is_empty() || !self.physics.is_empty() {
             let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
             self.scene.set_viewer(self.camera.viewer(aspect));
-            let mut changes = self.scene.advance(seconds);
+            let mut changes = self.scripts.advance(&mut self.scene, seconds);
             if self.physics.step_to(&mut self.scene, seconds) {
                 changes.transforms = true;
                 changes.lights = true;

@@ -40,6 +40,7 @@ pub mod pipeline_cache;
 pub mod pm;
 pub mod post;
 pub mod renderer;
+pub mod scripts;
 pub mod shadows;
 pub mod sky;
 pub mod splats;

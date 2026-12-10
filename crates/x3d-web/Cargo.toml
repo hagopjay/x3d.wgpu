@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 x3d-scene = { workspace = true, features = ["bytemuck", "gzip"] }
-x3d-render = { path = "../x3d-render", default-features = false }
+x3d-render = { path = "../x3d-render", default-features = false, features = ["ecmascript"] }
 x3d-physics = { workspace = true }
 wgpu = { workspace = true, features = ["webgpu", "webgl"] }
 glam = { workspace = true }

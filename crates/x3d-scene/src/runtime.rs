@@ -41,7 +41,7 @@ pub enum Value {
 }
 
 impl Value {
-    fn float(self) -> Option<f32> {
+    pub(crate) fn float(self) -> Option<f32> {
         match self {
             Self::Float(f) => Some(f),
             Self::Time(t) => Some(t as f32),
@@ -56,14 +56,14 @@ impl Value {
             _ => None,
         }
     }
-    fn vec2(self) -> Option<Vec2> {
+    pub(crate) fn vec2(self) -> Option<Vec2> {
         match self {
             Self::Vec2(v) => Some(v),
             Self::Vec3(v) => Some(v.truncate()),
             _ => None,
         }
     }
-    fn rotation(self) -> Option<Quat> {
+    pub(crate) fn rotation(self) -> Option<Quat> {
         match self {
             Self::Rotation(q) => Some(q),
             _ => None,
@@ -75,14 +75,14 @@ impl Value {
             _ => None,
         }
     }
-    fn int(self) -> Option<i32> {
+    pub(crate) fn int(self) -> Option<i32> {
         match self {
             Self::Int(i) => Some(i),
             Self::Float(f) => Some(f as i32),
             _ => None,
         }
     }
-    fn time(self) -> Option<f64> {
+    pub(crate) fn time(self) -> Option<f64> {
         match self {
             Self::Time(t) => Some(t),
             Self::Float(f) => Some(f64::from(f)),
@@ -298,6 +298,24 @@ pub trait ScriptHost {
     fn take_pending(&mut self) -> Vec<(u32, String, Value)>;
     /// An event arrives at Script node `node`; return the events it sends back.
     fn event(&mut self, node: u32, field: &str, value: Value, now: f64) -> Vec<(String, Value)>;
+    /// [`ScriptHost::take_pending`] with the scene's string table, for hosts whose Scripts send SFString
+    /// events ([`Value::Str`]). The cascade calls this one; by default it is `take_pending`.
+    fn take_pending_with(&mut self, strings: &mut Vec<String>) -> Vec<(u32, String, Value)> {
+        let _ = strings;
+        self.take_pending()
+    }
+    /// [`ScriptHost::event`] with the scene's string table (see [`ScriptHost::take_pending_with`]).
+    fn event_with(
+        &mut self,
+        node: u32,
+        field: &str,
+        value: Value,
+        now: f64,
+        strings: &mut Vec<String>,
+    ) -> Vec<(String, Value)> {
+        let _ = strings;
+        self.event(node, field, value, now)
+    }
 }
 
 /// A pointer event for a TouchSensor, delivered by the next [`Scene::advance`].
@@ -576,18 +594,27 @@ impl Scene {
     /// the scene has Followers (which integrate frame by frame) or environmental sensors (which see
     /// the scene as the last frame left it), 60 steps a second from load.
     pub fn advance_to(&mut self, t: f64) -> Changes {
-        let follows = self
+        self.advance_to_with(t, None)
+    }
+
+    /// [`Scene::advance_to`] with a host for the scene's Scripts.
+    pub fn advance_to_with(&mut self, t: f64, mut host: Option<&mut dyn ScriptHost>) -> Changes {
+        let steps = self
             .animation
             .nodes
             .iter()
             .any(|n| matches!(n, AnimNode::Behaviour(Behaviour::Follower(_) | Behaviour::Env(_))));
-        if !follows {
-            return self.advance(t);
+        if !steps {
+            return self.advance_with(t, host);
         }
         let mut changes = Changes::default();
         let frames = (t.max(0.0) * 60.0).ceil() as u64;
         for k in 1..=frames {
-            changes.merge(self.advance((k as f64 / 60.0).min(t)));
+            let h: Option<&mut dyn ScriptHost> = match &mut host {
+                Some(h) => Some(&mut **h),
+                None => None,
+            };
+            changes.merge(self.advance_with((k as f64 / 60.0).min(t), h));
         }
         changes
     }
@@ -675,7 +702,32 @@ impl Scene {
         named
     }
 
+    /// One cascade, then one more for each key still waiting: every key press is its own
+    /// event cascade (a ROUTE fires once per cascade), at the same time.
     fn cascade(
+        &mut self,
+        anim: &mut Animation,
+        now: f64,
+        inject: Vec<(u32, String, Value)>,
+        from: Vec<(u32, Cow<'static, str>, Value)>,
+        mut trace: Option<&mut Vec<(u32, String, Value)>>,
+        mut host: Option<&mut dyn ScriptHost>,
+    ) -> Changes {
+        // 🦀 Reborrow the host for each pass (`as_deref_mut` would tie it to the trait object's lifetime).
+        fn again<'b>(h: &'b mut Option<&mut dyn ScriptHost>) -> Option<&'b mut dyn ScriptHost> {
+            match h {
+                Some(h) => Some(&mut **h),
+                None => None,
+            }
+        }
+        let mut changes = self.cascade_once(anim, now, inject, from, trace.as_deref_mut(), again(&mut host));
+        while !anim.keys.is_empty() {
+            changes.merge(self.cascade_once(anim, now, Vec::new(), Vec::new(), trace.as_deref_mut(), again(&mut host)));
+        }
+        changes
+    }
+
+    fn cascade_once(
         &mut self,
         anim: &mut Animation,
         now: f64,
@@ -697,7 +749,7 @@ impl Scene {
         let mut queue: VecDeque<(u32, Cow<'static, str>, Value)> = VecDeque::new();
         // Events Scripts raised before the cascade (their tick) start it, like sensors.
         if let Some(h) = host.as_deref_mut() {
-            for (node, field, value) in h.take_pending() {
+            for (node, field, value) in h.take_pending_with(&mut anim.strings) {
                 queue.push_back((node, Cow::Owned(field), value));
             }
         }
@@ -808,7 +860,7 @@ impl Scene {
             match &mut anim.nodes[to as usize] {
                 AnimNode::Behaviour(Behaviour::Script { .. }) => {
                     if let Some(h) = host.as_deref_mut() {
-                        for (out, v) in h.event(to, &field, value, now) {
+                        for (out, v) in h.event_with(to, &field, value, now, &mut anim.strings) {
                             queue.push_back((to, Cow::Owned(out), v));
                         }
                     }
@@ -838,7 +890,7 @@ impl Scene {
                 match &mut anim.nodes[to as usize] {
                     AnimNode::Behaviour(Behaviour::Script { .. }) => {
                         if let Some(h) = host.as_deref_mut() {
-                            for (out, v) in h.event(to, &route.to_field, value, now) {
+                            for (out, v) in h.event_with(to, &route.to_field, value, now, &mut anim.strings) {
                                 queue.push_back((to, Cow::Owned(out), v));
                             }
                         }
