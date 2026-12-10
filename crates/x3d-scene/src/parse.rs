@@ -259,6 +259,35 @@ fn is_behaviour(name: &str) -> bool {
 }
 
 /// Texture nodes (but not TextureProperties / TextureTransform / TextureCoordinate).
+fn is_cube_map(name: &str) -> bool {
+    matches!(name, "ComposedCubeMapTexture" | "ImageCubeMapTexture" | "GeneratedCubeMapTexture")
+}
+
+/// A texture's picture (inline bytes, or its file).
+fn decode(t: &TextureRef) -> Option<image::RgbaImage> {
+    let img = match &t.inline {
+        Some(bytes) => image::load_from_memory(bytes),
+        None => image::open(&t.path),
+    };
+    img.ok().map(|i| i.to_rgba8())
+}
+
+/// A picture made at load, kept inline as PNG (named `<prefix>:<hash>`).
+fn inline_png(img: &image::RgbaImage, prefix: &str, repeat: bool) -> Option<TextureRef> {
+    let mut bytes = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).ok()?;
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    Some(TextureRef {
+        path: PathBuf::from(format!("{prefix}:{:016x}", h.finish())),
+        repeat_s: repeat,
+        repeat_t: repeat,
+        inline: Some(bytes.into()),
+        nearest: false,
+    })
+}
+
 fn is_texture(name: &str) -> bool {
     name.ends_with("Texture") || name.ends_with("Texture3D") || name == "ImageTextureAtlas"
 }
@@ -304,6 +333,8 @@ struct Loader<'a, 'i> {
     lod: Vec<LodTag>,
     /// The light scopes we are inside right now.
     scopes: Vec<u32>,
+    /// The ClipPlanes that cut what we are inside right now ([`Scene::clip_planes`]).
+    clips: Vec<u32>,
     /// The pointing-device sensors around us, outermost first.
     sensors: Vec<SensorRef>,
 
@@ -368,6 +399,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             seen_fog: false,
             lod: Vec::new(),
             scopes: Vec::new(),
+            clips: Vec::new(),
             sensors: Vec::new(),
             node_stack: vec![0],
             switch_guards: Vec::new(),
@@ -433,11 +465,23 @@ impl<'a, 'i> Loader<'a, 'i> {
             self.scopes.push(self.scene.light_scopes);
             self.scene.light_scopes += 1;
         }
-        // Pointing-device sensors sense the geometry of their siblings (and everything below them).
+        // Pointing-device sensors sense the geometry of their siblings (and everything below them);
+        // ClipPlanes cut them.
         let outer = self.sensors.len();
+        let outer_clips = self.clips.len();
         let found: Vec<_> = elements(n).filter_map(|c| self.resolve(c).ok()).collect();
         for c in found {
-            if POINTER_SENSORS.contains(&c.name()) {
+            if c.has_tag_name("ClipPlane") {
+                let plane = crate::scene::ClipPlane {
+                    plane: c.field_or("plane", glam::Vec4::new(0.0, 1.0, 0.0, 0.0))?,
+                    node: self.node(),
+                    enabled: c.field_or("enabled", true)?,
+                };
+                if plane.enabled {
+                    self.clips.push(self.scene.clip_planes.len() as u32);
+                }
+                self.scene.clip_planes.push(plane);
+            } else if POINTER_SENSORS.contains(&c.name()) {
                 if let Some(id) = self.anim_node_of(c, c.attribute("DEF").unwrap_or_default()) {
                     self.sensors.push(SensorRef { id, level: depth as u32 });
                 }
@@ -448,6 +492,7 @@ impl<'a, 'i> Loader<'a, 'i> {
         }
         let result = elements(n).try_for_each(|c| self.visit(c, world, depth + 1));
         self.sensors.truncate(outer);
+        self.clips.truncate(outer_clips);
         if scoped {
             self.scopes.pop();
         }
@@ -562,6 +607,8 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
             "Background" | "TextureBackground" => self.background(n),
             "Fog" => self.fog(n),
+            // Read by its parent group (`children`), which hands it to its siblings.
+            "ClipPlane" => Ok(()),
             "Inline" => self.inline(n, world),
             "RigidBodyCollection" => self.rigid_body_collection(n, world),
             // A collidable placed in the scene graph draws its shape where it sits (static).
@@ -828,6 +875,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             label,
             lod: self.lod.as_slice().into(),
             scopes: self.scopes.as_slice().into(),
+            clips: self.clips.as_slice().into(),
             node: self.node(),
             material: self.scene.materials[material_id as usize].clone(),
             material_id,
@@ -1608,10 +1656,23 @@ impl<'a, 'i> Loader<'a, 'i> {
         // classic Material's diffuse colour, and tints an unlit one.
         for c in elements(app) {
             let field = c.attribute("containerField").unwrap_or("texture");
-            if is_texture(c.name()) && field == "texture" && out.textures.base.is_none() {
+            if is_texture(c.name())
+                && field == "texture"
+                && out.textures.base.is_none()
+                && out.textures.reflection.is_none()
+            {
                 let c = self.resolve(c)?;
-                out.textures.base = self.texture(c)?;
-                if out.textures.base.is_some() && m.is_some_and(|m| m.has_tag_name("Material")) {
+                if is_cube_map(c.name()) {
+                    out.textures.reflection = self.reflection(c)?;
+                } else if c.has_tag_name("MultiTexture") {
+                    let (base, reflection, add) = self.multi_texture(c)?;
+                    (out.textures.base, out.textures.reflection, out.textures.reflect_add) = (base, reflection, add);
+                } else {
+                    out.textures.base = self.texture(c)?;
+                }
+                let replaces =
+                    out.textures.base.is_some() || out.textures.reflection.is_some() && !out.textures.reflect_add;
+                if replaces && m.is_some_and(|m| m.has_tag_name("Material")) {
                     out.diffuse = Vec3::ONE;
                 }
             }
@@ -1847,6 +1908,13 @@ impl<'a, 'i> Loader<'a, 'i> {
         if el.has_tag_name("PixelTexture") {
             return self.pixel_texture(el);
         }
+        if el.has_tag_name("MultiTexture") {
+            let (base, reflection, _) = self.multi_texture(el)?;
+            if reflection.is_some() {
+                self.scene.report.ignored("MultiTexture cube map stage outside Appearance.texture");
+            }
+            return Ok(base);
+        }
         if !el.has_tag_name("ImageTexture") {
             self.scene.report.unsupported(&format!("{} (only ImageTexture and PixelTexture so far)", el.name()));
             return Ok(None);
@@ -1956,8 +2024,11 @@ impl<'a, 'i> Loader<'a, 'i> {
     /// `ComposedCubeMapTexture` → six faces in GPU order (+X −X +Y −Y +Z −Z).
     /// X3D 4 field names (`frontTexture`…) and X3D 3 ones (`front`…) both work.
     fn cube_map(&mut self, el: Node<'a, 'i>) -> Result<Option<CubeMap>> {
+        if el.has_tag_name("ImageCubeMapTexture") {
+            return self.image_cube_map(el);
+        }
         if !el.has_tag_name("ComposedCubeMapTexture") {
-            self.scene.report.unsupported(&format!("{} (only ComposedCubeMapTexture so far)", el.name()));
+            self.scene.report.unsupported(&format!("{} (here only Composed and ImageCubeMapTexture)", el.name()));
             return Ok(None);
         }
         // X3D: front = −Z, back = +Z, left = −X, right = +X, top = +Y, bottom = −Y.
@@ -1977,6 +2048,101 @@ impl<'a, 'i> Loader<'a, 'i> {
         }
         let Ok(faces) = <[TextureRef; 6]>::try_from(faces) else { return Ok(None) };
         Ok(Some(CubeMap { faces }))
+    }
+
+    /// `ImageCubeMapTexture`: one picture (a cross, a strip or an equirectangular panorama) cut into six
+    /// faces (see [`crate::cubemap`]).
+    fn image_cube_map(&mut self, el: Node<'a, 'i>) -> Result<Option<CubeMap>> {
+        let urls: Vec<String> = el.field_or("url", Vec::new())?;
+        let Some(t) = self.texture_from_urls(el, &urls)? else { return Ok(None) };
+        let Some(img) = decode(&t) else {
+            self.scene.report.unsupported("ImageCubeMapTexture image that does not decode (DDS and KTX are not read)");
+            return Ok(None);
+        };
+        let Some(faces) = crate::cubemap::split(&img) else {
+            self.scene.report.unsupported(&format!(
+                "ImageCubeMapTexture {}×{} (a cross, strip or 2:1 panorama is read)",
+                img.width(),
+                img.height()
+            ));
+            return Ok(None);
+        };
+        let names = ["right", "left", "top", "bottom", "back", "front"];
+        let mut out = Vec::with_capacity(6);
+        for (face, name) in faces.iter().zip(names) {
+            match inline_png(face, &format!("cube-{name}"), false) {
+                Some(r) => out.push(r),
+                None => return Ok(None),
+            }
+        }
+        let Ok(faces) = <[TextureRef; 6]>::try_from(out) else { return Ok(None) };
+        Ok(Some(CubeMap { faces }))
+    }
+
+    /// A cube map texture on a surface: what it reflects.
+    fn reflection(&mut self, el: Node<'a, 'i>) -> Result<Option<crate::scene::Reflection>> {
+        use crate::scene::Reflection;
+        if el.has_tag_name("GeneratedCubeMapTexture") {
+            self.scene
+                .report
+                .approximated("GeneratedCubeMapTexture (reflects the Background, not the shapes around it)");
+            return Ok(Some(Reflection::Background));
+        }
+        Ok(self.cube_map(el)?.map(|c| Reflection::Faces(Box::new(c))))
+    }
+
+    /// `MultiTexture`: its 2D stages blended into one image (see [`crate::multitex`]), and a cube map
+    /// stage, if any, as a reflection (added when its mode adds).
+    fn multi_texture(
+        &mut self,
+        el: Node<'a, 'i>,
+    ) -> Result<(Option<TextureRef>, Option<crate::scene::Reflection>, bool)> {
+        use crate::multitex::{Stage, composite};
+        let modes: Vec<String> = el.field_or("mode", Vec::new())?;
+        let sources: Vec<String> = el.field_or("source", Vec::new())?;
+        let functions: Vec<String> = el.field_or("function", Vec::new())?;
+        let factor = el.field_or("color", Vec3::ONE)?.extend(el.field_or("alpha", 1.0f32)?);
+        let mut flat: Vec<(TextureRef, Stage)> = Vec::new();
+        let (mut reflection, mut add) = (None, false);
+        let kids: Vec<_> = elements(el).filter(|c| is_texture(c.name())).collect();
+        for (i, c) in kids.into_iter().enumerate() {
+            let c = self.resolve(c)?;
+            let Some(stage) = Stage::of(&modes, &sources, &functions, i) else {
+                let mode = modes.get(i).cloned().unwrap_or_default();
+                self.scene.report.unsupported(&format!("MultiTexture mode {mode}"));
+                continue;
+            };
+            if is_cube_map(c.name()) {
+                if reflection.is_none() {
+                    reflection = self.reflection(c)?;
+                    add = stage.rgb.adds();
+                }
+                continue;
+            }
+            if let Some(t) = self.texture(c)? {
+                flat.push((t, stage));
+            }
+        }
+        let plain = |s: &Stage| {
+            use crate::multitex::Mode;
+            matches!(s.rgb, Mode::Modulate | Mode::Replace)
+                && s.rgb == s.alpha
+                && !s.factor_source
+                && !s.complement
+                && !s.alpha_replicate
+        };
+        // One ordinary stage: the texture itself, as an ImageTexture would be.
+        if flat.len() <= 1 && flat.first().is_none_or(|(_, s)| plain(s)) {
+            return Ok((flat.pop().map(|(t, _)| t), reflection, add));
+        }
+        if flat.iter().any(|(_, s)| s.rgb == crate::multitex::Mode::DotProduct3) {
+            self.scene.report.approximated("MultiTexture DOTPRODUCT3 (blended as colours, not lit as a bump map)");
+        }
+        let images: Vec<(image::RgbaImage, Stage)> =
+            flat.iter().filter_map(|(t, s)| decode(t).map(|img| (img, *s))).collect();
+        let refs: Vec<(&image::RgbaImage, Stage)> = images.iter().map(|(i, s)| (i, *s)).collect();
+        let base = composite(&refs, factor).and_then(|img| inline_png(&img, "multi", true));
+        Ok((base, reflection, add))
     }
 
     /// X3D 4.1 `EnvironmentLight`: the first one that is on lights the scene.
@@ -2106,8 +2272,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
         };
         let scopes = self.scopes.clone();
+        let clips = self.clips.clone();
         let sensors = self.nearest_sensors();
-        self.scene.splice(&child, world, self.node(), &scopes, &sensors, &name);
+        self.scene.splice(&child, world, self.node(), (&scopes, &clips), &sensors, &name);
         Ok(())
     }
 

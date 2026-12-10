@@ -191,7 +191,7 @@ pub struct TextureRef {
 ///
 /// X3D names the faces from a viewer looking down −Z: `front` is −Z,
 /// `back` +Z, `left` −X, `right` +X, `top` +Y, `bottom` −Y.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CubeMap {
     /// +X, −X, +Y, −Y, +Z, −Z (the GPU's cube-face order).
     pub faces: [TextureRef; 6],
@@ -228,17 +228,40 @@ pub struct Textures {
     pub metallic_roughness: Option<TextureRef>,
     pub occlusion: Option<TextureRef>,
     pub emissive: Option<TextureRef>,
+    /// A cube map texture (Appearance.texture, or a MultiTexture stage): the surface shows it along the
+    /// reflected view direction, multiplied into the base colour (or added, `reflect_add`).
+    pub reflection: Option<Reflection>,
+    /// The cube map's MultiTexture stage was ADD (or a kin of it): its colour is added, not multiplied.
+    pub reflect_add: bool,
+}
+
+/// What a surface reflects.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Reflection {
+    /// ComposedCubeMapTexture's six images, or an ImageCubeMapTexture's one image cut into six at load.
+    Faces(Box<CubeMap>),
+    /// GeneratedCubeMapTexture, approximated: the scene's Background (sky, ground and panorama), not the
+    /// other shapes around it.
+    Background,
 }
 
 impl Textures {
-    pub const NONE: Self = Self { base: None, normal: None, metallic_roughness: None, occlusion: None, emissive: None };
+    pub const NONE: Self = Self {
+        base: None,
+        normal: None,
+        metallic_roughness: None,
+        occlusion: None,
+        emissive: None,
+        reflection: None,
+        reflect_add: false,
+    };
 
     /// The slots in a fixed order (matches the renderer's bind group).
     pub fn slots(&self) -> [Option<&TextureRef>; 5] {
         [&self.base, &self.normal, &self.metallic_roughness, &self.occlusion, &self.emissive].map(Option::as_ref)
     }
     pub fn is_empty(&self) -> bool {
-        self.slots().iter().all(Option::is_none)
+        self.slots().iter().all(Option::is_none) && self.reflection.is_none()
     }
 }
 
@@ -374,6 +397,8 @@ pub struct Draw {
     pub material: Material,
     /// The light scopes (groups holding `global='false'` lights) this draw is inside.
     pub scopes: Arc<[u32]>,
+    /// The ClipPlanes ([`Scene::clip_planes`]) that cut this draw.
+    pub clips: Arc<[u32]>,
     /// The transform node this draw hangs from: `transform` is its world matrix.
     pub node: u32,
     /// Index into [`Scene::materials`]; `material` mirrors it, kept live by events.
@@ -401,6 +426,24 @@ pub struct Label {
     pub kind: String,
     /// The innermost PROTO instance it is part of: (instance DEF or a made-up name, PROTO name, traits).
     pub instance: Option<(String, String, Vec<String>)>,
+}
+
+/// X3D `ClipPlane`: `plane` (a, b, c, d) keeps the points where a·x + b·y + c·z + d ≥ 0, in the space of
+/// transform node `node`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipPlane {
+    pub plane: glam::Vec4,
+    pub node: u32,
+    pub enabled: bool,
+}
+
+impl ClipPlane {
+    /// The plane in world space, given its node's local → world matrix.
+    pub fn world(&self, m: Mat4) -> glam::Vec4 {
+        let p = m.inverse().transpose() * self.plane;
+        let len = p.truncate().length();
+        if len > 0.0 { p / len } else { self.plane }
+    }
 }
 
 /// "This draw is under child `child` of Switch number `switch`."
@@ -659,6 +702,8 @@ pub struct Scene {
     pub lod_groups: u32,
     /// How many light scopes the lights and draws refer to.
     pub light_scopes: u32,
+    /// X3D `ClipPlane`s: each cuts away what is on its negative side, for its siblings and what is below them.
+    pub clip_planes: Vec<ClipPlane>,
 
     // --- the live part (see `runtime`) ---
     /// The transform tree; node 0 is the root. Parents come before children.
@@ -806,17 +851,18 @@ pub struct ParticleSystem {
 impl Scene {
     /// Add an inlined scene's contents, placed by `m`. Its Background and
     /// NavigationInfo don't bind (X3D: only the main scene's do).
-    /// `scopes`: the light scopes the Inline itself sits in; `sensors`: the pointing-device sensors around it
+    /// `scopes`, `clips`: the light scopes the Inline itself sits in and the ClipPlanes that cut it; `sensors`: the pointing-device sensors around it
     /// (nearest first), which sense its shapes too.
     pub fn splice(
         &mut self,
         child: &Scene,
         m: Mat4,
         parent_node: u32,
-        scopes: &[u32],
+        (scopes, clips): (&[u32], &[u32]),
         sensors: &[crate::pointer::SensorRef],
         from: &str,
     ) {
+        let clip_offset = self.clip_planes.len() as u32;
         let scope_offset = self.light_scopes;
         let anim_offset = self.animation.nodes.len() as u32;
         // The child's sensors are deeper than any around the Inline.
@@ -866,6 +912,7 @@ impl Scene {
                     .map(|t| LodTag { group: t.group + lod_offset, center: m.transform_point3(t.center), ..t.clone() })
                     .collect(),
                 scopes: scopes.iter().copied().chain(d.scopes.iter().map(|s| s + scope_offset)).collect(),
+                clips: clips.iter().copied().chain(d.clips.iter().map(|c| c + clip_offset)).collect(),
                 sensors: d
                     .sensors
                     .iter()
@@ -875,6 +922,7 @@ impl Scene {
                 ..d.clone()
             }
         }));
+        self.clip_planes.extend(child.clip_planes.iter().map(|c| ClipPlane { node: c.node + o.nodes, ..*c }));
         self.lod_groups += child.lod_groups;
         self.light_scopes += child.light_scopes;
         self.lights.extend(child.lights.iter().map(|l| Light {

@@ -45,6 +45,7 @@ struct Frame {
     lights: array<Light, 16>,
     clusters: vec4u,            // clustered lights: grid x, y, z, w = extra light count (0 = none)
     cluster_z: vec4f,           // near, far, ln(far / near) of the depth slices
+    clip_planes: array<vec4f, 8>, // X3D ClipPlanes, world space: keep a·x + b·y + c·z + d ≥ 0
 }
 
 struct Draw {
@@ -57,6 +58,7 @@ struct Draw {
     pbr: vec4f,                 // metallic, roughness, occlusionStrength, normalScale
     flags: vec4u,               // x = unlit, y = vertex colours, z = 1 for PhysicalMaterial, w = texture bits
     light_mask: vec4u,          // x: bit i = scene light i reaches this draw (X3D light scoping)
+                                // y: bit i = clip plane i cuts it
     line: vec4f,                // x: line width / point size in pixels
     khr: vec4f,                 // PhysicalMaterial: ior, clearcoat, clearcoat roughness, 0
     sheen: vec4f,               // KHR_materials_sheen: colour, roughness
@@ -103,6 +105,8 @@ var<private> draw: Draw;   // this invocation's own entry, set first in every en
 @group(2) @binding(3) var t_occlusion: texture_2d<f32>;
 @group(2) @binding(4) var t_emissive: texture_2d<f32>;
 @group(2) @binding(5) var s_material: sampler;
+// A cube map texture the surface reflects (see TEX_REFLECTION); a white cube when there is none.
+@group(2) @binding(6) var t_reflection: texture_cube<f32>;
 
 // Which texture slots are really in use (the rest are bound to a 1×1 white).
 const TEX_BASE: u32 = 1u;
@@ -110,6 +114,8 @@ const TEX_NORMAL: u32 = 2u;
 const TEX_METAL_ROUGH: u32 = 4u;
 const TEX_OCCLUSION: u32 = 8u;
 const TEX_EMISSIVE: u32 = 16u;
+const TEX_REFLECTION: u32 = 32u;  // multiplied into the base colour…
+const TEX_REFLECT_ADD: u32 = 64u; // …or added to it
 
 struct VsIn {
     @location(0) position: vec3f,
@@ -645,6 +651,10 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f 
     let dp_dy = dpdy(in.world_pos);
     let duv_dx = dpdx(in.uv);
     let duv_dy = dpdy(in.uv);
+    // The cube map along the view ray bounced off the surface (the geometric normal, facing the eye).
+    let n_geo = select(vec3f(0.0, 0.0, 1.0), normalize(in.normal), dot(in.normal, in.normal) > 1e-12);
+    let r_dir = reflect(normalize(in.world_pos - frame.camera_pos.xyz), select(-n_geo, n_geo, front));
+    let tex_reflect = textureSample(t_reflection, s_material, r_dir).rgb;
 
     let linear_mode = frame.params.z == 1u;
     let unlit = draw.flags.x == 1u;
@@ -671,6 +681,10 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f 
         var base = draw.diffuse.rgb;
         if vertex_colors { base *= in.color.rgb; alpha *= in.color.a; }
         if (bits & TEX_BASE) != 0u { base *= srgb_to_linear(tex_base.rgb); alpha *= tex_base.a; }
+        if (bits & TEX_REFLECTION) != 0u {
+            let r = srgb_to_linear(tex_reflect);
+            base = select(base * r, base + r, (bits & TEX_REFLECT_ADD) != 0u);
+        }
         var metallic = draw.pbr.x;
         var roughness = draw.pbr.y;
         if (bits & TEX_METAL_ROUGH) != 0u { roughness *= tex_mr.g; metallic *= tex_mr.b; }
@@ -695,6 +709,11 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f 
             if unlit { emissive *= tex_base.rgb; }
             alpha *= tex_base.a;
         }
+        if (bits & TEX_REFLECTION) != 0u {
+            let add = (bits & TEX_REFLECT_ADD) != 0u;
+            base = min(select(base * tex_reflect, base + tex_reflect, add), vec3f(1.0));
+            if unlit { emissive = min(select(emissive * tex_reflect, emissive + tex_reflect, add), vec3f(1.0)); }
+        }
         if (bits & TEX_EMISSIVE) != 0u { emissive *= tex_emissive; }
         var specular = draw.specular.rgb;
         if unlit {
@@ -706,6 +725,14 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f 
             rgb = shade_classic(in.world_pos, n, base, emissive, specular, false);
         }
         base_shown = select(base, emissive, unlit);
+    }
+
+    // ClipPlanes (19775-1 11.4.1): what lies on a plane's negative side is not drawn.
+    let clips = draw.light_mask.y;
+    if clips != 0u {
+        for (var i = 0u; i < 8u; i++) {
+            if ((clips >> i) & 1u) == 1u && dot(frame.clip_planes[i], vec4f(in.world_pos, 1.0)) < 0.0 { discard; }
+        }
     }
 
     // Fog (19775-1 24.2.1): toward the fog colour with the distance from the eye.

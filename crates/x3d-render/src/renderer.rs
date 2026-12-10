@@ -309,6 +309,8 @@ struct DrawItem {
     texture_bits: u32,
     texture_alpha: bool,
     light_mask: u32,
+    /// Bit i: ClipPlane i cuts this draw.
+    clip_mask: u32,
     transparent: bool,
     center: Vec3,
     /// Bounding-sphere radius (world), for frustum culling.
@@ -427,6 +429,8 @@ pub struct Renderer {
     /// The sky pass, when the Background is more than one colour.
     sky: Option<crate::sky::Sky>,
     scene_headlight: bool,
+    /// The scene's ClipPlanes in world space (see [`FrameUniform::clip_planes`]).
+    clip_world: [[f32; 4]; crate::uniforms::MAX_CLIP_PLANES],
     targets: Option<Targets>,
     warned_lights: bool,
 }
@@ -614,6 +618,7 @@ impl Renderer {
             background: Background::default(),
             sky: None,
             scene_headlight: true,
+            clip_world: [[0.0; 4]; crate::uniforms::MAX_CLIP_PLANES],
             targets: None,
             post: None,
             temporal: None,
@@ -678,6 +683,15 @@ impl Renderer {
         self.shader_fields.clone_from(&scene.shader_fields);
         self.bounds = scene.bounds();
         let mut slots: Vec<u32> = Vec::new();
+        self.textures.set_background(&scene.background);
+        if scene.clip_planes.len() > crate::uniforms::MAX_CLIP_PLANES {
+            log::warn!(
+                "{} ClipPlanes: the first {} cut, the rest are left out",
+                scene.clip_planes.len(),
+                crate::uniforms::MAX_CLIP_PLANES
+            );
+        }
+        self.set_clip_planes(scene);
         let mut material_of: HashMap<*const MaterialTextures, usize> = HashMap::new();
 
         // 🦀 `Arc::as_ptr` gives a stable identity for shared meshes, so a
@@ -717,6 +731,11 @@ impl Renderer {
                 .take(32)
                 .enumerate()
                 .fold(0u32, |mask, (i, l)| if l.reaches(&draw.scopes) { mask | 1 << i } else { mask });
+            let clip_mask = draw
+                .clips
+                .iter()
+                .filter(|&&c| (c as usize) < crate::uniforms::MAX_CLIP_PLANES)
+                .fold(0u32, |mask, &c| mask | 1 << c);
             // A ComposedShader? Compile it once per (shader, sprites).
             let custom = draw.material.shader.and_then(|id| {
                 let sprites = mesh.topology == Topology::Points;
@@ -752,6 +771,7 @@ impl Renderer {
                 texture_bits,
                 texture_alpha,
                 light_mask,
+                clip_mask,
                 transparent: false,
                 center: Vec3::ZERO,
                 radius: 0.0,
@@ -832,6 +852,9 @@ impl Renderer {
         if changes.transforms || changes.materials {
             self.write_draw_uniforms(scene);
         }
+        if changes.transforms {
+            self.set_clip_planes(scene);
+        }
         if changes.lights {
             self.lights.clone_from(&scene.lights);
         }
@@ -895,6 +918,17 @@ impl Renderer {
         self.draw_bytes = u64::from(at);
     }
 
+    /// Place the scene's ClipPlanes in the world (they move with their Transforms). A disabled one cuts nothing.
+    fn set_clip_planes(&mut self, scene: &Scene) {
+        self.clip_world = [[0.0, 0.0, 0.0, 1.0]; crate::uniforms::MAX_CLIP_PLANES];
+        for (slot, c) in self.clip_world.iter_mut().zip(&scene.clip_planes) {
+            if c.enabled {
+                let m = scene.nodes.get(c.node as usize).map_or(glam::Mat4::IDENTITY, |n| n.world);
+                *slot = c.world(m).to_array();
+            }
+        }
+    }
+
     /// (Re)write every draw's matrices and material into the uniform buffer.
     fn write_draw_uniforms(&mut self, scene: &Scene) {
         let mut bytes = vec![0u8; (self.draw_bytes as usize).max(16)];
@@ -910,6 +944,7 @@ impl Renderer {
             );
             let mut uniform = uniform;
             uniform.line[1] = (draw.label + 1) as f32; // the ObjectId view's colour (exact below 2^24)
+            uniform.light_mask[1] = item.clip_mask;
             bytes[at..at + size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&uniform));
             // X_ITE's rule: blended if the material is transparent, the base
             // texture has alpha, or the colours come from a ColorRGBA node.
@@ -1222,6 +1257,7 @@ impl Renderer {
             lights: [bytemuck::Zeroable::zeroed(); MAX_LIGHTS],
             clusters: [crate::cluster::DIMS[0], crate::cluster::DIMS[1], crate::cluster::DIMS[2], extra.len() as u32],
             cluster_z,
+            clip_planes: self.clip_world,
         };
         for (slot, light) in frame.lights.iter_mut().zip(&lights) {
             *slot = *light;

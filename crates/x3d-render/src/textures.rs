@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use x3d_scene::Textures;
+use x3d_scene::{Background, Reflection, Textures};
 
 use crate::uniforms::texture_bits;
 
@@ -47,6 +47,12 @@ pub struct TextureCache {
     sampler_nearest: wgpu::Sampler,
     /// Bound to every unused slot: shaders can sample all five unconditionally.
     white: Arc<GpuTexture>,
+    /// The same for the reflection cube.
+    white_cube: Arc<GpuTexture>,
+    /// Cube maps by their six faces.
+    cubes: HashMap<x3d_scene::CubeMap, Option<Arc<GpuTexture>>>,
+    /// What a GeneratedCubeMapTexture reflects: the Background ([`TextureCache::set_background`]).
+    background: Option<(Background, Arc<GpuTexture>)>,
     /// 🦀 `Option` remembers failures too, so a missing file warns once.
     images: HashMap<PathBuf, Option<Arc<GpuTexture>>>,
     sets: HashMap<Textures, Arc<MaterialTextures>>,
@@ -69,6 +75,16 @@ impl TextureCache {
             binding: 5,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        });
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::Cube,
+                multisampled: false,
+            },
             count: None,
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -97,6 +113,7 @@ impl TextureCache {
             ..Default::default()
         });
         let white = Arc::new(upload(device, queue, image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])), "white"));
+        let white_cube = Arc::new(upload_cube(device, queue, 1, &std::array::from_fn(|_| vec![255; 4]), "white cube"));
         Self {
             device: device.clone(),
             queue: queue.clone(),
@@ -104,6 +121,9 @@ impl TextureCache {
             sampler,
             sampler_nearest,
             white,
+            white_cube,
+            cubes: HashMap::new(),
+            background: None,
             images: HashMap::new(),
             sets: HashMap::new(),
         }
@@ -115,7 +135,48 @@ impl TextureCache {
 
     /// Total GPU bytes of the loaded images (mipmaps included).
     pub fn bytes(&self) -> u64 {
-        self.images.values().flatten().map(|t| t.bytes).sum()
+        self.images.values().flatten().map(|t| t.bytes).sum::<u64>()
+            + self.cubes.values().flatten().map(|t| t.bytes).sum::<u64>()
+    }
+
+    /// The scene's Background, for surfaces that reflect it (GeneratedCubeMapTexture). Call before
+    /// [`TextureCache::material`] when the scene changes.
+    pub fn set_background(&mut self, b: &Background) {
+        if self.background.as_ref().is_some_and(|(old, _)| old == b) {
+            return;
+        }
+        let faces = b.panorama.each_ref().map(|t| t.as_ref().and_then(|t| crate::environment::open(t).ok()));
+        let size = 128;
+        let texels = crate::sky::background_texels(b, &faces, size);
+        let cube = Arc::new(upload_cube(&self.device, &self.queue, size, &texels, "background reflection"));
+        self.background = Some((b.clone(), cube));
+        // Sets that reflect the old one are stale.
+        self.sets.retain(|t, _| t.reflection != Some(Reflection::Background));
+    }
+
+    fn cube(&mut self, r: &Reflection) -> Option<Arc<GpuTexture>> {
+        let map = match r {
+            Reflection::Background => return self.background.as_ref().map(|(_, c)| Arc::clone(c)),
+            Reflection::Faces(map) => map.as_ref(),
+        };
+        if let Some(c) = self.cubes.get(map) {
+            return c.clone();
+        }
+        let faces: Result<Vec<image::RgbaImage>, String> = map.faces.iter().map(crate::environment::open).collect();
+        let loaded = match faces {
+            Ok(faces) => {
+                let faces: [Option<image::RgbaImage>; 6] = std::array::from_fn(|i| Some(faces[i].clone()));
+                crate::sky::panorama_texels(&faces).map(|(size, texels)| {
+                    Arc::new(upload_cube(&self.device, &self.queue, size, &texels, "reflection cube"))
+                })
+            }
+            Err(e) => {
+                log::warn!("cube map texture {e}; left out");
+                None
+            }
+        };
+        self.cubes.insert(map.clone(), loaded.clone());
+        loaded
     }
 
     /// The bind group for a material's textures (built once per distinct set).
@@ -142,6 +203,14 @@ impl TextureCache {
             }
             views.push(loaded.unwrap_or_else(|| Arc::clone(&self.white)));
         }
+        let cube = textures.reflection.as_ref().and_then(|r| self.cube(r));
+        if cube.is_some() {
+            bits |= texture_bits::REFLECTION;
+            if textures.reflect_add {
+                bits |= texture_bits::REFLECT_ADD;
+            }
+        }
+        let cube = cube.unwrap_or_else(|| Arc::clone(&self.white_cube));
         let mut entries: Vec<wgpu::BindGroupEntry> = views
             .iter()
             .enumerate()
@@ -158,6 +227,7 @@ impl TextureCache {
                 &self.sampler
             }),
         });
+        entries.push(wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&cube.view) });
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("material textures"),
             layout: &self.layout,
@@ -234,4 +304,47 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, img: image::RgbaImage, lab
         }
     }
     GpuTexture { view: texture.create_view(&Default::default()), has_alpha, bytes }
+}
+
+/// Upload a cube (six RGBA8 faces of `size`², GPU order) with a full mip chain.
+fn upload_cube(device: &wgpu::Device, queue: &wgpu::Queue, size: u32, faces: &[Vec<u8>; 6], label: &str) -> GpuTexture {
+    let levels = size.max(1).ilog2() + 1;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 6 },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut bytes = 0u64;
+    for (f, texels) in faces.iter().enumerate() {
+        let Some(mut img) = image::RgbaImage::from_raw(size, size, texels.clone()) else { continue };
+        for level in 0..levels {
+            let s = img.width();
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: f as u32 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &img,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * s), rows_per_image: Some(s) },
+                wgpu::Extent3d { width: s, height: s, depth_or_array_layers: 1 },
+            );
+            bytes += u64::from(4 * s * s);
+            if level + 1 < levels {
+                let n = (s / 2).max(1);
+                img = image::imageops::resize(&img, n, n, image::imageops::FilterType::Triangle);
+            }
+        }
+    }
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::Cube),
+        ..Default::default()
+    });
+    GpuTexture { view, has_alpha: false, bytes }
 }
