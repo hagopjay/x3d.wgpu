@@ -34,6 +34,7 @@ pub mod gpu;
 pub mod headless;
 pub mod occlusion;
 pub mod particles;
+pub mod pathtrace;
 pub mod perception;
 pub mod pipeline_cache;
 pub mod pm;

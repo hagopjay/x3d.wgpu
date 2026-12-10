@@ -61,6 +61,9 @@ enum Command {
         /// Seconds after loading: TimeSensors and ROUTEs run up to this moment.
         #[arg(long, default_value_t = 0.0)]
         time: f64,
+        /// Truth mode: path trace this many samples per pixel instead of rasterizing (needs compute).
+        #[arg(long, default_value_t = 0)]
+        truth: u32,
         #[command(flatten)]
         common: Common,
     },
@@ -454,7 +457,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Render { file, output, viewpoint, sheet, time, common } => {
+        Command::Render { file, output, viewpoint, sheet, time, truth, common } => {
             let t0 = Instant::now();
             let mut scene = x3d_scene::load_with(&file, &common.load_options())
                 .with_context(|| format!("loading {}", file.display()))?;
@@ -484,7 +487,15 @@ fn main() -> Result<()> {
                 viewpoint,
             };
             let t1 = Instant::now();
-            let image = if sheet {
+            let image = if truth > 0 {
+                if !gpu.budget.gpu_cull {
+                    bail!("truth mode needs compute shaders, which {} does not offer", gpu.describe());
+                }
+                let camera = x3d_render::headless::camera_for(&scene, viewpoint);
+                let headlight = shot.settings.headlight.unwrap_or(scene.headlight);
+                let exposure = shot.settings.exposure;
+                x3d_render::pathtrace::render(&gpu, &scene, &camera, shot.size, truth, exposure, headlight)?
+            } else if sheet {
                 x3d_render::render_sheet(&gpu, &scene, &shot)?
             } else {
                 x3d_render::render_scene(&gpu, &scene, &shot)?
