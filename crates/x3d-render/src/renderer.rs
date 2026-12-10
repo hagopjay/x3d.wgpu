@@ -374,6 +374,12 @@ pub struct Renderer {
     cache: Option<(wgpu::PipelineCache, std::path::PathBuf)>,
     timer: Option<GpuTimer>,
     gpu_cull: Option<GpuCull>,
+    /// Hi-Z occlusion culling (`Cull::Occlusion`), made the first time it is asked for per scene.
+    occlusion: Option<crate::occlusion::Occlusion>,
+    /// Each draw's index count, as the GPU-culling buffers hold it.
+    cull_counts: Vec<[u32; 2]>,
+    /// The device takes `first_instance` in indirect arguments (batch members can be GPU-culled).
+    indirect_first_instance: bool,
     /// Clustered lighting for the lights past the 16 in the frame uniform (needs compute).
     clusters: Option<crate::cluster::Clusters>,
     particles: Option<Particles>,
@@ -578,6 +584,9 @@ impl Renderer {
             glass: None,
             gauss: if budget_particles { Gauss::new(&device) } else { None },
             gpu_cull,
+            occlusion: None,
+            cull_counts: Vec::new(),
+            indirect_first_instance: gpu.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE),
             clusters,
             culled_on_gpu: false,
             warned_budget: false,
@@ -767,15 +776,22 @@ impl Renderer {
                 Self::draw_buffer(&self.device, &self.draw_layout, self.draw_bytes);
         }
         if let Some(gc) = &mut self.gpu_cull {
-            let counts: Vec<u32> = self
+            // With INDIRECT_FIRST_INSTANCE a batch member's place in its batch goes in the arguments too,
+            // so the GPU can skip it like any other draw.
+            let first_instance = self.indirect_first_instance;
+            let counts: Vec<[u32; 2]> = self
                 .draws
                 .iter()
                 .map(|d| match &self.meshes[d.mesh] {
-                    GpuMesh::Triangles { index_count, .. } => *index_count,
-                    GpuMesh::Wide { .. } => 0,
+                    GpuMesh::Triangles { index_count, .. } => {
+                        [*index_count, if first_instance && d.custom.is_none() { d.first } else { 0 }]
+                    }
+                    GpuMesh::Wide { .. } => [0, 0],
                 })
                 .collect();
             gc.set_scene(&self.device, &counts);
+            self.cull_counts = counts;
+            self.occlusion = None;
         }
         self.write_draw_uniforms(scene);
         for (program, n) in self.programs.iter_mut().zip(&slots) {
@@ -1013,8 +1029,8 @@ impl Renderer {
                 .create_view(&Default::default())
         };
         let depth = {
-            // TAA/GTAO read depth in a compute pass, where the GPU can run them.
-            let usage = if self.budget.hdr && self.budget.gpu_cull {
+            // TAA/GTAO and the Hi-Z pyramid read depth in a compute pass, where the GPU can run them.
+            let usage = if self.budget.gpu_cull {
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
             } else {
                 wgpu::TextureUsages::RENDER_ATTACHMENT
@@ -1050,17 +1066,19 @@ impl Renderer {
         // The budget can veto what the settings ask for (a WebGL2-class GPU
         // gets no float targets); say so once.
         let hdr = settings.hdr() && self.budget.hdr;
-        let gpu_culling = settings.cull == Cull::Gpu && self.gpu_cull.is_some();
-        if ((settings.hdr() && !hdr) || (settings.cull == Cull::Gpu && !gpu_culling))
+        let wants_gpu_cull = matches!(settings.cull, Cull::Gpu | Cull::Occlusion);
+        let gpu_culling = wants_gpu_cull && self.gpu_cull.is_some();
+        if ((settings.hdr() && !hdr) || (wants_gpu_cull && !gpu_culling))
             && !std::mem::replace(&mut self.warned_budget, true)
         {
             log::warn!(
                 "the GPU budget turns off: {}{}(see `x3d-view adapters --budget`)",
                 if settings.hdr() && !hdr { "HDR/tone map/bloom " } else { "" },
-                if settings.cull == Cull::Gpu && !gpu_culling { "GPU culling (using CPU culling) " } else { "" }
+                if wants_gpu_cull && !gpu_culling { "GPU culling (using CPU culling) " } else { "" }
             );
         }
-        let cpu_culling = settings.cull == Cull::Cpu || (settings.cull == Cull::Gpu && !gpu_culling);
+        let cpu_culling = settings.cull == Cull::Cpu || (wants_gpu_cull && !gpu_culling);
+        let occluding = gpu_culling && settings.cull == Cull::Occlusion;
         self.culled_on_gpu = gpu_culling;
         if let Some(timer) = &mut self.timer {
             timer.begin_frame();
@@ -1364,6 +1382,24 @@ impl Renderer {
             let timing = self.timer.as_mut().and_then(|t| t.compute(timing::CULL));
             gc.record(&self.queue, &mut encoder, &planes, timing);
         }
+        if occluding && self.occlusion.is_none() {
+            self.occlusion = self.gpu_cull.as_ref().and_then(|gc| {
+                crate::occlusion::Occlusion::new(&self.device, self.sample_count, gc, &self.cull_counts)
+            });
+        }
+        let occlusion = if occluding { self.occlusion.as_mut() } else { None };
+        // Phase 1 issues the opaque draws that read indirect arguments; everything else waits for phase 2.
+        let n_opaque = ordered.iter().take_while(|(d, _)| !d.transparent).count();
+        if let (Some(occ), Some(gc)) = (occlusion, self.gpu_cull.as_ref()) {
+            let mut phase1 = vec![0u32; self.draws.len()];
+            for (d, _) in &ordered[..n_opaque] {
+                if indirect_draw(d, &self.meshes, self.indirect_first_instance) {
+                    phase1[d.index] = 1;
+                }
+            }
+            let vp = camera.projection(aspect) * view;
+            occ.record_split(&self.device, &self.queue, &mut encoder, gc, &phase1, vp, size);
+        }
         if let Some(p) = &mut self.particles {
             p.prepare(&self.device, if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
             p.record(&self.queue, &mut encoder, camera, aspect);
@@ -1397,104 +1433,78 @@ impl Renderer {
                 (_, Some(msaa)) => (msaa, Some(target), wgpu::StoreOp::Discard),
                 (_, None) => (target, None, wgpu::StoreOp::Store),
             };
+            let two_phase = occluding && self.occlusion.is_some();
+            let depth_store = if two_phase { wgpu::StoreOp::Store } else { keep };
+            // 🦀 The timestamp writes borrow the timer for the passes, while drawing borrows `self`:
+            // take the timer out for the duration and put it back below.
+            let mut timer = self.timer.take();
+            let mut timestamps = timer.as_mut().and_then(|t| t.pass(timing::SCENE));
+            if two_phase {
+                // Phase 1: what was visible last frame, into colour and depth kept for phase 2.
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("scene (occlusion phase 1)"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &targets.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: timestamps.take(),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                self.record_draws(&mut pass, &ordered[..n_opaque], indirect, &|_| false, &mut stats);
+                drop(pass);
+                if let (Some(occ), Some(gc)) = (&self.occlusion, &self.gpu_cull) {
+                    occ.record_test(&self.device, &mut encoder, &targets.depth);
+                    gc.copy_count(&mut encoder);
+                }
+            }
+            let (load_color, load_depth) = if two_phase {
+                (wgpu::LoadOp::Load, wgpu::LoadOp::Load)
+            } else {
+                (wgpu::LoadOp::Clear(clear), wgpu::LoadOp::Clear(1.0))
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
                     resolve_target,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store },
+                    ops: wgpu::Operations { load: load_color, store },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: keep }),
+                    depth_ops: Some(wgpu::Operations { load: load_depth, store: depth_store }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: self.timer.as_mut().and_then(|t| t.pass(timing::SCENE)),
+                timestamp_writes: timestamps,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.frame_bind_group, &[]);
-            let mut current: Option<PipelineKey> = None;
-            let mut next = 0;
-            while next < ordered.len() {
-                let (item, key) = &ordered[next];
-                next += 1;
-                if let Some((p, slot)) = item.custom {
-                    // A ComposedShader: its own pipeline layout and uniform block.
-                    let program = &self.programs[p];
-                    if current != Some(*key) {
-                        let format = if key.hdr { HDR_FORMAT } else { self.color_format };
-                        let Some(pipeline) = program.get(primitive(key), key.blend, format) else { continue };
-                        pass.set_pipeline(pipeline);
-                        current = Some(*key);
-                        stats.pipeline_switches += 1;
-                    }
-                    pass.set_bind_group(0, &program.bind_group, &[slot * program.stride]);
-                    match &self.meshes[item.mesh] {
-                        GpuMesh::Triangles { vertices, indices, index_count, .. } => {
-                            pass.set_vertex_buffer(0, vertices.slice(..));
-                            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                            match indirect {
-                                Some(args) => pass.draw_indexed_indirect(args, item.index as u64 * 20),
-                                None => pass.draw_indexed(0..*index_count, 0, 0..1),
-                            }
-                        }
-                        GpuMesh::Wide { vertices, indices, index_count, topology: Topology::Lines, .. } => {
-                            pass.set_vertex_buffer(0, vertices.slice(..));
-                            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                            pass.draw_indexed(0..*index_count, 0, 0..1);
-                        }
-                        // Sprites: 6 vertices per point, the point as the instance.
-                        GpuMesh::Wide { vertices, index_count, .. } => {
-                            pass.set_vertex_buffer(0, vertices.slice(..));
-                            pass.draw(0..6, 0..*index_count);
-                        }
-                    }
-                    stats.draw_calls += 1;
-                    continue;
-                }
-                if current != Some(*key) {
-                    pass.set_pipeline(&self.pipelines[key]);
-                    // A ComposedShader may have used group 0: rebind the frame.
-                    pass.set_bind_group(0, &self.frame_bind_group, &[]);
-                    current = Some(*key);
-                    stats.pipeline_switches += 1;
-                }
-                pass.set_bind_group(1, &self.draw_bind_group, &[item.offset]);
-                pass.set_bind_group(2, &self.materials[item.material].bind_group, &[]);
-                match &self.meshes[item.mesh] {
-                    GpuMesh::Triangles { vertices, indices, index_count, .. } => {
-                        pass.set_vertex_buffer(0, vertices.slice(..));
-                        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                        // 🎨 GPU-driven: the cull pass decided this draw's instance count. (Batch members past
-                        // the first would need first-instance in indirect args, which WebGPU makes optional.)
-                        match indirect {
-                            Some(args) if item.first == 0 => pass.draw_indexed_indirect(args, item.index as u64 * 20),
-                            Some(_) => pass.draw_indexed(0..*index_count, 0, item.first..item.first + 1),
-                            None => {
-                                let start = item.first;
-                                let mut end = start + 1;
-                                while let Some((n, k)) = ordered.get(next)
-                                    && k == key
-                                    && n.offset == item.offset
-                                    && n.first == end
-                                    && n.custom.is_none()
-                                {
-                                    (end, next) = (end + 1, next + 1);
-                                }
-                                stats.instanced += end - start - 1;
-                                pass.draw_indexed(0..*index_count, 0, start..end);
-                            }
-                        }
-                    }
-                    // 6 vertices (one quad) × one instance per segment.
-                    GpuMesh::Wide { segments, count, .. } => {
-                        pass.set_vertex_buffer(0, segments.slice(..));
-                        pass.draw(0..6, 0..*count);
-                    }
-                }
-                stats.draw_calls += 1;
+            if two_phase {
+                // Phase 2: the newly visible opaque draws (phase 1 issued the direct ones already),
+                // then every transparent one, all from the arguments the Hi-Z test wrote.
+                let args2 = self.occlusion.as_ref().map(crate::occlusion::Occlusion::args2);
+                let (meshes, fi) = (&self.meshes, self.indirect_first_instance);
+                self.record_draws(
+                    &mut pass,
+                    &ordered[..n_opaque],
+                    args2,
+                    &|d| !indirect_draw(d, meshes, fi),
+                    &mut stats,
+                );
+                self.record_draws(&mut pass, &ordered[n_opaque..], args2, &|_| false, &mut stats);
+            } else {
+                self.record_draws(&mut pass, &ordered, indirect, &|_| false, &mut stats);
             }
             // Glow (particles, additive splats) is not a thing anyone sees as an object: left out of ObjectId.
             let ids = settings.view == DebugView::ObjectId;
@@ -1507,6 +1517,8 @@ impl Renderer {
             if let Some(g) = &self.gauss {
                 stats.draw_calls += g.draw(&mut pass);
             }
+            drop(pass);
+            self.timer = timer;
         } // 🦀 the pass borrows the encoder; it must end (drop) before `finish`
 
         if glass_on && let (Some(g), Some(post)) = (self.glass.as_mut(), self.post.as_ref()) {
@@ -1552,6 +1564,105 @@ impl Renderer {
         }
         stats.cpu_ms = started.elapsed().as_secs_f32() * 1000.0;
         stats
+    }
+
+    /// Issue `ordered` (minus what `skip` rejects) into `pass`; with `indirect`, indexed draws read
+    /// their instance count from it (GPU culling).
+    fn record_draws(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        ordered: &[(DrawItem, PipelineKey)],
+        indirect: Option<&wgpu::Buffer>,
+        skip: &dyn Fn(&DrawItem) -> bool,
+        stats: &mut FrameStats,
+    ) {
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        let mut current: Option<PipelineKey> = None;
+        let mut next = 0;
+        while next < ordered.len() {
+            let (item, key) = &ordered[next];
+            next += 1;
+            if skip(item) {
+                continue;
+            }
+            if let Some((p, slot)) = item.custom {
+                // A ComposedShader: its own pipeline layout and uniform block.
+                let program = &self.programs[p];
+                if current != Some(*key) {
+                    let format = if key.hdr { HDR_FORMAT } else { self.color_format };
+                    let Some(pipeline) = program.get(primitive(key), key.blend, format) else { continue };
+                    pass.set_pipeline(pipeline);
+                    current = Some(*key);
+                    stats.pipeline_switches += 1;
+                }
+                pass.set_bind_group(0, &program.bind_group, &[slot * program.stride]);
+                match &self.meshes[item.mesh] {
+                    GpuMesh::Triangles { vertices, indices, index_count, .. } => {
+                        pass.set_vertex_buffer(0, vertices.slice(..));
+                        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                        match indirect {
+                            Some(args) => pass.draw_indexed_indirect(args, item.index as u64 * 20),
+                            None => pass.draw_indexed(0..*index_count, 0, 0..1),
+                        }
+                    }
+                    GpuMesh::Wide { vertices, indices, index_count, topology: Topology::Lines, .. } => {
+                        pass.set_vertex_buffer(0, vertices.slice(..));
+                        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..*index_count, 0, 0..1);
+                    }
+                    // Sprites: 6 vertices per point, the point as the instance.
+                    GpuMesh::Wide { vertices, index_count, .. } => {
+                        pass.set_vertex_buffer(0, vertices.slice(..));
+                        pass.draw(0..6, 0..*index_count);
+                    }
+                }
+                stats.draw_calls += 1;
+                continue;
+            }
+            if current != Some(*key) {
+                pass.set_pipeline(&self.pipelines[key]);
+                // A ComposedShader may have used group 0: rebind the frame.
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                current = Some(*key);
+                stats.pipeline_switches += 1;
+            }
+            pass.set_bind_group(1, &self.draw_bind_group, &[item.offset]);
+            pass.set_bind_group(2, &self.materials[item.material].bind_group, &[]);
+            match &self.meshes[item.mesh] {
+                GpuMesh::Triangles { vertices, indices, index_count, .. } => {
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    // 🎨 GPU-driven: the cull pass decided this draw's instance count. (Batch members past
+                    // the first would need first-instance in indirect args, which WebGPU makes optional.)
+                    match indirect {
+                        Some(args) if item.first == 0 || self.indirect_first_instance => {
+                            pass.draw_indexed_indirect(args, item.index as u64 * 20);
+                        }
+                        Some(_) => pass.draw_indexed(0..*index_count, 0, item.first..item.first + 1),
+                        None => {
+                            let start = item.first;
+                            let mut end = start + 1;
+                            while let Some((n, k)) = ordered.get(next)
+                                && k == key
+                                && n.offset == item.offset
+                                && n.first == end
+                                && n.custom.is_none()
+                            {
+                                (end, next) = (end + 1, next + 1);
+                            }
+                            stats.instanced += end - start - 1;
+                            pass.draw_indexed(0..*index_count, 0, start..end);
+                        }
+                    }
+                }
+                // 6 vertices (one quad) × one instance per segment.
+                GpuMesh::Wide { segments, count, .. } => {
+                    pass.set_vertex_buffer(0, segments.slice(..));
+                    pass.draw(0..6, 0..*count);
+                }
+            }
+            stats.draw_calls += 1;
+        }
     }
 
     /// Move the particles' clock; call once per frame before [`Renderer::render`].
@@ -1822,4 +1933,11 @@ impl Renderer {
             self.clusters.as_ref(),
         );
     }
+}
+
+/// Does this draw take its instance count from the indirect arguments (when GPU culling)?
+/// Lines and sprites are always issued directly, and so are batch members past the first
+/// unless the device has INDIRECT_FIRST_INSTANCE.
+fn indirect_draw(d: &DrawItem, meshes: &[GpuMesh], first_instance: bool) -> bool {
+    matches!(meshes[d.mesh], GpuMesh::Triangles { .. }) && (d.custom.is_some() || d.first == 0 || first_instance)
 }

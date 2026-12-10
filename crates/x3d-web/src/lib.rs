@@ -505,6 +505,14 @@ impl Viewer {
             "ao" => self.settings.ao = value as f32,
             "ao_radius" => self.settings.ao_radius = value as f32,
             "cull_back_faces" => self.settings.cull_back_faces = value != 0.0,
+            // 0 CPU frustum, 1 GPU frustum, 2 GPU frustum + Hi-Z occlusion (compute only; else CPU).
+            "cull" => {
+                self.settings.cull = match value as i32 {
+                    1 => x3d_render::cull::Cull::Gpu,
+                    2 => x3d_render::cull::Cull::Occlusion,
+                    _ => x3d_render::cull::Cull::Cpu,
+                }
+            }
             "tone_map" => {
                 self.settings.tone_map = match value as i32 {
                     1 => ToneMap::Aces,
