@@ -228,6 +228,9 @@ pub enum Local {
     Fixed(Mat4),
     /// A Transform; events may change its fields.
     Trs(Trs),
+    /// A Billboard: turned about `axis` (or, when it is zero, whole) to face the viewer
+    /// ([`Scene::set_viewer`]); `rotation` is the turn it has now.
+    Billboard { axis: Vec3, rotation: Quat },
 }
 
 /// One node of the transform tree. Parents always come before children in
@@ -247,6 +250,7 @@ impl TransformNode {
         match self.local {
             Local::Fixed(m) => m,
             Local::Trs(t) => t.matrix(),
+            Local::Billboard { rotation, .. } => Mat4::from_quat(rotation),
         }
     }
 }
@@ -312,6 +316,12 @@ pub enum Behaviour {
     },
     /// A Viewpoint as an event *source*: binding it sends `bindTime` and
     /// `isBound`, which scenes use to start intro animations.
+    /// LoadSensor: whether everything it watches loaded (all of it is read at load here), and whether
+    /// it still has to say so (in the first frame).
+    LoadSensor {
+        loaded: bool,
+        pending: bool,
+    },
     Viewpoint {
         /// Index into `Scene::viewpoints`.
         index: u32,
@@ -986,13 +996,24 @@ impl Scene {
             }
         }
 
-        // Viewpoints bound since the last frame announce it.
+        // Viewpoints bound since the last frame announce it; LoadSensors say what loaded.
         for (i, node) in anim.nodes.iter_mut().enumerate() {
-            if let AnimNode::Behaviour(Behaviour::Viewpoint { pending, .. }) = node {
-                if std::mem::take(pending) {
+            match node {
+                AnimNode::Behaviour(Behaviour::Viewpoint { pending, .. }) if *pending => {
+                    *pending = false;
                     queue.push_back((i as u32, Cow::Borrowed("bindTime"), Value::Time(now)));
                     queue.push_back((i as u32, Cow::Borrowed("isBound"), Value::Bool(true)));
                 }
+                AnimNode::Behaviour(Behaviour::LoadSensor { loaded, pending }) if *pending => {
+                    *pending = false;
+                    let i = i as u32;
+                    queue.push_back((i, Cow::Borrowed("progress"), Value::Float(if *loaded { 1.0 } else { 0.0 })));
+                    queue.push_back((i, Cow::Borrowed("isLoaded"), Value::Bool(*loaded)));
+                    if *loaded {
+                        queue.push_back((i, Cow::Borrowed("loadTime"), Value::Time(now)));
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -1339,6 +1360,35 @@ impl Scene {
         }
     }
 
+    /// Turn every Billboard to face a viewer at `eye` whose up is `up` (world space), 19775-1 10.4.1:
+    /// about its `axisOfRotation` so its local +Z points as near the viewer as it can, or, with a zero
+    /// axis, whole, +Z toward the viewer and +Y along the viewer's up. True if any turned.
+    pub fn face_billboards(&mut self, eye: Vec3, up: Vec3) -> bool {
+        let mut turned = false;
+        for i in 0..self.nodes.len() {
+            let Local::Billboard { axis, rotation } = self.nodes[i].local else { continue };
+            let parent = self.nodes[i].parent.map_or(Mat4::IDENTITY, |p| self.nodes[p as usize].world);
+            let inv = parent.inverse();
+            let to_viewer = inv.transform_point3(eye);
+            let new = billboard_rotation(axis, to_viewer, inv.transform_vector3(up)).unwrap_or(rotation);
+            if new.abs_diff_eq(rotation, 1e-6) {
+                continue;
+            }
+            self.nodes[i].local = Local::Billboard { axis, rotation: new };
+            turned = true;
+        }
+        if turned {
+            self.update_worlds();
+            self.update_light_worlds();
+        }
+        turned
+    }
+
+    /// Whether any Billboard needs the viewer's pose.
+    pub fn has_billboards(&self) -> bool {
+        self.nodes.iter().any(|n| matches!(n.local, Local::Billboard { .. }))
+    }
+
     /// Lights are stored in their node's space; place them in the world.
     pub fn update_light_worlds(&mut self) {
         for l in &mut self.lights {
@@ -1351,6 +1401,23 @@ impl Scene {
     pub fn switched_on(&self, guards: &[crate::scene::SwitchGuard]) -> bool {
         guards.iter().all(|g| self.switches[g.switch as usize] == g.child as i32)
     }
+}
+
+/// The turn that faces a Billboard's +Z toward `to_viewer` (both in its parent's space). `None` when the
+/// viewer is on the axis (any turn would do: keep the last).
+pub fn billboard_rotation(axis: Vec3, to_viewer: Vec3, up: Vec3) -> Option<Quat> {
+    if axis.length_squared() < 1e-12 {
+        // Screen-aligned: Z toward the viewer, Y along the viewer's up.
+        let z = to_viewer.try_normalize()?;
+        let y = (up - z * up.dot(z)).try_normalize().or_else(|| z.any_orthonormal_vector().into())?;
+        let x = y.cross(z);
+        return Some(Quat::from_mat3(&glam::Mat3::from_cols(x, y, z)).normalize());
+    }
+    let a = axis.normalize();
+    let v = (to_viewer - a * to_viewer.dot(a)).try_normalize()?;
+    let z0 = (Vec3::Z - a * a.z).try_normalize()?;
+    let angle = a.dot(z0.cross(v)).atan2(z0.dot(v));
+    Some(Quat::from_axis_angle(a, angle))
 }
 
 type Queue = VecDeque<(u32, Cow<'static, str>, Value)>;
@@ -1471,7 +1538,7 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
             }
             _ => Vec::new(),
         },
-        Behaviour::Viewpoint { .. } | Behaviour::Script { .. } => Vec::new(),
+        Behaviour::Viewpoint { .. } | Behaviour::Script { .. } | Behaviour::LoadSensor { .. } => Vec::new(),
         Behaviour::Drag(d) => {
             d.receive(field, v);
             Vec::new()

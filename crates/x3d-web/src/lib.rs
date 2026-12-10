@@ -201,10 +201,18 @@ impl Viewer {
     pub fn frame(&mut self, seconds: f64) -> Result<(), JsValue> {
         self.now = seconds;
         self.renderer.advance_particles(&self.scene, seconds);
+        let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
+        if self.scene.animation.is_empty() && self.physics.is_empty() && self.scene.has_billboards() {
+            // Nothing runs, but Billboards follow the camera.
+            if self.scene.set_viewer(self.camera.viewer(aspect)) {
+                let changes = x3d_scene::runtime::Changes { transforms: true, ..Default::default() };
+                self.renderer.update(&self.scene, &changes);
+            }
+        }
         if !self.scene.animation.is_empty() || !self.physics.is_empty() {
-            let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
-            self.scene.set_viewer(self.camera.viewer(aspect));
+            let turned = self.scene.set_viewer(self.camera.viewer(aspect));
             let mut changes = self.scripts.advance(&mut self.scene, seconds);
+            changes.transforms |= turned;
             if self.physics.step_to(&mut self.scene, seconds) {
                 changes.transforms = true;
                 changes.lights = true;
@@ -501,6 +509,33 @@ impl Viewer {
             self.renderer.update(&self.scene, &p.changes);
         }
         p.captured
+    }
+
+    /// A click at pixel (x, y): if it lands inside an Anchor, follow it. A `#name` link binds that Viewpoint
+    /// here and returns ""; any other link comes back for the page to follow (a relative X3D file to load, a
+    /// web page to open; the scene is parsed from text here, so links are left as written). Returns "" when
+    /// the click met no Anchor.
+    pub fn anchor(&mut self, x: f32, y: f32) -> String {
+        let (origin, dir) = self.camera.pixel_ray(x, y, self.config.width as f32, self.config.height as f32);
+        let Some(a) = self.scene.anchor_at(origin, dir).cloned() else { return String::new() };
+        match a.links.first() {
+            Some(x3d_scene::Link::Viewpoint(name)) => {
+                if let Some(i) = self.scene.viewpoint_named(name) {
+                    self.camera = camera_for(&self.scene, Some(i));
+                    self.scene.bind_viewpoint(i);
+                }
+                String::new()
+            }
+            Some(x3d_scene::Link::File { path, viewpoint }) => {
+                let mut u = path.display().to_string();
+                if let Some(v) = viewpoint {
+                    u = format!("{u}#{v}");
+                }
+                u
+            }
+            Some(x3d_scene::Link::Web(u)) => u.clone(),
+            None => String::new(),
+        }
     }
 
     /// A key went down (`down`) or up; `key` is the browser's `KeyboardEvent.key`. KeySensors and StringSensors

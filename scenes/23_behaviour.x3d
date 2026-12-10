@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Full" version="4.0">
+  <head><meta name="description" content="Billboard, ViewpointGroup, Anchor, Collision and LoadSensor. Three signboards stand in a row; the two outer ones are Billboards and turn to face you wherever you walk (Tab moves between the viewpoints of the 'Tour' group), the middle one is fixed. Clicking the gold box is an Anchor that binds the 'Tour › Above' viewpoint. The wall is a Collision whose invisible proxy box turns it red when you walk up to it. A LoadSensor watches the checker texture and starts the spin of the cone once it has loaded."/></head>
+  <Scene>
+    <NavigationInfo avatarSize="0.4 1.6 0.75"/>
+    <Background skyColor="0.35 0.5 0.75 0.75 0.82 0.9" skyAngle="1.5708" groundColor="0.25 0.22 0.18 0.45 0.4 0.32" groundAngle="1.5708"/>
+    <DirectionalLight direction="-0.3 -1 -0.6" intensity="0.9"/>
+    <ViewpointGroup description="Tour">
+      <Viewpoint DEF="Front" position="1.5 1.5 9" orientation="0 1 0 0.12" description="Front"/>
+      <Viewpoint DEF="Above" position="0 9 4" orientation="1 0 0 -1.1" description="Above"/>
+    </ViewpointGroup>
+
+    <!-- Signboards: the outer two face the camera, the middle one does not. -->
+    <Transform translation="-3 1.2 0">
+      <Billboard axisOfRotation="0 1 0">
+        <Shape>
+          <Appearance><Material diffuseColor="0.2 0.6 0.9"/></Appearance>
+          <Box size="1.6 1 0.05"/>
+        </Shape>
+      </Billboard>
+    </Transform>
+    <Transform translation="0 1.2 0" rotation="0 1 0 0.9">
+      <Shape>
+        <Appearance><Material diffuseColor="0.6 0.6 0.6"/></Appearance>
+        <Box size="1.6 1 0.05"/>
+      </Shape>
+    </Transform>
+    <Transform translation="3 1.2 0">
+      <Billboard axisOfRotation="0 0 0">
+        <Shape>
+          <Appearance><Material diffuseColor="0.9 0.5 0.2"/></Appearance>
+          <Box size="1.6 1 0.05"/>
+        </Shape>
+      </Billboard>
+    </Transform>
+
+    <!-- Click to fly above. -->
+    <Transform translation="-1.6 0.3 2.5">
+      <Anchor url='"#Above"' description="Fly above the row">
+        <Shape>
+          <Appearance><Material diffuseColor="0.95 0.75 0.2" specularColor="0.5 0.5 0.4"/></Appearance>
+          <Box size="0.6 0.6 0.6"/>
+        </Shape>
+      </Anchor>
+    </Transform>
+
+    <!-- A wall that notices the viewer, through a larger proxy box. -->
+    <Transform translation="0 0.6 -3">
+      <Collision DEF="Wall">
+        <Shape>
+          <Appearance><Material DEF="WallPaint" diffuseColor="0.8 0.8 0.75"/></Appearance>
+          <Box size="8 1.2 0.3"/>
+        </Shape>
+        <Shape containerField="proxy"><Box size="8 3 2"/></Shape>
+      </Collision>
+    </Transform>
+    <ColorInterpolator DEF="Blush" key="0 1" keyValue="0.8 0.8 0.75 0.9 0.2 0.15"/>
+    <TimeSensor DEF="BlushClock" cycleInterval="0.6"/>
+    <ROUTE fromNode="Wall" fromField="collideTime" toNode="BlushClock" toField="startTime"/>
+    <ROUTE fromNode="BlushClock" fromField="fraction_changed" toNode="Blush" toField="set_fraction"/>
+    <ROUTE fromNode="Blush" fromField="value_changed" toNode="WallPaint" toField="diffuseColor"/>
+
+    <!-- A textured cone that starts turning once its picture has loaded. -->
+    <Transform DEF="Spinner" translation="1.6 0.5 2.5">
+      <Shape>
+        <Appearance><ImageTexture DEF="Checker" url='"textures/checker.png"'/></Appearance>
+        <Cone bottomRadius="0.4" height="1"/>
+      </Shape>
+    </Transform>
+    <LoadSensor DEF="Watch"><ImageTexture USE="Checker" containerField="children"/></LoadSensor>
+    <TimeSensor DEF="SpinClock" cycleInterval="4" loop="true" enabled="true" startTime="-1" stopTime="-2"/>
+    <OrientationInterpolator DEF="Spin" key="0 0.5 1" keyValue="0 1 0 0 0 1 0 3.1416 0 1 0 6.2832"/>
+    <ROUTE fromNode="Watch" fromField="loadTime" toNode="SpinClock" toField="startTime"/>
+    <ROUTE fromNode="SpinClock" fromField="fraction_changed" toNode="Spin" toField="set_fraction"/>
+    <ROUTE fromNode="Spin" fromField="value_changed" toNode="Spinner" toField="rotation"/>
+
+    <Transform translation="0 -0.01 0">
+      <Shape>
+        <Appearance><Material diffuseColor="0.4 0.45 0.35"/></Appearance>
+        <Box size="12 0.02 10"/>
+      </Shape>
+    </Transform>
+  </Scene>
+</X3D>

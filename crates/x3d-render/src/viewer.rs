@@ -217,6 +217,37 @@ struct Input {
     panning: bool,
     /// The left button went down on a pointing-device sensor: drags go to it, not to the camera.
     sensing: bool,
+    /// Where the left button went down: a release close by is a click (an Anchor follows its link).
+    pressed_at: Option<(f64, f64)>,
+    /// What the window title says about the Anchor under the cursor ("" for none).
+    hover: String,
+}
+
+/// The Anchor under the cursor, if any.
+fn anchor_under(s: &State, scene: &Scene) -> Option<x3d_scene::Anchor> {
+    let (x, y) = s.input.cursor?;
+    let (w, h) = (s.config.width as f32, s.config.height as f32);
+    let (origin, dir) = s.camera.pixel_ray(x as f32, y as f32, w, h);
+    scene.anchor_at(origin, dir).cloned()
+}
+
+/// Hand a web link to the system's browser.
+fn open_in_browser(url: &str) {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        println!("Anchor: {url} (not a web page; not opened)");
+        return;
+    }
+    let spawned = if cfg!(target_os = "windows") {
+        std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn()
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(url).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(url).spawn()
+    };
+    match spawned {
+        Ok(_) => println!("Anchor: opening {url}"),
+        Err(e) => println!("Anchor: {url} (could not start a browser: {e})"),
+    }
 }
 
 /// Send a pointer event at the cursor to the scene's sensors; true if a sensor took it.
@@ -297,6 +328,43 @@ impl App {
         })
     }
 
+    /// Follow an Anchor's first link this viewer can: a Viewpoint here, another X3D file (and a Viewpoint
+    /// in it), or a web page in the system's browser.
+    fn follow(&mut self, anchor: &x3d_scene::Anchor) {
+        use x3d_scene::Link;
+        if !anchor.description.is_empty() {
+            println!("Anchor: {}", anchor.description);
+        }
+        let bind = |app: &mut Self, name: &str| {
+            let Some(i) = app.scene.viewpoint_named(name) else {
+                println!("Anchor: no viewpoint #{name}");
+                return;
+            };
+            if let Some(s) = &mut app.state {
+                s.viewpoint = i;
+                s.camera = camera_for(&app.scene, Some(i));
+                s.window.request_redraw();
+            }
+            app.scene.bind_viewpoint(i);
+        };
+        match anchor.links.first() {
+            Some(Link::Viewpoint(name)) => bind(self, name),
+            Some(Link::File { path, viewpoint }) => {
+                let path = path.clone();
+                if !path.is_file() {
+                    println!("Anchor: {} not found", path.display());
+                    return;
+                }
+                self.reload_scene(&path);
+                if let Some(v) = viewpoint {
+                    bind(self, v);
+                }
+            }
+            Some(Link::Web(url)) => open_in_browser(url),
+            None => println!("Anchor without a url"),
+        }
+    }
+
     fn reload_scene(&mut self, path: &Path) {
         match x3d_scene::load_with(path, &self.opts.load) {
             Ok(mut scene) => {
@@ -332,8 +400,11 @@ impl App {
         match key {
             Key::Named(NamedKey::Escape) => event_loop.exit(),
             Key::Named(NamedKey::Tab) => {
-                if !self.scene.viewpoints.is_empty() {
-                    s.viewpoint = (s.viewpoint + 1) % self.scene.viewpoints.len();
+                let n = self.scene.viewpoints.len();
+                // The next one offered (a ViewpointGroup can hide its viewpoints from the user).
+                let next = (1..=n).map(|k| (s.viewpoint + k) % n.max(1)).find(|&i| self.scene.viewpoints[i].displayed);
+                if let Some(next) = next {
+                    s.viewpoint = next;
                     s.camera = camera_for(&self.scene, Some(s.viewpoint));
                     // Like a browser: binding a viewpoint fires its bindTime events.
                     self.scene.bind_viewpoint(s.viewpoint);
@@ -562,10 +633,19 @@ impl ApplicationHandler<UserEvent> for App {
                         MouseButton::Left if down => {
                             s.input.sensing = point(s, &mut self.scene, PointerKind::Down);
                             s.input.orbiting = !s.input.sensing;
+                            s.input.pressed_at = s.input.cursor;
                         }
                         MouseButton::Left => {
                             point(s, &mut self.scene, PointerKind::Up);
+                            let click = !s.input.sensing
+                                && matches!((s.input.pressed_at.take(), s.input.cursor),
+                                    (Some((x0, y0)), Some((x, y))) if (x - x0).hypot(y - y0) < 4.0);
                             (s.input.orbiting, s.input.sensing) = (false, false);
+                            if click {
+                                if let Some(a) = anchor_under(s, &self.scene) {
+                                    self.follow(&a);
+                                }
+                            }
                         }
                         MouseButton::Right | MouseButton::Middle => s.input.panning = down,
                         _ => {}
@@ -590,6 +670,24 @@ impl ApplicationHandler<UserEvent> for App {
                     s.input.cursor = Some(p);
                     if !s.input.orbiting && !s.input.panning {
                         point(s, &mut self.scene, x3d_scene::pointer::PointerKind::Move);
+                        if !self.scene.anchors.is_empty() {
+                            // Over an Anchor: say where a click leads, in the title bar.
+                            let hover = anchor_under(s, &self.scene).map_or_else(String::new, |a| {
+                                let to = match a.links.first() {
+                                    Some(x3d_scene::Link::Viewpoint(v)) => format!("#{v}"),
+                                    Some(x3d_scene::Link::File { path, .. }) => path.display().to_string(),
+                                    Some(x3d_scene::Link::Web(u)) => u.clone(),
+                                    None => String::new(),
+                                };
+                                if a.description.is_empty() { to } else { format!("{} ({to})", a.description) }
+                            });
+                            if hover != s.input.hover {
+                                let title =
+                                    if hover.is_empty() { "x3d-view".into() } else { format!("x3d-view — {hover}") };
+                                s.window.set_title(&title);
+                                s.input.hover = hover;
+                            }
+                        }
                     }
                 }
             }
@@ -630,13 +728,22 @@ impl ApplicationHandler<UserEvent> for App {
                 let t = s.clock.now();
                 let physics = self.physics.get_or_insert_with(|| x3d_physics::Physics::new(&self.scene));
                 let animated = !self.scene.animation.is_empty() || !physics.is_empty();
+                if !animated && self.scene.has_billboards() {
+                    // Nothing runs, but Billboards follow the camera.
+                    let aspect = s.config.width as f32 / s.config.height.max(1) as f32;
+                    if self.scene.set_viewer(s.camera.viewer(aspect)) {
+                        let changes = x3d_scene::runtime::Changes { transforms: true, ..Default::default() };
+                        s.renderer.update(&self.scene, &changes);
+                    }
+                }
                 if animated {
                     s.renderer.advance_particles(&self.scene, t);
                     let aspect = s.config.width as f32 / s.config.height.max(1) as f32;
-                    self.scene.set_viewer(s.camera.viewer(aspect));
+                    let turned = self.scene.set_viewer(s.camera.viewer(aspect));
                     let dir = self.opts.scene.parent();
                     let scripts = self.scripts.get_or_insert_with(|| crate::scripts::Scripts::new(&self.scene, dir));
                     let mut changes = scripts.advance(&mut self.scene, t);
+                    changes.transforms |= turned;
                     if physics.step_to(&mut self.scene, t) {
                         changes.transforms = true;
                         changes.lights = true;

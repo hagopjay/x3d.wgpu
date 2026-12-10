@@ -374,6 +374,23 @@ impl Scene {
         Some(Hit { draw, distance: t, point: origin + dir * t, normal, texcoord: tc.truncate() })
     }
 
+    /// The Anchor whose contents the ray from `origin` along `dir` meets first, if any.
+    pub fn anchor_at(&self, origin: Vec3, dir: Vec3) -> Option<&crate::scene::Anchor> {
+        if self.anchors.is_empty() {
+            return None;
+        }
+        let hit = self.pick(origin, dir)?;
+        self.anchors.get(self.draws[hit.draw as usize].anchor? as usize)
+    }
+
+    /// The Viewpoint an Anchor's `#name` means: by DEF, or else by description.
+    pub fn viewpoint_named(&self, name: &str) -> Option<usize> {
+        self.viewpoints
+            .iter()
+            .position(|v| v.def == name)
+            .or_else(|| self.viewpoints.iter().position(|v| v.description == name))
+    }
+
     /// Does any pointing-device sensor sit in the scene?
     pub fn has_pointer_sensors(&self) -> bool {
         self.draws.iter().any(|d| !d.sensors.is_empty())
