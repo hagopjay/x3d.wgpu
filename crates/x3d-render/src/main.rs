@@ -461,7 +461,10 @@ fn main() -> Result<()> {
             let t0 = Instant::now();
             let mut scene = x3d_scene::load_with(&file, &common.load_options())
                 .with_context(|| format!("loading {}", file.display()))?;
-            // Like a browser's first frame: animations show their state at `time`.
+            // Like a browser's first frame: animations show their state at `time`. The camera stands where the
+            // shot is taken from the start, so ProximitySensors and VisibilitySensors see it.
+            let aspect = common.size.0 as f32 / common.size.1.max(1) as f32;
+            scene.set_viewer(x3d_render::headless::camera_for(&scene, viewpoint).viewer(aspect));
             scene.advance(0.0); // load: the first Viewpoint is bound, intros start
             if let Some(i) = viewpoint {
                 scene.bind_viewpoint(i);

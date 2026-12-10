@@ -36,6 +36,8 @@ pub enum Value {
     Vec3(Vec3),
     Vec4(glam::Vec4),
     Rotation(Quat),
+    /// An SFString, kept in [`Animation::strings`] (see [`Scene::string`]) so `Value` stays `Copy`.
+    Str(u32),
 }
 
 impl Value {
@@ -47,7 +49,7 @@ impl Value {
             _ => None,
         }
     }
-    fn vec3(self) -> Option<Vec3> {
+    pub(crate) fn vec3(self) -> Option<Vec3> {
         match self {
             Self::Vec3(v) => Some(v),
             Self::Vec2(v) => Some(v.extend(0.0)),
@@ -67,7 +69,7 @@ impl Value {
             _ => None,
         }
     }
-    fn boolean(self) -> Option<bool> {
+    pub(crate) fn boolean(self) -> Option<bool> {
         match self {
             Self::Bool(b) => Some(b),
             _ => None,
@@ -274,6 +276,12 @@ pub enum Behaviour {
     IntegerTrigger {
         key: i32,
     },
+    /// A ProximitySensor, VisibilitySensor or TransformSensor, run every cascade (see [`crate::envsense`]).
+    Env(Box<crate::envsense::EnvSensor>),
+    /// A KeySensor, run by [`Scene::key`].
+    Key(Box<crate::envsense::KeySensor>),
+    /// A StringSensor, run by [`Scene::key`].
+    Strings(Box<crate::envsense::StringSensor>),
     /// A `Script` whose code is Wasm (project extension). Its events go to a
     /// [`ScriptHost`] during the cascade; `slot` indexes [`Scene::scripts`].
     Script {
@@ -351,6 +359,12 @@ pub struct Animation {
     pub inputs: Vec<Input>,
     /// Which pointing-device sensors the pointer is over, and which it holds.
     pub pointer: crate::pointer::PointerState,
+    /// The text of every [`Value::Str`].
+    pub strings: Vec<String>,
+    /// Where the viewer is ([`Scene::set_viewer`]), for ProximitySensors and VisibilitySensors.
+    pub viewer: Option<crate::envsense::Viewer>,
+    /// Keys pressed (`true`) or released since the last cascade ([`Scene::key`]).
+    pub keys: Vec<(crate::envsense::Key, bool)>,
 }
 
 impl Animation {
@@ -376,6 +390,14 @@ impl Animation {
                         let mut d = d.clone();
                         d.node += offsets.nodes;
                         Behaviour::Drag(d)
+                    }
+                    Behaviour::Env(e) => {
+                        let mut e = e.clone();
+                        e.node += offsets.nodes;
+                        if let crate::envsense::EnvKind::Transform { target: Some(t) } = &mut e.kind {
+                            *t += offsets.nodes;
+                        }
+                        Behaviour::Env(e)
                     }
                     _ => b.clone(),
                 }),
@@ -551,9 +573,14 @@ impl Scene {
     }
 
     /// [`Scene::advance`] to `t` from wherever the scene is, for a still at `t`: one step, or, when
-    /// the scene has Followers (which integrate frame by frame), 60 steps a second from load.
+    /// the scene has Followers (which integrate frame by frame) or environmental sensors (which see
+    /// the scene as the last frame left it), 60 steps a second from load.
     pub fn advance_to(&mut self, t: f64) -> Changes {
-        let follows = self.animation.nodes.iter().any(|n| matches!(n, AnimNode::Behaviour(Behaviour::Follower(_))));
+        let follows = self
+            .animation
+            .nodes
+            .iter()
+            .any(|n| matches!(n, AnimNode::Behaviour(Behaviour::Follower(_) | Behaviour::Env(_))));
         if !follows {
             return self.advance(t);
         }
@@ -658,6 +685,9 @@ impl Scene {
         mut host: Option<&mut dyn ScriptHost>,
     ) -> Changes {
         let mut changes = Changes::default();
+        // Environmental and keyboard sensors look at the scene as it is (sent after the clocks).
+        let nodes = &self.nodes;
+        let sensed = anim.sense(&|i| nodes.get(i as usize).map(|n| n.world), now);
         // Routes by (source node, source field).
         let mut by_source: HashMap<(u32, &str), Vec<usize>> = HashMap::new();
         for (i, r) in anim.routes.iter().enumerate() {
@@ -736,6 +766,9 @@ impl Scene {
                 }
             }
         }
+
+        // Environmental and keyboard sensors.
+        queue.extend(sensed);
 
         // Pointer events (one press or release per cascade: each is its own timestamp).
         for input in std::mem::take(&mut anim.inputs) {
@@ -1127,6 +1160,27 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64) -> Vec<(&'static 
         Behaviour::Viewpoint { .. } | Behaviour::Script { .. } => Vec::new(),
         Behaviour::Drag(d) => {
             d.receive(field, v);
+            Vec::new()
+        }
+        Behaviour::Env(e) => e.receive(field, v),
+        Behaviour::Key(k) => {
+            if let ("enabled", Some(x)) = (field, v.boolean()) {
+                k.enabled = x;
+            }
+            Vec::new()
+        }
+        Behaviour::Strings(s) => {
+            match (field, v.boolean()) {
+                ("enabled", Some(x)) => {
+                    s.enabled = x;
+                    if !x && std::mem::take(&mut s.active) {
+                        s.text.clear();
+                        return vec![("isActive", Value::Bool(false))];
+                    }
+                }
+                ("deletionAllowed", Some(x)) => s.deletion_allowed = x,
+                _ => {}
+            }
             Vec::new()
         }
         Behaviour::TouchSensor { enabled, over, active, .. } => {

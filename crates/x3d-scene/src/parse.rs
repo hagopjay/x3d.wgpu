@@ -17,6 +17,7 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use roxmltree::{Document, Node, NodeId};
 
+use crate::envsense::{EnvKind, EnvSensor, KeySensor, StringSensor};
 use crate::error::{Error, Result};
 use crate::fields::FieldValue;
 use crate::geometry::{self, IndexError, Parts, Polygons};
@@ -217,6 +218,9 @@ fn elements<'a, 'i>(n: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     n.children().filter(|c| c.is_element() && !c.tag_name().name().starts_with("Metadata"))
 }
 
+/// Sensors made where they stand (their box, or what they watch, is in their parent's space).
+const ENV_SENSORS: &[&str] = &["ProximitySensor", "VisibilitySensor", "TransformSensor", "KeySensor", "StringSensor"];
+
 /// Grouping nodes we treat as plain groups.
 const GROUPS: &[&str] =
     &["Group", "StaticGroup", "Collision", "Anchor", "CADAssembly", "CADLayer", "CADPart", "CADFace"];
@@ -303,6 +307,8 @@ struct Loader<'a, 'i> {
     shader_ids: HashMap<NodeId, u32>,
     /// RigidBody node → (collection, body) in `Scene::physics`, for ROUTEs.
     body_ids: HashMap<NodeId, (u32, u32)>,
+    /// TransformSensors and their `targetObject` elements, placed once every node is drawn.
+    sensor_targets: Vec<(u32, NodeId)>,
 }
 
 impl<'a, 'i> Loader<'a, 'i> {
@@ -350,6 +356,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             anim_ids: HashMap::new(),
             shader_ids: HashMap::new(),
             body_ids: HashMap::new(),
+            sensor_targets: Vec::new(),
         }
     }
 
@@ -408,6 +415,9 @@ impl<'a, 'i> Loader<'a, 'i> {
                 if let Some(id) = self.anim_node_of(c, c.attribute("DEF").unwrap_or_default()) {
                     self.sensors.push(SensorRef { id, level: depth as u32 });
                 }
+            } else if ENV_SENSORS.contains(&c.name()) {
+                // Their box is in the space of the group they sit in: made here, where we know it.
+                self.anim_node_of(c, c.attribute("DEF").unwrap_or_default());
             }
         }
         let result = elements(n).try_for_each(|c| self.visit(c, world, depth + 1));
@@ -2160,10 +2170,10 @@ impl<'a, 'i> Loader<'a, 'i> {
             if name == "Scene" || !name.starts_with(|c: char| c.is_ascii_uppercase()) || name.starts_with("Proto") {
                 continue;
             }
-            // A pointing-device sensor that no ROUTE reads runs for nothing: counted too.
-            let unread =
-                POINTER_SENSORS.contains(&name) && e.attribute("DEF").is_none_or(|d| !route_sources.contains(d));
-            if static_support(name) == Support::Skipped && !POINTER_SENSORS.contains(&name) || unread {
+            // A sensor that no ROUTE reads runs for nothing: counted too.
+            let sensor = POINTER_SENSORS.contains(&name) || ENV_SENSORS.contains(&name);
+            let unread = sensor && e.attribute("DEF").is_none_or(|d| !route_sources.contains(d));
+            if static_support(name) == Support::Skipped && !sensor || unread {
                 *seen.entry(name.to_owned()).or_default() += 1;
             }
         }
@@ -2484,6 +2494,42 @@ impl<'a, 'i> Loader<'a, 'i> {
                         node: self.node(),
                     })
                 }
+                "ProximitySensor" | "VisibilitySensor" | "TransformSensor" => {
+                    let kind = match n.name() {
+                        "ProximitySensor" => EnvKind::Proximity,
+                        "VisibilitySensor" => EnvKind::Visibility,
+                        _ => EnvKind::Transform { target: None },
+                    };
+                    if n.name() == "TransformSensor" {
+                        // Its one node child is the targetObject (usually a USE), placed in `finish`
+                        // once its Transform is in the tree.
+                        match elements(n).next().and_then(|t| self.resolve(t).ok()) {
+                            Some(t) if t.has_tag_name("Transform") => {
+                                let id = self.scene.animation.nodes.len() as u32;
+                                self.sensor_targets.push((id, t.id()));
+                            }
+                            Some(_) => self
+                                .scene
+                                .report
+                                .approximated("TransformSensor targetObject that is not a Transform (never inside)"),
+                            None => self.scene.report.ignored("TransformSensor without a targetObject"),
+                        }
+                    }
+                    AnimNode::Behaviour(Behaviour::Env(Box::new(EnvSensor::new(
+                        kind,
+                        self.node(),
+                        n.field_or("center", Vec3::ZERO).unwrap_or(Vec3::ZERO),
+                        n.field_or("size", Vec3::ZERO).unwrap_or(Vec3::ZERO),
+                        n.field_or("enabled", true).unwrap_or(true),
+                    ))))
+                }
+                "KeySensor" => AnimNode::Behaviour(Behaviour::Key(Box::new(KeySensor::new(
+                    n.field_or("enabled", true).unwrap_or(true),
+                )))),
+                "StringSensor" => AnimNode::Behaviour(Behaviour::Strings(Box::new(StringSensor::new(
+                    n.field_or("enabled", true).unwrap_or(true),
+                    n.field_or("deletionAllowed", true).unwrap_or(true),
+                )))),
                 "PlaneSensor" | "CylinderSensor" | "SphereSensor" => {
                     let kind = match n.name() {
                         "PlaneSensor" => DragKind::Plane {
@@ -2583,6 +2629,13 @@ impl<'a, 'i> Loader<'a, 'i> {
     }
 
     fn finish(mut self) -> Scene {
+        for (sensor, target) in std::mem::take(&mut self.sensor_targets) {
+            // A Transform's users are its transform nodes; the first instance is the one watched.
+            let node = self.users.get(&target).and_then(|u| u.first().copied());
+            if let Some(AnimNode::Behaviour(Behaviour::Env(e))) = self.scene.animation.nodes.get_mut(sensor as usize) {
+                e.kind = EnvKind::Transform { target: node };
+            }
+        }
         let s = &mut self.scene;
         for (i, a) in s.animation.nodes.iter().enumerate() {
             if let AnimNode::Behaviour(Behaviour::RigidBody { collection, body }) = a {

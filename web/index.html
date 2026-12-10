@@ -173,6 +173,14 @@ function attachInput(c) {
   });
   c.addEventListener("wheel", (e) => { e.preventDefault(); viewer?.zoom(-Math.sign(e.deltaY)); }, { passive: false });
   c.addEventListener("contextmenu", (e) => e.preventDefault());
+  // KeySensor / StringSensor: keys typed outside the page's own fields go to the scene.
+  const typing = (e) => e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement;
+  for (const [type, down] of [["keydown", true], ["keyup", false]]) {
+    window.addEventListener(type, (e) => {
+      if (typing(e) || e.repeat || !viewer) return;
+      if (viewer.key(e.key, down)) e.preventDefault();
+    });
+  }
 }
 
 $("scene").onchange = () => viewer && loadSceneFile($("scene").value);
