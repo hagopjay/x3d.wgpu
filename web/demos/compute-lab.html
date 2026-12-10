@@ -211,7 +211,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     <field name="done" type="SFTime" accessType="outputOnly"/>
     <MetadataString name="bind" value='"Cloud" "positions" "rw"'/>
     <MetadataString name="bind" value='"Cloud" "velocity" "rw"'/>
-  </Script>
+  <\/Script>
   <ROUTE fromNode="Clock" fromField="time" toNode="Flow" toField="tick"/>
 </Scene></X3D></script>
 <script type="text/plain" id="s-rs">//! Smoke test for the shipped compute-field scene and its routed WGSL Script.
@@ -447,7 +447,7 @@ ocv.addEventListener('pointermove',pointerAt);ocv.addEventListener('pointerdown'
 for(const ev of ['pointerleave','pointercancel'])ocv.addEventListener(ev,()=>{S.pointer[2]=0;S.ovDirty=true});
 
 /* ---------- sources ---------- */
-const SRC=[['Browser kernel',COMPUTE_WGSL,'Compute shader running on this page (field.wgsl). Interleaved 32-byte particles.'],['Render pass',RENDER_WGSL,'Instanced quads read straight from the storage buffer; additive blend.'],['ComputeHost kernel',$('s-flow').textContent,'scenes/compute-field/flow.wgsl: fixed-step version for native hosts; no waves over time, no pointer.'],['field.x3d',$('s-x3d').textContent,'Splat arrays elided. GaussianSplats and WGSL Script bindings are x3d.wgpu extensions, not portable X3D.'],['Native test',$('s-rs').textContent,'crates/x3d-render/tests/compute_field.rs: skips without a GPU, fails in CI without one.']];
+const SRC=[['Browser kernel',COMPUTE_WGSL,'Compute shader running on this page (field.wgsl). Interleaved 32-byte particles.'],['Render pass',RENDER_WGSL,'Instanced quads read straight from the storage buffer; additive blend.'],['ComputeHost kernel',$('s-flow').textContent,'scenes/compute-field/flow.wgsl: fixed-step version for native hosts; no waves over time, no pointer.'],['field.x3d',$('s-x3d').textContent.replace(/<\\\//g,'</'),'Splat arrays elided. GaussianSplats and WGSL Script bindings are x3d.wgpu extensions, not portable X3D.'],['Native test',$('s-rs').textContent,'crates/x3d-render/tests/compute_field.rs: skips without a GPU, fails in CI without one.']];
 let tab=0;
 function showTab(i){tab=i;[...$('tabs').children].forEach((b,j)=>b.setAttribute('aria-selected',j===i));$('src').textContent=SRC[i][1];$('srcNote').textContent=SRC[i][2]}
 $('tabs').innerHTML=SRC.map((s,i)=>`<button role="tab" type="button">${s[0]}</button>`).join('');
