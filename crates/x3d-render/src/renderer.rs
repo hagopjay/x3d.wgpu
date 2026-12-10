@@ -154,6 +154,12 @@ pub struct RenderSettings {
     pub encode: Encode,
     /// Draw GaussianSplats without sorting (the "no sort" control of the S6 splat witness).
     pub unsorted_splats: bool,
+    /// Temporal anti-aliasing (jittered frames, reprojected history; see `temporal`). HDR path.
+    pub taa: bool,
+    /// Ground-truth ambient occlusion strength (0 = off, 1 = full; see `temporal`). HDR path.
+    pub ao: f32,
+    /// AO radius in scene units; 0 picks 4 % of the scene's size.
+    pub ao_radius: f32,
 }
 
 /// The linear → display curve.
@@ -181,7 +187,7 @@ pub enum IblModel {
 impl RenderSettings {
     /// True when the scene renders to a float target and goes through `post`.
     pub fn hdr(&self) -> bool {
-        self.tone_map != ToneMap::Off || self.bloom > 0.0
+        self.tone_map != ToneMap::Off || self.bloom > 0.0 || self.taa || self.ao > 0.0
     }
 }
 
@@ -205,6 +211,9 @@ impl Default for RenderSettings {
             ibl: IblModel::Multi,
             encode: Encode::Srgb,
             unsorted_splats: false,
+            taa: false,
+            ao: 0.0,
+            ao_radius: 0.0,
         }
     }
 }
@@ -404,6 +413,8 @@ pub struct Renderer {
     lights: Vec<Light>,
     /// Bloom + tone mapping, created the first time HDR is switched on.
     post: Option<Post>,
+    /// TAA and GTAO (HDR path, needs compute).
+    temporal: Option<crate::temporal::Temporal>,
     background: Background,
     scene_headlight: bool,
     targets: Option<Targets>,
@@ -571,6 +582,7 @@ impl Renderer {
             scene_headlight: true,
             targets: None,
             post: None,
+            temporal: None,
             warned_lights: false,
             device,
         }
@@ -617,6 +629,9 @@ impl Renderer {
     /// Upload a scene: vertex/index buffers for each unique mesh, and one
     /// big uniform buffer holding every draw's matrices and material.
     pub fn set_scene(&mut self, scene: &Scene) {
+        if let Some(t) = &mut self.temporal {
+            t.reset();
+        }
         self.set_environment(scene);
         self.meshes.clear();
         self.draws.clear();
@@ -975,7 +990,26 @@ impl Renderer {
                 })
                 .create_view(&Default::default())
         };
-        let depth = texture("depth", DEPTH_FORMAT, self.sample_count);
+        let depth = {
+            // TAA/GTAO read depth in a compute pass, where the GPU can run them.
+            let usage = if self.budget.hdr && self.budget.gpu_cull {
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+            } else {
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+            };
+            self.device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("depth"),
+                    size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: self.sample_count,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: DEPTH_FORMAT,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
         let msaa = (self.sample_count > 1).then(|| texture("msaa colour", self.color_format, self.sample_count));
         self.targets = Some(Targets { size, depth, msaa });
     }
@@ -1019,6 +1053,17 @@ impl Renderer {
         // In HDR the scene writes display values unclipped and unencoded;
         // exposure is applied once, by the tone-mapping pass.
         let srgb_out = self.color_format.is_srgb() && !hdr;
+        let temporal_on = hdr && self.budget.gpu_cull && (settings.taa || settings.ao > 0.0);
+        if temporal_on {
+            let samples = self.sample_count;
+            if self.temporal.as_ref().is_none_or(|t| t.samples() != samples) {
+                self.temporal = Some(crate::temporal::Temporal::new(&self.device, samples));
+            }
+        }
+        let jitter = match &self.temporal {
+            Some(t) if temporal_on => t.jitter(settings.taa, size),
+            _ => glam::Vec2::ZERO,
+        };
         let exposure = if hdr { 1.0 } else { settings.exposure };
 
         // --- 1. per-frame uniform ------------------------------------------
@@ -1051,7 +1096,8 @@ impl Renderer {
             log::warn!("{} lights; the shader takes {MAX_LIGHTS}, the rest are ignored", lights.len());
         }
         let mut frame = FrameUniform {
-            view_proj: (camera.projection(aspect) * view).to_cols_array_2d(),
+            view_proj: (glam::Mat4::from_translation(jitter.extend(0.0)) * camera.projection(aspect) * view)
+                .to_cols_array_2d(),
             view: view.to_cols_array_2d(),
             camera_pos: camera.eye().extend(exposure).into(),
             params: [
@@ -1286,7 +1332,7 @@ impl Renderer {
         let indirect = if gpu_culling { self.gpu_cull.as_ref().and_then(|g| g.args.as_ref()) } else { None };
         // Glass draws after the scene into the same targets, so the scene keeps its colour and depth.
         let glass_on = hdr && self.glass.as_ref().is_some_and(Glass::active);
-        let keep = if glass_on { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard };
+        let keep = if glass_on || temporal_on { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard };
         {
             // With MSAA we draw into the multisampled texture and *resolve*
             // (average) it into the real target at the end of the pass.
@@ -1424,6 +1470,19 @@ impl Renderer {
                 0.0,
             );
             stats.draw_calls += 2;
+        }
+        if temporal_on && let (Some(t), Some(post)) = (self.temporal.as_mut(), self.post.as_ref()) {
+            let radius = if settings.ao_radius > 0.0 { settings.ao_radius } else { 0.04 * self.bounds.size().length() };
+            let f = crate::temporal::FrameIn {
+                proj: camera.projection(aspect),
+                view,
+                size,
+                taa: settings.taa,
+                ao: settings.ao,
+                ao_radius: radius.max(1e-3),
+            };
+            let resolved = post.scene_targets().1.unwrap_or(post.scene_targets().0);
+            t.record(&self.device, &self.queue, &mut encoder, &targets.depth, post.scene_texture(), resolved, &f);
         }
         if let Some(post) = self.post.as_ref().filter(|_| hdr) {
             post.run(&self.queue, &mut encoder, target, settings, self.timer.as_mut());

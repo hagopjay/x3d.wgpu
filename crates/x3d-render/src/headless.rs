@@ -159,6 +159,12 @@ pub fn render_scene(gpu: &Gpu, scene: &Scene, shot: &Shot) -> Result<RgbaImage, 
             renderer.render(&target.view, shot.size, &camera, &shot.settings);
         }
     }
+    // TAA: let the history converge over one full jitter cycle first (AO noise averages out too).
+    if shot.settings.taa || shot.settings.ao > 0.0 {
+        for _ in 0..16 {
+            renderer.render(&target.view, shot.size, &camera, &shot.settings);
+        }
+    }
     renderer.render(&target.view, shot.size, &camera, &shot.settings);
     log::debug!("render_scene phase=readback");
     let image = target.read(gpu)?;

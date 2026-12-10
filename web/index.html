@@ -37,6 +37,8 @@
     <label><input type="checkbox" id="shadows"> shadows</label>
     <label>tone map <select id="tone"><option value="0">off</option><option value="1">ACES</option><option value="2">AgX</option></select></label>
     <label>bloom <input type="range" id="bloom" min="0" max="0.5" step="0.05" value="0"></label>
+    <label><input type="checkbox" id="taa"> TAA</label>
+    <label>AO <input type="range" id="ao" min="0" max="1" step="0.1" value="0"></label>
     <label>backend <select id="backend"><option value="auto">auto (WebGPU, then WebGL2)</option><option value="webgpu">WebGPU only</option><option value="gl">WebGL2 only</option></select></label>
     <button id="restart">Apply backend</button>
     <button id="sound" aria-pressed="false">Sound off</button>
@@ -93,7 +95,7 @@ async function start(mode) {
     } catch (e) { notes.push(`${be}: ${e}`); }
   }
   if (!viewer) { status(`<span class="bad">No usable graphics API.</span>\n${notes.join("\n")}`); return; }
-  for (const [k, id] of [["shadows", "shadows"], ["tone_map", "tone"], ["bloom", "bloom"]]) apply(k, id);
+  for (const [k, id] of [["shadows", "shadows"], ["tone_map", "tone"], ["bloom", "bloom"], ["taa", "taa"], ["ao", "ao"]]) apply(k, id);
   await loadSceneFile($("scene").value);
   report(notes);
 }
@@ -168,6 +170,8 @@ $("scene").onchange = () => viewer && loadSceneFile($("scene").value);
 $("shadows").onchange = () => apply("shadows", "shadows");
 $("tone").onchange = () => apply("tone_map", "tone");
 $("bloom").oninput = () => apply("bloom", "bloom");
+$("taa").onchange = () => apply("taa", "taa");
+$("ao").oninput = () => apply("ao", "ao");
 $("load").onclick = () => viewer && loadXml($("src").value);
 $("restart").onclick = () => start($("backend").value);
 window.addEventListener("resize", () => { sizeCanvas(); viewer?.resize(canvas.width, canvas.height); });

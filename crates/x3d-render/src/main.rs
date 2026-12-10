@@ -264,6 +264,15 @@ struct Common {
     /// Linear → display: srgb (the standard) or gamma22 (what X_ITE writes).
     #[arg(long, value_enum, default_value_t = Encode::Srgb)]
     encode: Encode,
+    /// Temporal anti-aliasing (renders in HDR; a still accumulates 16 jittered frames).
+    #[arg(long)]
+    taa: bool,
+    /// Ground-truth ambient occlusion strength, 0–1 (0 = off; renders in HDR).
+    #[arg(long, default_value_t = 0.0)]
+    ao: f32,
+    /// AO radius in scene units (0 = 4 % of the scene's size).
+    #[arg(long, default_value_t = 0.0)]
+    ao_radius: f32,
 }
 
 impl Common {
@@ -286,6 +295,9 @@ impl Common {
             ibl: self.ibl,
             encode: self.encode,
             unsorted_splats: self.unsorted_splats,
+            taa: self.taa,
+            ao: self.ao,
+            ao_radius: self.ao_radius,
         }
     }
     fn load_options(&self) -> LoadOptions {

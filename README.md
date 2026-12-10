@@ -40,7 +40,7 @@ see [below](#a-hard-one-giza-v21)) and the **animated, custom-shaded Gobbler 3**
 | Sound | **X3D 4 Sound**: all 21 nodes are read into audio graphs (`x3d_scene::sound`) that follow their Transforms; the browser build plays them on Web Audio (`web/sound.mjs`: SpatialSound with HRTF, Sound, oscillators and PeriodicWave, AudioClip, filters, delay, compressor, convolver…; try `scenes/10_sound.x3d`). The desktop viewer reads but does not play them |
 | Physics | **X3D 4 Rigid Body Physics** with [Rapier](https://rapier.rs) (`crates/x3d-physics`): RigidBodyCollection, RigidBody (mass, pose, velocities, damping, `fixed`), CollidableShape / CollidableOffset (Box, Sphere, Cylinder, Cone; other geometry as its bounding box), BallJoint, SingleAxisHingeJoint, SliderJoint (Universal / DoubleAxisHinge approximated). Fixed 1/60 s steps, so `render --time` is reproducible; bodies send `position_changed` / `orientation_changed` along ROUTEs. Try `scenes/11_physics.x3d` |
 | Images | files, and `data:…;base64` urls (no folder needed) |
-| Extras (off by default) | **HDR** with ACES or AgX tone mapping, **bloom**, **sun shadows** from the first DirectionalLight |
+| Extras (off by default) | **HDR** with ACES or AgX tone mapping, **bloom**, **sun shadows** from the first DirectionalLight, **TAA** (`--taa`: Halton-jittered frames, depth reprojection, variance-clipped history; closer to 16× supersampling than 4× MSAA in `tests/temporal.rs`), **GTAO** ground-truth ambient occlusion (`--ao 0.8`, `--ao-radius`) |
 | Reuse | `DEF`/`USE` anywhere, across Inlines too. Shared geometry is tessellated and uploaded **once**. |
 
 Everything else is **counted, never silently dropped**. `x3d-view info` prints the
