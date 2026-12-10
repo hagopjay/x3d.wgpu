@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile='Immersive' version='4.0'>
+  <head>
+    <component name='Picking' level='3'/>
+    <meta name='description' content='Picking: a turret sweeps a LinePickSensor laser round a ring of PickableGroup obstacles (a glass pane in an unpickable group lets it through); the beam stops where it hits and a spot marks the point. A PrimitivePickSensor probe turns red while it touches the pillar.'/>
+  </head>
+  <Scene>
+    <WorldInfo title='32 Picking'/>
+    <NavigationInfo headlight='true'/>
+    <Viewpoint description='Above' position='0 6.5 7.5' orientation='1 0 0 -0.72'/>
+    <Background skyColor='0.08 0.09 0.12'/>
+    <DirectionalLight direction='-0.3 -1 -0.4' intensity='0.6'/>
+    <Shape><Appearance><Material diffuseColor='0.25 0.27 0.3'/></Appearance><Cylinder radius='5' height='0.04'/></Shape>
+
+    <PickableGroup DEF='Solids' objectType='"solid"'>
+      <Transform translation='3.200 0.8 -0.000'><Shape><Appearance><Material diffuseColor='0.8 0.6 0.3'/></Appearance><Box size='0.8 1.6 1.6'/></Shape></Transform>
+      <Transform translation='0.442 0.8 -2.562'><Shape><Appearance><Material diffuseColor='0.4 0.6 0.9'/></Appearance><Cylinder radius='0.45' height='1.6'/></Shape></Transform>
+      <Transform translation='-3.085 0.8 -1.856'><Shape><Appearance><Material diffuseColor='0.6 0.8 0.4'/></Appearance><Sphere radius='0.6'/></Shape></Transform>
+      <Transform translation='-2.152 0.8 1.062'><Shape><Appearance><Material diffuseColor='0.8 0.4 0.6'/></Appearance><Box size='1.2 1.2 0.6'/></Shape></Transform>
+      <Transform translation='0.262 0.8 2.988'><Shape><Appearance><Material diffuseColor='0.9 0.8 0.3'/></Appearance><Cone bottomRadius='0.6' height='1.6'/></Shape></Transform>
+    </PickableGroup>
+    <!-- Glass the laser passes through. -->
+    <PickableGroup DEF='Glass' pickable='false'>
+      <Transform translation='1.6 0.8 0.3' rotation='0 1 0 0.3'><Shape><Appearance><Material diffuseColor='0.6 0.8 1' transparency='0.6'/></Appearance><Box size='0.06 1.6 1.4'/></Shape></Transform>
+    </PickableGroup>
+    <!-- The pillar the probe bumps into. -->
+    <PickableGroup DEF='Pillar' objectType='"solid"'>
+      <Transform translation='-2.5 0.8 1.5'><Shape><Appearance><Material diffuseColor='0.7 0.7 0.75'/></Appearance><Cylinder radius='0.4' height='1.6'/></Shape></Transform>
+    </PickableGroup>
+
+    <Transform DEF='Turret' translation='0 0.8 0'>
+      <Shape><Appearance><Material diffuseColor='0.3 0.3 0.35' specularColor='0.6 0.6 0.6'/></Appearance><Cylinder radius='0.3' height='0.5'/></Shape>
+      <LinePickSensor DEF='Laser' intersectionType='GEOMETRY' sortOrder='CLOSEST' objectType='"solid"'>
+        <IndexedLineSet containerField='pickingGeometry' coordIndex='0 1'><Coordinate point='0 0 0, 8 0 0'/></IndexedLineSet>
+        <PickableGroup USE='Solids' containerField='pickTarget'/>
+        <PickableGroup USE='Glass' containerField='pickTarget'/>
+      </LinePickSensor>
+      <!-- A unit beam along +X, stretched to the hit. -->
+      <Transform DEF='Beam' scale='2.8 1 1'>
+        <Transform translation='0.5 0 0'><Shape><Appearance><Material diffuseColor='0 0 0' emissiveColor='1 0.15 0.1'/></Appearance><Box size='1 0.04 0.04'/></Shape></Transform>
+      </Transform>
+      <Transform DEF='Spot' translation='2.8 0 0'>
+        <Shape><Appearance><Material diffuseColor='0 0 0' emissiveColor='1 0.9 0.4'/></Appearance><Sphere radius='0.09'/></Shape>
+      </Transform>
+    </Transform>
+
+    <Transform DEF='Probe' translation='-3.6 0.8 1.5'>
+      <PrimitivePickSensor DEF='Bumper' intersectionType='GEOMETRY'>
+        <Sphere containerField='pickingGeometry' radius='0.35'/>
+        <PickableGroup USE='Pillar' containerField='pickTarget'/>
+      </PrimitivePickSensor>
+      <Shape><Appearance><Material DEF='ProbeLook' diffuseColor='0.2 0.8 0.3'/></Appearance><Sphere radius='0.35'/></Shape>
+    </Transform>
+
+    <Script DEF='Wiring'>
+      <field name='hits' type='MFVec3f' accessType='inputOnly'/>
+      <field name='seen' type='SFBool' accessType='inputOnly'/>
+      <field name='touching' type='SFBool' accessType='inputOnly'/>
+      <field name='spot' type='SFVec3f' accessType='outputOnly'/>
+      <field name='beam' type='SFVec3f' accessType='outputOnly'/>
+      <field name='probeColor' type='SFColor' accessType='outputOnly'/>
+      <![CDATA[ecmascript:
+        function hits(v) {
+          if (v.length == 0) return;
+          spot = new SFVec3f(v[0].x, v[0].y, v[0].z);
+          beam = new SFVec3f(v[0].x, 1, 1);
+        }
+        function seen(v) {
+          if (!v) { spot = new SFVec3f(8, 0, 0); beam = new SFVec3f(8, 1, 1); }
+        }
+        function touching(v) {
+          probeColor = v ? new SFColor(1, 0.2, 0.15) : new SFColor(0.2, 0.8, 0.3);
+        }
+      ]]>
+    </Script>
+
+    <TimeSensor DEF='Clock' cycleInterval='12' loop='true'/>
+    <OrientationInterpolator DEF='Sweep' key='0 0.25 0.5 0.75 1' keyValue='0 1 0 0, 0 1 0 1.5708, 0 1 0 3.1416, 0 1 0 4.7124, 0 1 0 6.2832'/>
+    <TimeSensor DEF='ProbeClock' cycleInterval='4' loop='true'/>
+    <PositionInterpolator DEF='Bob' key='0 0.5 1' keyValue='-3.6 0.8 1.5, -1.6 0.8 1.5, -3.6 0.8 1.5'/>
+    <ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Sweep' toField='set_fraction'/>
+    <ROUTE fromNode='Sweep' fromField='value_changed' toNode='Turret' toField='set_rotation'/>
+    <ROUTE fromNode='ProbeClock' fromField='fraction_changed' toNode='Bob' toField='set_fraction'/>
+    <ROUTE fromNode='Bob' fromField='value_changed' toNode='Probe' toField='set_translation'/>
+    <ROUTE fromNode='Laser' fromField='pickedPoint' toNode='Wiring' toField='hits'/>
+    <ROUTE fromNode='Laser' fromField='isActive' toNode='Wiring' toField='seen'/>
+    <ROUTE fromNode='Bumper' fromField='isActive' toNode='Wiring' toField='touching'/>
+    <ROUTE fromNode='Wiring' fromField='spot' toNode='Spot' toField='set_translation'/>
+    <ROUTE fromNode='Wiring' fromField='beam' toNode='Beam' toField='set_scale'/>
+    <ROUTE fromNode='Wiring' fromField='probeColor' toNode='ProbeLook' toField='set_diffuseColor'/>
+  </Scene>
+</X3D>
