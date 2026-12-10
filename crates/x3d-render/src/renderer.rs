@@ -31,8 +31,8 @@ use crate::budget::Budget;
 use crate::camera::OrbitCamera;
 use crate::cull::{self, Cull, GpuCull};
 use crate::custom::{self, Primitive, Program};
-use crate::glass::Glass;
 use crate::gauss::Gauss;
+use crate::glass::Glass;
 use crate::gpu::Gpu;
 use crate::particles::Particles;
 use crate::post::{HDR_FORMAT, Post};
@@ -1564,7 +1564,10 @@ fn upload(device: &wgpu::Device, mesh: &Mesh) -> GpuMesh {
     match mesh.topology {
         Topology::Triangles => GpuMesh::Triangles {
             // COPY_DST: a morphing mesh (CoordinateInterpolator) is rewritten in place by `upload_morphs`.
-            vertices: buffer(bytemuck::cast_slice(&mesh.vertices), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST),
+            vertices: buffer(
+                bytemuck::cast_slice(&mesh.vertices),
+                wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            ),
             indices: buffer(bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
             index_count: mesh.indices.len() as u32,
             solid: mesh.solid,
