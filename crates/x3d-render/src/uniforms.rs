@@ -120,8 +120,14 @@ pub struct DrawUniform {
     pub light_mask: [u32; 4],
     /// x: line width / point size in pixels.
     pub line: [f32; 4],
+    /// PhysicalMaterial glTF extensions: ior, clearcoat, clearcoat roughness, 0.
+    pub khr: [f32; 4],
+    /// KHR_materials_sheen: colour, roughness.
+    pub sheen: [f32; 4],
 }
-const _: () = assert!(size_of::<DrawUniform>() == 64 * 3 + 16 * 7);
+// 48 per batch must fit the 16 KiB uniform binding of downlevel (WebGL2-class) GPUs.
+const _: () = assert!(size_of::<DrawUniform>() == 64 * 3 + 16 * 9);
+const _: () = assert!(48 * size_of::<DrawUniform>() <= 16384);
 
 /// Bits in `flags.w`: which texture slots hold a real texture.
 pub mod texture_bits {
@@ -141,17 +147,27 @@ impl DrawUniform {
         let pbr = material
             .pbr
             .map_or([0.0, 1.0, 1.0, 1.0], |p| [p.metallic, p.roughness, p.occlusion_strength, p.normal_scale]);
+        // A PhysicalMaterial has no Blinn-Phong specular: the slot carries KHR_materials_specular instead.
+        let specular = match &material.pbr {
+            Some(p) => p.specular_color.extend(p.specular).into(),
+            None => material.specular.extend(material.shininess).into(),
+        };
+        let (khr, sheen) = material.pbr.map_or(([1.5, 0.0, 0.0, 0.0], [0.0; 4]), |p| {
+            ([p.ior, p.clearcoat, p.clearcoat_roughness, 0.0], p.sheen_color.extend(p.sheen_roughness).into())
+        });
         Self {
             model: model.to_cols_array_2d(),
             normal_matrix: normal_matrix.to_cols_array_2d(),
             texture_matrix: material.texture_matrix.to_cols_array_2d(),
             diffuse: material.diffuse.extend(1.0 - material.transparency).into(),
             emissive: material.emissive.extend(material.ambient_intensity).into(),
-            specular: material.specular.extend(material.shininess).into(),
+            specular,
             pbr,
             flags: [u32::from(material.unlit), u32::from(vertex_colors), u32::from(material.pbr.is_some()), textures],
             light_mask: [light_mask, 0, 0, 0],
             line: [material.line_width, 0.0, 0.0, 0.0],
+            khr,
+            sheen,
         }
     }
 }
