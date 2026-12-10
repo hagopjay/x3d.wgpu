@@ -86,6 +86,9 @@ const DRAWN: &[&str] = &[
     "ImageCubeMapTexture",
     "MultiTexture",
     "ClipPlane",
+    "Billboard",
+    "ViewpointGroup",
+    "LoadSensor",
     "Viewpoint",
     "NavigationInfo",
     "Background",
@@ -135,7 +138,6 @@ const DRAWN: &[&str] = &[
 
 const APPROXIMATED: &[&str] = &[
     "ScreenFontStyle",
-    "Billboard",
     "OrthoViewpoint",
     "MultiTextureCoordinate",
     "TextureCoordinateGenerator",
@@ -199,7 +201,7 @@ mod tests {
     #[test]
     fn classes() {
         assert_eq!(static_support("Box"), Support::Drawn);
-        assert_eq!(static_support("Billboard"), Support::Approximated);
+        assert_eq!(static_support("Billboard"), Support::Drawn);
         assert_eq!(static_support("WorldInfo"), Support::Silent);
         assert_eq!(static_support("Text"), Support::Drawn);
         assert_eq!(static_support("ScreenFontStyle"), Support::Approximated);

@@ -37,6 +37,9 @@ pub enum EnvKind {
     Transform {
         target: Option<u32>,
     },
+    /// A Collision group: its box is its children's (or its proxy's) bounds grown by the avatar's radius;
+    /// the viewer inside it is a collision (`isActive`, `collideTime`). Navigation is not stopped.
+    Collision,
 }
 
 /// One ProximitySensor, VisibilitySensor or TransformSensor.
@@ -102,6 +105,19 @@ impl EnvSensor {
     ) -> Vec<(&'static str, Value)> {
         let mut out = Vec::new();
         let Some(world) = worlds(self.node) else { return out };
+        if self.kind == EnvKind::Collision {
+            let touching = self.enabled
+                && self.has_box()
+                && viewer.is_some_and(|v| self.inside(world.inverse().transform_point3(v.position)));
+            if touching != self.active {
+                self.active = touching;
+                out.push(("isActive", Value::Bool(touching)));
+                if touching {
+                    out.push(("collideTime", Value::Time(now)));
+                }
+            }
+            return out;
+        }
         // What is inside, and where it is in the sensor's space (Proximity and Transform).
         let (inside, pose) = if !self.enabled || !self.has_box() {
             (false, None)
@@ -125,6 +141,7 @@ impl EnvSensor {
                     None => (false, None),
                 },
                 EnvKind::Visibility => (viewer.is_some_and(|v| self.visible(v.view_proj * world)), None),
+                EnvKind::Collision => (false, None), // answered above
             }
         };
         if inside != self.active {
@@ -364,8 +381,12 @@ impl Animation {
 impl Scene {
     /// Tell the scene where the viewer is and what it sees. The next [`Scene::advance`] runs the
     /// ProximitySensors and VisibilitySensors from it. Hosts call this every frame, before advancing.
-    pub fn set_viewer(&mut self, viewer: Viewer) {
+    ///
+    /// Billboards turn to face it at once: true when one did (its draws moved; tell the renderer, as for
+    /// [`crate::runtime::Changes::transforms`]).
+    pub fn set_viewer(&mut self, viewer: Viewer) -> bool {
         self.animation.viewer = Some(viewer);
+        self.has_billboards() && self.face_billboards(viewer.position, viewer.orientation * Vec3::Y)
     }
 
     /// A key went down (`down`) or up. KeySensors and StringSensors send their events in the next

@@ -399,6 +399,8 @@ pub struct Draw {
     pub scopes: Arc<[u32]>,
     /// The ClipPlanes ([`Scene::clip_planes`]) that cut this draw.
     pub clips: Arc<[u32]>,
+    /// The innermost Anchor around it ([`Scene::anchors`]): clicking it follows the link.
+    pub anchor: Option<u32>,
     /// The transform node this draw hangs from: `transform` is its world matrix.
     pub node: u32,
     /// Index into [`Scene::materials`]; `material` mirrors it, kept live by events.
@@ -426,6 +428,26 @@ pub struct Label {
     pub kind: String,
     /// The innermost PROTO instance it is part of: (instance DEF or a made-up name, PROTO name, traits).
     pub instance: Option<(String, String, Vec<String>)>,
+}
+
+/// X3D `Anchor`: a click on what is inside it follows the first of `links` a host can follow.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Anchor {
+    pub description: String,
+    /// The `parameter` strings (`target=_blank`, …), for a host that opens web pages.
+    pub parameter: Vec<String>,
+    pub links: Vec<Link>,
+}
+
+/// Where an Anchor's url leads.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Link {
+    /// `#name`: a Viewpoint of this scene (by DEF, or else by description).
+    Viewpoint(String),
+    /// Another X3D file next to this one, and the Viewpoint in it after `#`, if any.
+    File { path: PathBuf, viewpoint: Option<String> },
+    /// Anything else (a web page): for a browser to open.
+    Web(String),
 }
 
 /// X3D `ClipPlane`: `plane` (a, b, c, d) keeps the points where a·x + b·y + c·z + d ≥ 0, in the space of
@@ -605,6 +627,11 @@ pub struct Viewpoint {
     /// Radians. X3D applies it to the *smaller* screen dimension.
     pub field_of_view: f32,
     pub center_of_rotation: Vec3,
+    /// Its DEF ("" if none): what an Anchor's `#name` looks for first.
+    pub def: String,
+    /// Offered to the user (a viewer's next-viewpoint key, a menu). False inside a ViewpointGroup with
+    /// `displayed` FALSE: still bindable by events.
+    pub displayed: bool,
 }
 
 impl Default for Viewpoint {
@@ -615,6 +642,8 @@ impl Default for Viewpoint {
             orientation: Quat::IDENTITY,
             field_of_view: std::f32::consts::FRAC_PI_4,
             center_of_rotation: Vec3::ZERO,
+            def: String::new(),
+            displayed: true,
         }
     }
 }
@@ -704,6 +733,8 @@ pub struct Scene {
     pub light_scopes: u32,
     /// X3D `ClipPlane`s: each cuts away what is on its negative side, for its siblings and what is below them.
     pub clip_planes: Vec<ClipPlane>,
+    /// X3D `Anchor`s (see [`Draw::anchor`]).
+    pub anchors: Vec<Anchor>,
 
     // --- the live part (see `runtime`) ---
     /// The transform tree; node 0 is the root. Parents come before children.
@@ -858,11 +889,12 @@ impl Scene {
         child: &Scene,
         m: Mat4,
         parent_node: u32,
-        (scopes, clips): (&[u32], &[u32]),
+        (scopes, clips, anchor): (&[u32], &[u32], Option<u32>),
         sensors: &[crate::pointer::SensorRef],
         from: &str,
     ) {
         let clip_offset = self.clip_planes.len() as u32;
+        let anchor_offset = self.anchors.len() as u32;
         let scope_offset = self.light_scopes;
         let anim_offset = self.animation.nodes.len() as u32;
         // The child's sensors are deeper than any around the Inline.
@@ -913,6 +945,7 @@ impl Scene {
                     .collect(),
                 scopes: scopes.iter().copied().chain(d.scopes.iter().map(|s| s + scope_offset)).collect(),
                 clips: clips.iter().copied().chain(d.clips.iter().map(|c| c + clip_offset)).collect(),
+                anchor: d.anchor.map(|a| a + anchor_offset).or(anchor),
                 sensors: d
                     .sensors
                     .iter()
@@ -923,6 +956,7 @@ impl Scene {
             }
         }));
         self.clip_planes.extend(child.clip_planes.iter().map(|c| ClipPlane { node: c.node + o.nodes, ..*c }));
+        self.anchors.extend(child.anchors.iter().cloned());
         self.lod_groups += child.lod_groups;
         self.light_scopes += child.light_scopes;
         self.lights.extend(child.lights.iter().map(|l| Light {

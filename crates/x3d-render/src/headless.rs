@@ -143,8 +143,20 @@ pub fn camera_for(scene: &Scene, viewpoint: Option<usize>) -> OrbitCamera {
     }
 }
 
+/// `scene` with its Billboards turned toward the shot's camera (a copy only when it has any).
+fn facing<'s>(scene: &'s Scene, shot: &Shot) -> std::borrow::Cow<'s, Scene> {
+    if !scene.has_billboards() {
+        return std::borrow::Cow::Borrowed(scene);
+    }
+    let mut s = scene.clone();
+    let aspect = shot.size.0 as f32 / shot.size.1.max(1) as f32;
+    s.set_viewer(camera_for(scene, shot.viewpoint).viewer(aspect));
+    std::borrow::Cow::Owned(s)
+}
+
 /// Render a scene to an image in one call.
 pub fn render_scene(gpu: &Gpu, scene: &Scene, shot: &Shot) -> Result<RgbaImage, ReadbackError> {
+    let scene = &*facing(scene, shot);
     log::debug!("render_scene phase=renderer-new");
     let mut renderer = Renderer::new(gpu, wgpu::TextureFormat::Rgba8Unorm, shot.msaa);
     log::debug!("render_scene phase=scene-upload");
@@ -175,6 +187,7 @@ pub fn render_scene(gpu: &Gpu, scene: &Scene, shot: &Shot) -> Result<RgbaImage, 
 /// All seven debug views in a 4 × 2 grid — a quick way to *see* normals,
 /// depth and winding problems at once.
 pub fn render_sheet(gpu: &Gpu, scene: &Scene, shot: &Shot) -> Result<RgbaImage, ReadbackError> {
+    let scene = &*facing(scene, shot);
     let (w, h) = shot.size;
     let mut sheet = RgbaImage::new(w * 4, h * 2);
     let mut renderer = Renderer::new(gpu, wgpu::TextureFormat::Rgba8Unorm, shot.msaa);
