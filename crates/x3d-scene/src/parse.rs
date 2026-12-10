@@ -213,6 +213,32 @@ impl NodeExt for Node<'_, '_> {
     }
 }
 
+/// The field a child node fills when it names none (X3D's default containerField).
+fn default_container(name: &str) -> &'static str {
+    match name {
+        "Appearance" => "appearance",
+        "FontStyle" | "ScreenFontStyle" => "fontStyle",
+        "Coordinate" | "CoordinateDouble" => "coord",
+        "Color" | "ColorRGBA" => "color",
+        "Normal" => "normal",
+        "TextureCoordinate" | "TextureCoordinateGenerator" | "MultiTextureCoordinate" => "texCoord",
+        "TextureTransform" => "textureTransform",
+        "TextureProperties" => "textureProperties",
+        "LineProperties" => "lineProperties",
+        "FillProperties" => "fillProperties",
+        n if n.ends_with("Material") => "material",
+        n if n.ends_with("Texture") || n.ends_with("Texture3D") => "texture",
+        "Box" | "Sphere" | "Cone" | "Cylinder" | "Text" | "ElevationGrid" | "Extrusion" | "PointSet" | "LineSet" => {
+            "geometry"
+        }
+        n if n.contains("FaceSet") || n.contains("TriangleSet") || n.contains("QuadSet") || n.ends_with("2D") => {
+            "geometry"
+        }
+        n if n.contains("LineSet") || n.contains("Triangle") => "geometry",
+        _ => "children",
+    }
+}
+
 /// Child *elements* only (skips text, comments, and metadata nodes).
 fn elements<'a, 'i>(n: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     n.children().filter(|c| c.is_element() && !c.tag_name().name().starts_with("Metadata"))
@@ -918,6 +944,36 @@ impl<'a, 'i> Loader<'a, 'i> {
         mesh.rgba_colors = self.child(g, &["ColorRGBA"])?.is_some();
         mesh.label = g.label();
         Ok(Some(mesh))
+    }
+
+    /// A node a Script field holds, with what is inside it (a few levels down, at most `budget` nodes).
+    fn node_ref(&mut self, n: Node<'a, 'i>, depth: usize, budget: &mut usize) -> Option<crate::scene::NodeRef> {
+        if *budget == 0 || depth > 4 {
+            return None;
+        }
+        *budget -= 1;
+        let n = self.resolve(n).ok()?;
+        let def = n.attribute("DEF").unwrap_or_default().to_owned();
+        // A Script inside a Script's field is not run through this one (and building it here could loop).
+        let anim = if n.has_tag_name("Script") { None } else { self.anim_node_of(n, &def) };
+        let mut kids: Vec<(String, bool, Vec<crate::scene::NodeRef>)> = Vec::new();
+        for c in elements(n) {
+            if matches!(c.name(), "ROUTE" | "field" | "fieldValue" | "IS") {
+                continue;
+            }
+            let Ok(r) = self.resolve(c) else { continue };
+            let field =
+                c.attribute("containerField").map_or_else(|| default_container(r.name()).to_owned(), str::to_owned);
+            let Some(kid) = self.node_ref(c, depth + 1, budget) else { continue };
+            match kids.iter_mut().find(|(f, ..)| *f == field) {
+                Some((_, _, v)) => v.push(kid),
+                None => {
+                    let mf = matches!(field.as_str(), "children" | "texture" | "shaders" | "parts" | "layers");
+                    kids.push((field, mf, vec![kid]));
+                }
+            }
+        }
+        Some(crate::scene::NodeRef { anim, def, type_name: n.name().to_owned(), kids })
     }
 
     /// A Text's strings and its FontStyle (or ScreenFontStyle).
@@ -2298,13 +2354,23 @@ impl<'a, 'i> Loader<'a, 'i> {
             let targets = kids.into_iter().filter_map(|c| self.anim_node_of(c, group)).collect();
             binds.push(crate::scene::ScriptBind { field: field.clone(), writable, targets, splat: None });
         }
-        let decl = crate::scene::ScriptDecl { anim: 0, def: def.to_owned(), url, fields, binds, meta, source };
+        // SFNode / MFNode fields: the nodes inside them (USE resolved), for ECMAScript node access.
+        let mut nodes = Vec::new();
+        if source.is_some() || url.iter().any(|u| u.trim().ends_with(".js")) {
+            let node_fields: Vec<(String, Vec<Node<'a, 'i>>)> = elements(n)
+                .filter(|c| c.has_tag_name("field") && c.attribute("type").is_some_and(|t| t.ends_with("Node")))
+                .map(|c| (c.attribute("name").unwrap_or_default().to_owned(), elements(c).collect()))
+                .collect();
+            let mut budget = 256;
+            for (name, kids) in node_fields {
+                let refs = kids.into_iter().filter_map(|k| self.node_ref(k, 0, &mut budget)).collect();
+                nodes.push((name, refs));
+            }
+        }
+        let decl = crate::scene::ScriptDecl { anim: 0, def: def.to_owned(), url, fields, binds, meta, source, nodes };
         if decl.is_ecmascript() {
-            let fields = &decl.fields;
             if !cfg!(feature = "ecmascript") {
                 self.scene.report.ignored("Script with ECMAScript code (build with the `ecmascript` feature)");
-            } else if fields.iter().any(|f| f.ty.ends_with("Node")) {
-                self.scene.report.approximated("Script SFNode / MFNode fields (the script sees null; no scene access)");
             }
         } else {
             self.scene.report.approximated(if decl.is_wgsl() {
@@ -2428,6 +2494,48 @@ impl<'a, 'i> Loader<'a, 'i> {
         })
     }
 
+    /// An MF follower: a template follower (its tau, order, tolerance or duration) and the arrays.
+    fn mf_follower(
+        &self,
+        n: Node<'a, 'i>,
+        kind: crate::follow::Kind,
+        damper: bool,
+    ) -> Option<crate::follow::MfFollower> {
+        use crate::follow::{Follower, Fv, Kind};
+        let read = |field: &str| -> Vec<Fv> {
+            match kind {
+                Kind::Vec2 => n
+                    .field_or::<Vec<glam::Vec2>>(field, Vec::new())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|p| Fv::Lin(p.extend(0.0).extend(0.0)))
+                    .collect(),
+                _ => n
+                    .field_or::<Vec<Vec3>>(field, Vec::new())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|p| Fv::Lin(p.extend(0.0)))
+                    .collect(),
+            }
+        };
+        let now = crate::runtime::LOAD_TIME;
+        let zero = Fv::Lin(glam::Vec4::ZERO);
+        let template = if damper {
+            Follower::damper(
+                kind,
+                f64::from(n.field_or("tau", 0.3f32).unwrap_or(0.3)),
+                n.field_or("order", 3).unwrap_or(3),
+                n.field_or("tolerance", -1.0f32).unwrap_or(-1.0),
+                zero,
+                zero,
+                now,
+            )
+        } else {
+            Follower::chaser(kind, f64::from(n.field_or("duration", 1.0f32).unwrap_or(1.0)), zero, zero, now)
+        };
+        Some(crate::follow::MfFollower::new(template, &read("initialValue"), &read("initialDestination"), now))
+    }
+
     fn anim_node(&mut self, def: &str) -> Option<u32> {
         let n = *self.defs.get(def)?;
         self.anim_node_of(n, def)
@@ -2451,6 +2559,8 @@ impl<'a, 'i> Loader<'a, 'i> {
                 "IntegerSequencer" => KeyValues::Int(n.field_or("keyValue", Vec::new()).ok()?),
                 "BooleanSequencer" => KeyValues::Bool(n.field_or("keyValue", Vec::new()).ok()?),
                 "CoordinateInterpolator" => KeyValues::Coords(n.field_or("keyValue", Vec::new()).ok()?),
+                "NormalInterpolator" => KeyValues::Normals(n.field_or("keyValue", Vec::new()).ok()?),
+                "CoordinateInterpolator2D" => KeyValues::Coords2D(n.field_or("keyValue", Vec::new()).ok()?),
                 _ => return None,
             })
         };
@@ -2476,6 +2586,10 @@ impl<'a, 'i> Loader<'a, 'i> {
                 "RigidBody" => {
                     let &(collection, body) = self.body_ids.get(&n.id())?;
                     AnimNode::Behaviour(Behaviour::RigidBody { collection, body })
+                }
+                name if crate::follow::mf_kind_of(name).is_some() => {
+                    let (kind, damper) = crate::follow::mf_kind_of(name)?;
+                    AnimNode::Behaviour(Behaviour::MfFollower(Box::new(self.mf_follower(n, kind, damper)?)))
                 }
                 name if crate::follow::kind_of(name).is_some() => {
                     let (kind, damper) = crate::follow::kind_of(name)?;
