@@ -53,8 +53,10 @@ struct Frame {
 struct LayerCam {
     view_proj: mat4x4f,         // world → window clip space (layer 0 uses frame.view_proj)
     eye: vec4f,                 // its camera's position
-    depth: vec4f,               // z' = x·z + y; z = 1 if fog reaches it
+    depth: vec4f,               // z' = x·z + y
     rect: vec4f,                // its viewport in window NDC: min x, min y, max x, max y
+    fog: vec4f,                 // its Fog: x = 0 none, 1 linear, 2 exponential; y = visibilityRange
+    fog_color: vec4f,
 }
 
 struct Draw {
@@ -765,11 +767,13 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f 
     }
 
     // Fog (19775-1 24.2.1): toward the fog colour with the distance from the eye.
-    if frame.fog.x > 0.5 && layer_cam().depth.z > 0.5 {
+    // Each layer has its own (layer 0's is the scene's).
+    let fog = layer_cam().fog;
+    if fog.x > 0.5 {
         let d = length(in.world_pos - eye_pos());
-        var f = clamp((frame.fog.y - d) / frame.fog.y, 0.0, 1.0);
-        if frame.fog.x > 1.5 { f = select(exp(-d / (frame.fog.y - d)), 0.0, d >= frame.fog.y); }
-        rgb = mix(frame.fog_color.rgb, rgb, f);
+        var f = clamp((fog.y - d) / fog.y, 0.0, 1.0);
+        if fog.x > 1.5 { f = select(exp(-d / (fog.y - d)), 0.0, d >= fog.y); }
+        rgb = mix(layer_cam().fog_color.rgb, rgb, f);
     }
 
     switch frame.params.y {

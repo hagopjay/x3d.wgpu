@@ -1,7 +1,7 @@
 The fonts in this folder are subsets (Latin, Latin-1, Latin Extended-A/B, Greek, general punctuation,
 arrows) of DejaVu Sans, DejaVu Sans Bold, DejaVu Serif, DejaVu Serif Bold, DejaVu Sans Mono and DejaVu
 Sans Mono Bold (https://dejavu-fonts.github.io/), made with fontTools `pyftsubset` (no hinting, no
-OpenType layout tables). They are the X3D font families SANS, SERIF and TYPEWRITER of `x3d_scene::text`.
+OpenType layout tables; the legacy `kern` table is kept: `--legacy-kern`). They are the X3D font families SANS, SERIF and TYPEWRITER of `x3d_scene::text`.
 
 Fonts are (c) Bitstream (see below). DejaVu changes are in public domain.
 

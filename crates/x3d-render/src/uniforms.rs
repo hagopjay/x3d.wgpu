@@ -33,11 +33,13 @@ pub struct GpuLayer {
     pub view_proj: [[f32; 4]; 4],
     /// Its camera's position (xyz).
     pub eye: [f32; 4],
-    /// Its slice of the depth range, `z' = x·z + y`, so later layers draw in front; z = 1 if fog
-    /// reaches it.
+    /// Its slice of the depth range, `z' = x·z + y`, so later layers draw in front.
     pub depth: [f32; 4],
     /// Its viewport in window NDC: min x, min y, max x, max y (pixels outside are discarded).
     pub rect: [f32; 4],
+    /// Its Fog: x = 0 none, 1 linear, 2 exponential; y = visibilityRange. And its colour.
+    pub fog: [f32; 4],
+    pub fog_color: [f32; 4],
 }
 
 impl GpuLayer {
@@ -47,6 +49,8 @@ impl GpuLayer {
         eye: [0.0; 4],
         depth: [1.0, 0.0, 1.0, 0.0],
         rect: [-1.0, -1.0, 1.0, 1.0],
+        fog: [0.0; 4],
+        fog_color: [0.0; 4],
     };
 }
 
@@ -147,7 +151,7 @@ const _: () = assert!(
             + 80 * MAX_LIGHTS
             + 16 * 2
             + 16 * MAX_CLIP_PLANES
-            + 112 * MAX_LAYERS
+            + 144 * MAX_LAYERS
 );
 
 /// Per-draw data: matrices + material. Bound at group 1 with a dynamic offset.

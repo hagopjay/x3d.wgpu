@@ -10,7 +10,8 @@
 //! each plain and bold. ITALIC is the plain face slanted. A family name we don't have falls back to the
 //! next one in the list, then SERIF, as the spec allows.
 //!
-//! Not yet: kerning, `textBounds` / `lineBounds` outputs, right-to-left scripts, glyphs outside the
+//! Pairs are kerned from the font's `kern` table; [`TextLayout::bounds`] gives X3D's `textBounds` and
+//! `lineBounds`. Not yet: right-to-left scripts, glyphs outside the
 //! subsets (drawn as the font's missing-glyph box).
 
 use std::collections::HashMap;
@@ -200,6 +201,85 @@ fn place(lo: f32, hi: f32, justify: Justify) -> f32 {
 }
 
 impl TextLayout {
+    /// Each line's glyphs placed along its own axis from 0 (glyph, offset), kerned when the font
+    /// has a `kern` table and the text is horizontal; and each line's natural length.
+    #[allow(clippy::type_complexity)]
+    fn pen_positions(
+        &self,
+        face: &ttf_parser::Face<'_>,
+        scale: f32,
+    ) -> (Vec<Vec<(ttf_parser::GlyphId, f32)>>, Vec<f32>) {
+        let st = &self.style;
+        let kern = face.tables().kern;
+        let pair = |a: ttf_parser::GlyphId, b: ttf_parser::GlyphId| -> f32 {
+            kern.map_or(0.0, |k| {
+                k.subtables
+                    .into_iter()
+                    .filter(|t| t.horizontal && !t.variable && !t.has_cross_stream)
+                    .find_map(|t| t.glyphs_kerning(a, b))
+                    .map_or(0.0, |v| f32::from(v) * scale)
+            })
+        };
+        let mut extents = Vec::with_capacity(self.strings.len());
+        let lines = self
+            .strings
+            .iter()
+            .map(|s| {
+                let mut pen = 0.0;
+                let mut prev: Option<ttf_parser::GlyphId> = None;
+                let line: Vec<_> = s
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .map(|c| {
+                        let id = face.glyph_index(c).unwrap_or(ttf_parser::GlyphId(0));
+                        if st.horizontal {
+                            pen += prev.map_or(0.0, |p| pair(p, id));
+                        }
+                        prev = Some(id);
+                        let at = pen;
+                        pen += if st.horizontal {
+                            f32::from(face.glyph_hor_advance(id).unwrap_or(0)) * scale
+                        } else {
+                            st.size
+                        };
+                        (id, at)
+                    })
+                    .collect();
+                extents.push(pen);
+                line
+            })
+            .collect();
+        (lines, extents)
+    }
+
+    /// X3D `textBounds` and `lineBounds`: the size of the whole text and of each line, in the
+    /// text's own units (after `length` and `maxExtent`).
+    pub fn bounds(&self) -> (Vec2, Vec<Vec2>) {
+        let st = &self.style;
+        let Ok(face) = ttf_parser::Face::parse(FONTS[st.face_index()], 0) else { return (Vec2::ZERO, Vec::new()) };
+        let scale = st.size / f32::from(face.units_per_em()).max(1.0);
+        let (_, extents) = self.pen_positions(&face, scale);
+        let lines: Vec<Vec2> = extents
+            .iter()
+            .enumerate()
+            .map(|(i, &natural)| {
+                let mut len = match self.length.get(i) {
+                    Some(&l) if l > 0.0 && natural > 0.0 => l,
+                    _ => natural,
+                };
+                if self.max_extent > 0.0 && len > self.max_extent {
+                    len = self.max_extent;
+                }
+                if st.horizontal { Vec2::new(len, st.size) } else { Vec2::new(st.size, len) }
+            })
+            .collect();
+        let n = lines.len() as f32;
+        let across = if n > 0.0 { (n - 1.0) * st.size * st.spacing + st.size } else { 0.0 };
+        let along = lines.iter().map(|l| if st.horizontal { l.x } else { l.y }).fold(0.0, f32::max);
+        let text = if st.horizontal { Vec2::new(along, across) } else { Vec2::new(across, along) };
+        (text, lines)
+    }
+
     /// The filled text in its local XY plane: points and triangles.
     pub fn fill(&self) -> Fill {
         let st = &self.style;
@@ -212,41 +292,8 @@ impl TextLayout {
         let mut cache: HashMap<u16, Fill> = HashMap::new();
         let mut points: Vec<Vec2> = Vec::new();
         let mut tris: Vec<[u32; 3]> = Vec::new();
-        // Each line's glyphs, placed along its own axis from 0: (glyph, offset along the line, advance).
-        let lines: Vec<Vec<(ttf_parser::GlyphId, f32)>> = self
-            .strings
-            .iter()
-            .map(|s| {
-                let mut pen = 0.0;
-                s.chars()
-                    .filter(|c| !c.is_control())
-                    .map(|c| {
-                        let id = face.glyph_index(c).unwrap_or(ttf_parser::GlyphId(0));
-                        let at = pen;
-                        pen += if st.horizontal {
-                            f32::from(face.glyph_hor_advance(id).unwrap_or(0)) * scale
-                        } else {
-                            st.size
-                        };
-                        (id, at)
-                    })
-                    .collect()
-            })
-            .collect();
-        let extent = |i: usize| -> f32 {
-            self.strings[i]
-                .chars()
-                .filter(|c| !c.is_control())
-                .map(|c| {
-                    if st.horizontal {
-                        let id = face.glyph_index(c).unwrap_or(ttf_parser::GlyphId(0));
-                        f32::from(face.glyph_hor_advance(id).unwrap_or(0)) * scale
-                    } else {
-                        st.size
-                    }
-                })
-                .sum::<f32>()
-        };
+        let (lines, extents) = self.pen_positions(&face, scale);
+        let extent = |i: usize| extents[i];
         // Lines (or columns) go down (topToBottom) or right (leftToRight, vertical text).
         for (i, line) in lines.iter().enumerate() {
             let natural = extent(i);

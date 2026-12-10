@@ -1683,6 +1683,7 @@ impl Renderer {
         let mut out = [GpuLayer::PLAIN; MAX_LAYERS];
         out[0].eye = camera.eye().extend(0.0).to_array();
         out[0].view_proj = (proj * view).to_cols_array_2d();
+        (out[0].fog, out[0].fog_color) = self.fog;
         if self.layers.is_empty() {
             return out;
         }
@@ -1703,9 +1704,15 @@ impl Renderer {
             out[i as usize] = GpuLayer {
                 view_proj: (layer.to_window() * jitter * layer_proj * layer_view).to_cols_array_2d(),
                 eye: layer.eye().unwrap_or(camera.eye()).extend(0.0).to_array(),
-                depth: [far - near, near, f32::from(u8::from(i == 0)), 0.0],
+                depth: [far - near, near, 0.0, 0.0],
                 rect: layer.ndc_rect(),
+                fog: if i == 0 { self.fog.0 } else { [0.0; 4] },
+                fog_color: if i == 0 { self.fog.1 } else { [0.0; 4] },
             };
+            if let Some(f) = layer.fog.filter(|_| i != 0) {
+                out[i as usize].fog = [if f.exponential { 2.0 } else { 1.0 }, f.visibility_range, 0.0, 0.0];
+                out[i as usize].fog_color = f.color.extend(1.0).to_array();
+            }
         }
         out
     }
