@@ -349,6 +349,9 @@ pub enum Target {
     Shader(Vec<(String, u32)>),
     /// A Coordinate under an IndexedFaceSet or triangle set: index into [`Scene::morphs`].
     Coordinate(u32),
+    /// A Text whose `string` events re-lay it out into the vertex buffer of [`Scene::morphs`]`[morph]`,
+    /// `capacity` triangles long.
+    Text { morph: u32, layout: Box<crate::text::TextLayout>, capacity: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -435,6 +438,9 @@ impl Animation {
                         Target::Shader(v.iter().map(|(n, i)| (n.clone(), i + offsets.shader_fields)).collect())
                     }
                     Target::Coordinate(m) => Target::Coordinate(m + offsets.morphs),
+                    Target::Text { morph, layout, capacity } => {
+                        Target::Text { morph: morph + offsets.morphs, layout: layout.clone(), capacity: *capacity }
+                    }
                 }),
             });
         }
@@ -908,7 +914,7 @@ impl Scene {
         // 3. Targets apply what reached them.
         for (to, field, value) in writes {
             if let AnimNode::Target(target) = &mut anim.nodes[to as usize] {
-                self.apply(target, &field, value, &mut changes);
+                self.apply(target, &field, value, &mut changes, &anim.strings);
             }
         }
         if changes.transforms {
@@ -920,7 +926,7 @@ impl Scene {
         changes
     }
 
-    fn apply(&mut self, target: &mut Target, field: &str, v: Value, changes: &mut Changes) {
+    fn apply(&mut self, target: &mut Target, field: &str, v: Value, changes: &mut Changes, strings: &[String]) {
         match target {
             Target::Transform { visible, .. } | Target::Visible(visible) if field == "visible" => {
                 if let Some(b) = v.boolean() {
@@ -1031,6 +1037,28 @@ impl Scene {
                     changes.morphs |= morph.blend(f);
                 }
             }
+            Target::Text { morph, layout, capacity } => {
+                match (field, v) {
+                    // An SFString (Text.string is MFString: a newline starts the next line).
+                    ("string", Value::Str(i)) => {
+                        let text = strings.get(i as usize).map_or("", String::as_str);
+                        layout.strings = text.split('\n').map(str::to_owned).collect();
+                    }
+                    ("maxExtent", v) => match v.float() {
+                        Some(x) => layout.max_extent = x,
+                        None => return,
+                    },
+                    _ => return,
+                }
+                let Some(m) = self.morphs.get_mut(*morph as usize) else { return };
+                let (vertices, fits) = layout.fixed_vertices(*capacity as usize);
+                if !fits {
+                    log::warn!("Text {}: more than {capacity} triangles; the rest is cut", m.def);
+                }
+                m.vertices = vertices;
+                m.generation += 1;
+                changes.morphs = true;
+            }
         }
     }
 
@@ -1040,7 +1068,7 @@ impl Scene {
         let mut changes = Changes::default();
         let mut anim = std::mem::take(&mut self.animation);
         if let Some(AnimNode::Target(target)) = anim.nodes.get_mut(node as usize) {
-            self.apply(target, field, v, &mut changes);
+            self.apply(target, field, v, &mut changes, &anim.strings);
         }
         self.animation = anim;
         changes

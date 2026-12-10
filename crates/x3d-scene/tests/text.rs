@@ -1,0 +1,72 @@
+//! Text and FontStyle, through whole scenes.
+
+use x3d_scene::envsense::Key;
+use x3d_scene::{Scene, Topology, parse_str};
+
+fn scene(body: &str) -> Scene {
+    parse_str(&format!("<X3D><Scene>{body}</Scene></X3D>")).unwrap()
+}
+
+#[test]
+fn text_draws_two_sided_triangles_and_is_not_reported() {
+    let s = scene(
+        r#"<Shape><Text string='"Hello" "World"'><FontStyle family='"SANS"' style='BOLD' size='0.5' justify='"MIDDLE" "MIDDLE"'/></Text></Shape>
+           <Shape><Text string='"plain"' solid='true'/></Shape>"#,
+    );
+    assert!(s.report.is_lossless(), "{}", s.report);
+    let m = &s.draws[0].mesh;
+    assert_eq!(m.topology, Topology::Triangles);
+    assert!(!m.solid && s.draws[1].mesh.solid);
+    assert!(m.indices.len() > 300, "{} indices", m.indices.len());
+    // Centred both ways, two lines of half-unit text.
+    let b = m.bounds;
+    assert!((b.min.x + b.max.x).abs() < 0.1 && (b.min.y + b.max.y).abs() < 0.3, "{b:?}");
+    assert!(b.max.y - b.min.y > 0.7 && b.max.y - b.min.y < 1.2, "{b:?}");
+    assert!(m.vertices.iter().all(|v| v.normal == [0.0, 0.0, 1.0] && v.position[2] == 0.0));
+}
+
+#[test]
+fn screen_font_style_is_reported_as_approximated() {
+    let s = scene(r#"<Shape><Text string='"hud"'><ScreenFontStyle pointSize='24'/></Text></Shape>"#);
+    assert!(s.report.approximated.keys().any(|k| k.starts_with("ScreenFontStyle")), "{}", s.report);
+    let b = s.draws[0].mesh.bounds;
+    assert!(b.max.y > 1.0, "24 points = 2 units: {b:?}");
+}
+
+#[test]
+fn a_string_sensor_types_into_a_text() {
+    let mut s = scene(
+        r#"<StringSensor DEF="Typed"/>
+           <Shape><Text DEF="Shown" string='"?"'/></Shape>
+           <ROUTE fromNode="Typed" fromField="enteredText" toNode="Shown" toField="set_string"/>"#,
+    );
+    assert!(s.report.is_lossless(), "{}", s.report);
+    let filled = |s: &Scene| {
+        let m = &s.morphs[0];
+        m.vertices.chunks_exact(3).filter(|t| t.iter().any(|v| v.position != [0.0; 3])).count()
+    };
+    let before = filled(&s);
+    assert_eq!(s.morphs[0].vertices.len(), s.draws[0].mesh.vertices.len(), "drawn from the morph's buffer");
+    for c in "Wide".chars() {
+        s.key(Key::Char(c), true);
+    }
+    let c = s.advance(1.0);
+    assert!(c.morphs);
+    let after = filled(&s);
+    assert!(after > before * 2, "{before} → {after} triangles");
+    let x_max = s.morphs[0].vertices.iter().map(|v| v.position[0]).fold(0.0f32, f32::max);
+    assert!(x_max > 2.0, "four letters wide: {x_max}");
+}
+
+#[test]
+fn a_newline_in_a_string_event_starts_a_line() {
+    let mut s = scene(
+        r#"<Shape><Text DEF="T" string='"x"'/></Shape>
+           <IntegerTrigger DEF="Never"/><ROUTE fromNode="Never" fromField="triggerValue" toNode="T" toField="string"/>"#,
+    );
+    let v = s.animation.intern("top\nbottom");
+    s.inject("T", "string", v, 1.0);
+    let ys: Vec<f32> = s.morphs[0].vertices.iter().filter(|v| v.position != [0.0; 3]).map(|v| v.position[1]).collect();
+    let lo = ys.iter().copied().fold(f32::MAX, f32::min);
+    assert!(lo < -1.0, "a second line below the first: {lo}");
+}

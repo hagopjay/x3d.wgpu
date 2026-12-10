@@ -31,6 +31,8 @@ impl Support {
 }
 
 const DRAWN: &[&str] = &[
+    "Text",
+    "FontStyle",
     "Transform",
     "Group",
     "StaticGroup",
@@ -126,8 +128,14 @@ const DRAWN: &[&str] = &[
     "ROUTE",
 ];
 
-const APPROXIMATED: &[&str] =
-    &["Billboard", "OrthoViewpoint", "MultiTextureCoordinate", "TextureCoordinateGenerator", "TwoSidedMaterial"];
+const APPROXIMATED: &[&str] = &[
+    "ScreenFontStyle",
+    "Billboard",
+    "OrthoViewpoint",
+    "MultiTextureCoordinate",
+    "TextureCoordinateGenerator",
+    "TwoSidedMaterial",
+];
 
 const SILENT: &[&str] =
     &["WorldInfo", "ProtoDeclare", "ExternProtoDeclare", "IMPORT", "EXPORT", "IS", "connect", "field", "fieldValue"];
@@ -188,7 +196,9 @@ mod tests {
         assert_eq!(static_support("Box"), Support::Drawn);
         assert_eq!(static_support("Billboard"), Support::Approximated);
         assert_eq!(static_support("WorldInfo"), Support::Silent);
-        assert_eq!(static_support("Text"), Support::Skipped);
+        assert_eq!(static_support("Text"), Support::Drawn);
+        assert_eq!(static_support("ScreenFontStyle"), Support::Approximated);
+        assert_eq!(static_support("Inline3D"), Support::Skipped);
         assert_eq!(static_support("CADPart"), Support::Drawn);
         assert_eq!(static_support("PositionDamper"), Support::Drawn);
         assert_eq!(static_support("CoordinateChaser"), Support::Skipped);

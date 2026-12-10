@@ -22,8 +22,8 @@ fn sensors_and_chasers_are_counted_as_not_run() {
 
 #[test]
 fn nodes_the_loader_already_reports_are_not_counted_twice() {
-    let s = scene("<Shape><Text string='hi'/></Shape>");
-    assert_eq!(s.report.unsupported.get("Text"), Some(&1));
+    let s = scene("<Shape><NurbsCurve controlPoint='0 0 0 1 1 0'/></Shape>");
+    assert_eq!(s.report.unsupported.get("NurbsCurve"), Some(&1));
 }
 
 #[test]
