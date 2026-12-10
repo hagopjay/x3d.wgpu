@@ -40,6 +40,7 @@ pub mod scene;
 pub mod script;
 #[cfg(feature = "smart-asset")]
 pub mod smart;
+pub mod sound;
 #[cfg(feature = "gzip")]
 pub mod spz;
 pub mod support;
