@@ -20,6 +20,7 @@ use roxmltree::{Document, Node, NodeId};
 use crate::error::{Error, Result};
 use crate::fields::FieldValue;
 use crate::geometry::{self, IndexError, Parts, Polygons};
+use crate::pointer::{Drag, DragKind, POINTER_SENSORS, SensorRef};
 use crate::runtime::{
     AnimNode, Behaviour, KeyValues, Local, Route, Target, TextureTransform2D, TransformNode, Trs, Value, field_name,
 };
@@ -221,7 +222,8 @@ const GROUPS: &[&str] =
 
 /// Nodes that only matter for animation or interaction.
 fn is_behaviour(name: &str) -> bool {
-    const SUFFIXES: &[&str] = &["Sensor", "Interpolator", "Sequencer", "Trigger", "Filter", "Chaser", "Damper"];
+    const SUFFIXES: &[&str] =
+        &["Sensor", "Interpolator", "Sequencer", "Trigger", "Filter", "Toggle", "Chaser", "Damper"];
     matches!(name, "Script" | "ROUTE" | "TimeSensor") || SUFFIXES.iter().any(|s| name.ends_with(s))
 }
 
@@ -271,6 +273,8 @@ struct Loader<'a, 'i> {
     lod: Vec<LodTag>,
     /// The light scopes we are inside right now.
     scopes: Vec<u32>,
+    /// The pointing-device sensors around us, outermost first.
+    sensors: Vec<SensorRef>,
 
     // --- for animation ---
     /// The transform node we are inside (`Scene::nodes`); the root is 0.
@@ -331,6 +335,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             seen_fog: false,
             lod: Vec::new(),
             scopes: Vec::new(),
+            sensors: Vec::new(),
             node_stack: vec![0],
             switch_guards: Vec::new(),
             route_targets,
@@ -350,6 +355,13 @@ impl<'a, 'i> Loader<'a, 'i> {
     /// The transform node we are inside.
     fn node(&self) -> u32 {
         *self.node_stack.last().expect("the root node is never popped")
+    }
+
+    /// The sensors around us, nearest level first (in document order within a level).
+    fn nearest_sensors(&self) -> Vec<SensorRef> {
+        let mut v = self.sensors.clone();
+        v.sort_by_key(|r| std::cmp::Reverse(r.level));
+        v
     }
 
     /// Remember that X3D node `n` became scene part `id` (for ROUTEs).
@@ -387,7 +399,18 @@ impl<'a, 'i> Loader<'a, 'i> {
             self.scopes.push(self.scene.light_scopes);
             self.scene.light_scopes += 1;
         }
+        // Pointing-device sensors sense the geometry of their siblings (and everything below them).
+        let outer = self.sensors.len();
+        let found: Vec<_> = elements(n).filter_map(|c| self.resolve(c).ok()).collect();
+        for c in found {
+            if POINTER_SENSORS.contains(&c.name()) {
+                if let Some(id) = self.anim_node_of(c, c.attribute("DEF").unwrap_or_default()) {
+                    self.sensors.push(SensorRef { id, level: depth as u32 });
+                }
+            }
+        }
         let result = elements(n).try_for_each(|c| self.visit(c, world, depth + 1));
+        self.sensors.truncate(outer);
         if scoped {
             self.scopes.pop();
         }
@@ -772,6 +795,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             material: self.scene.materials[material_id as usize].clone(),
             material_id,
             switches: self.switch_guards.as_slice().into(),
+            sensors: self.nearest_sensors().into(),
             mesh,
             transform: world,
         });
@@ -1904,7 +1928,8 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
         };
         let scopes = self.scopes.clone();
-        self.scene.splice(&child, world, self.node(), &scopes, &name);
+        let sensors = self.nearest_sensors();
+        self.scene.splice(&child, world, self.node(), &scopes, &sensors, &name);
         Ok(())
     }
 
@@ -2030,13 +2055,20 @@ impl<'a, 'i> Loader<'a, 'i> {
     fn count_silent_drops(&mut self, scene_el: Node<'_, '_>) {
         use crate::support::{Support, static_support};
         let mut seen: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        let route_sources: HashSet<&str> = scene_el
+            .descendants()
+            .filter(|n| n.has_tag_name("ROUTE"))
+            .filter_map(|n| n.attribute("fromNode"))
+            .collect();
         for e in scene_el.descendants().filter(|n| n.is_element() && !std::ptr::eq(n, &scene_el)) {
             let name = e.name();
             if name == "Scene" || !name.starts_with(|c: char| c.is_ascii_uppercase()) || name.starts_with("Proto") {
                 continue;
             }
-            // A TouchSensor that no ROUTE reads (so not reported as run) is counted too.
-            if static_support(name) == Support::Skipped || name == "TouchSensor" {
+            // A pointing-device sensor that no ROUTE reads runs for nothing: counted too.
+            let unread =
+                POINTER_SENSORS.contains(&name) && e.attribute("DEF").is_none_or(|d| !route_sources.contains(d));
+            if static_support(name) == Support::Skipped && !POINTER_SENSORS.contains(&name) || unread {
                 *seen.entry(name.to_owned()).or_default() += 1;
             }
         }
@@ -2312,15 +2344,38 @@ impl<'a, 'i> Loader<'a, 'i> {
                         })
                         .map(|a| a.attribute("DEF").unwrap_or_default().to_owned())
                         .collect();
-                    self.scene
-                        .report
-                        .approximated("TouchSensor (clicks only from `x3d-view behaviour --click`; no picking)");
                     AnimNode::Behaviour(Behaviour::TouchSensor {
                         enabled: n.field_or("enabled", true).unwrap_or(true),
                         over: false,
                         active: false,
                         groups,
+                        node: self.node(),
                     })
+                }
+                "PlaneSensor" | "CylinderSensor" | "SphereSensor" => {
+                    let kind = match n.name() {
+                        "PlaneSensor" => DragKind::Plane {
+                            min: n.field_or("minPosition", Vec2::ZERO).unwrap_or(Vec2::ZERO),
+                            max: n.field_or("maxPosition", Vec2::NEG_ONE).unwrap_or(Vec2::NEG_ONE),
+                            offset: n.field_or("offset", Vec3::ZERO).unwrap_or(Vec3::ZERO),
+                        },
+                        "CylinderSensor" => DragKind::Cylinder {
+                            disk_angle: n.field_or("diskAngle", 0.262f32).unwrap_or(0.262),
+                            min_angle: n.field_or("minAngle", 0.0f32).unwrap_or(0.0),
+                            max_angle: n.field_or("maxAngle", -1.0f32).unwrap_or(-1.0),
+                            offset: n.field_or("offset", 0.0f32).unwrap_or(0.0),
+                        },
+                        _ => {
+                            DragKind::Sphere { offset: n.field_or("offset", Quat::IDENTITY).unwrap_or(Quat::IDENTITY) }
+                        }
+                    };
+                    AnimNode::Behaviour(Behaviour::Drag(Box::new(Drag::new(
+                        kind,
+                        self.node(),
+                        n.field_or("enabled", true).unwrap_or(true),
+                        n.field_or("autoOffset", true).unwrap_or(true),
+                        n.field_or("axisRotation", Quat::IDENTITY).unwrap_or(Quat::IDENTITY),
+                    ))))
                 }
                 "Transform" => AnimNode::Target(Target::Transform {
                     nodes: users,

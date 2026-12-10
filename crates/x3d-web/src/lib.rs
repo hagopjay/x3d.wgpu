@@ -476,6 +476,27 @@ impl Viewer {
         self.surface.configure(&self.gpu.device, &self.config);
     }
 
+    /// A pointer event at canvas pixel (`x`, `y`) (the canvas's own pixels, y down): `kind` 0 = button down,
+    /// 1 = move, 2 = button up. TouchSensor, PlaneSensor, CylinderSensor and SphereSensor answer at the last
+    /// frame's time. Returns true when a sensor is under the pointer or holds it, so the page should not orbit.
+    pub fn pointer(&mut self, x: f32, y: f32, kind: u32) -> bool {
+        use x3d_scene::pointer::PointerKind;
+        if !self.scene.has_pointer_sensors() {
+            return false;
+        }
+        let kind = match kind {
+            0 => PointerKind::Down,
+            2 => PointerKind::Up,
+            _ => PointerKind::Move,
+        };
+        let (origin, dir) = self.camera.pixel_ray(x, y, self.config.width as f32, self.config.height as f32);
+        let p = self.scene.pointer(origin, dir, kind, self.now);
+        if p.changes.any() {
+            self.renderer.update(&self.scene, &p.changes);
+        }
+        p.captured
+    }
+
     pub fn orbit(&mut self, dx: f32, dy: f32) {
         self.camera.orbit(dx, dy);
     }

@@ -123,6 +123,21 @@ impl OrbitCamera {
         directx::perspective(self.fov_y(aspect), aspect, near, far)
     }
 
+    /// The ray under a screen point, for picking: `ndc` is (−1, −1) at the bottom left to (1, 1) at the top
+    /// right. Returns (origin, unit direction) in world space.
+    pub fn ray(&self, ndc: glam::Vec2, aspect: f32) -> (Vec3, Vec3) {
+        let inv = (self.projection(aspect) * self.view()).inverse();
+        let near = inv.project_point3(ndc.extend(0.0));
+        let far = inv.project_point3(ndc.extend(1.0));
+        (self.eye(), (far - near).normalize_or(self.forward()))
+    }
+
+    /// [`OrbitCamera::ray`] for pixel (`x`, `y`) of a `width` × `height` viewport (y down, as in a window).
+    pub fn pixel_ray(&self, x: f32, y: f32, width: f32, height: f32) -> (Vec3, Vec3) {
+        let ndc = glam::Vec2::new(2.0 * x / width.max(1.0) - 1.0, 1.0 - 2.0 * y / height.max(1.0));
+        self.ray(ndc, width.max(1.0) / height.max(1.0))
+    }
+
     // --- input -------------------------------------------------------------
 
     /// Drag to orbit. `dx`, `dy` in pixels.
@@ -149,6 +164,16 @@ impl OrbitCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_centre_ray_looks_forward_and_a_corner_ray_spreads_by_the_fov() {
+        let cam = OrbitCamera::from_viewpoint(&Viewpoint::default(), Aabb::EMPTY);
+        let (o, d) = cam.ray(glam::Vec2::ZERO, 1.0);
+        assert!((o - cam.eye()).length() < 1e-4 && (d - cam.forward()).length() < 1e-4, "{o} {d}");
+        let (_, top) = cam.pixel_ray(50.0, 0.0, 100.0, 100.0);
+        let half = top.angle_between(cam.forward());
+        assert!((half - cam.field_of_view * 0.5).abs() < 1e-3, "{half}");
+    }
 
     #[test]
     fn default_viewpoint_round_trips() {

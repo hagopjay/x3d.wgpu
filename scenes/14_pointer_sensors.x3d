@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Full" version="4.0">
+  <head><meta name="description" content="Pointing-device sensors: press the red button (TouchSensor) to switch the lamp, slide the puck along its rail (PlaneSensor clamped to a line), turn the dial (CylinderSensor) and roll the globe (SphereSensor)."/></head>
+  <Scene>
+    <Viewpoint position="0 3.4 6.6" orientation="1 0 0 -0.42" description="Desk"/>
+    <NavigationInfo headlight="false"/>
+    <Background skyColor="0.08 0.09 0.12"/>
+    <DirectionalLight direction="-0.4 -1 -0.6" intensity="0.75"/>
+    <PointLight DEF="Lamp" location="0 2.5 1" intensity="0.9" color="1 0.85 0.6" on="false" radius="12"/>
+    <Shape><Appearance><Material diffuseColor="0.32 0.24 0.18"/></Appearance><Box size="10 0.2 4"/></Shape>
+
+    <!-- TouchSensor: the button toggles the lamp. -->
+    <Transform translation="-3.6 0.25 0.8">
+      <Shape><Appearance><Material diffuseColor="0.2 0.2 0.22"/></Appearance><Cylinder radius="0.5" height="0.3"/></Shape>
+      <Group>
+        <TouchSensor DEF="Press" description="Lamp switch"/>
+        <Transform translation="0 0.2 0"><Shape><Appearance><Material DEF="Cap" diffuseColor="0.8 0.1 0.1"/></Appearance><Cylinder radius="0.35" height="0.2"/></Shape></Transform>
+      </Group>
+    </Transform>
+    <BooleanFilter DEF="OnPress"/>
+    <BooleanToggle DEF="Switch"/>
+
+    <!-- PlaneSensor: the puck slides along x only (minPosition.y = maxPosition.y = 0). -->
+    <Transform translation="-1.2 0.15 0.8">
+      <Shape><Appearance><Material diffuseColor="0.5 0.5 0.55"/></Appearance><Box size="3 0.1 0.3"/></Shape>
+      <Group>
+        <PlaneSensor DEF="Slide" minPosition="-1.2 0" maxPosition="1.2 0" description="Slider"/>
+        <Transform translation="0 0.2 0"><Transform DEF="Puck"><Shape><Appearance><Material diffuseColor="0.2 0.6 0.9"/></Appearance><Box size="0.5 0.3 0.5"/></Shape></Transform></Transform>
+      </Group>
+    </Transform>
+
+    <!-- CylinderSensor: a dial with a pointer, turning about +Y. -->
+    <Transform translation="1.6 0.3 0.8">
+      <Group>
+        <CylinderSensor DEF="Turn" description="Dial"/>
+        <Transform DEF="Dial">
+          <Shape><Appearance><Material diffuseColor="0.85 0.75 0.3"/></Appearance><Cylinder radius="0.7" height="0.3"/></Shape>
+          <Transform translation="0 0.2 0.4"><Shape><Appearance><Material diffuseColor="0.1 0.1 0.1"/></Appearance><Box size="0.12 0.1 0.6"/></Shape></Transform>
+        </Transform>
+      </Group>
+    </Transform>
+
+    <!-- SphereSensor: a striped globe. -->
+    <Transform translation="3.6 1.1 0.2">
+      <Group>
+        <SphereSensor DEF="Roll" description="Globe"/>
+        <Transform DEF="Globe">
+          <Shape><Appearance><Material diffuseColor="0.2 0.55 0.3"/></Appearance><Sphere radius="0.9"/></Shape>
+          <Shape><Appearance><Material diffuseColor="0.95 0.95 0.9"/></Appearance><Cylinder radius="0.93" height="0.18"/></Shape>
+          <Transform rotation="0 0 1 1.5708"><Shape><Appearance><Material diffuseColor="0.9 0.3 0.2"/></Appearance><Cylinder radius="0.92" height="0.12"/></Shape></Transform>
+        </Transform>
+      </Group>
+    </Transform>
+
+    <ROUTE fromNode="Press" fromField="isActive" toNode="OnPress" toField="set_boolean"/>
+    <ROUTE fromNode="OnPress" fromField="inputTrue" toNode="Switch" toField="set_boolean"/>
+    <ROUTE fromNode="Switch" fromField="toggle_changed" toNode="Lamp" toField="set_on"/>
+    <ROUTE fromNode="Slide" fromField="translation_changed" toNode="Puck" toField="set_translation"/>
+    <ROUTE fromNode="Turn" fromField="rotation_changed" toNode="Dial" toField="set_rotation"/>
+    <ROUTE fromNode="Roll" fromField="rotation_changed" toNode="Globe" toField="set_rotation"/>
+  </Scene>
+</X3D>
