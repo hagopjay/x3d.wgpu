@@ -40,6 +40,8 @@ pub struct Viewer {
     msaa: u32,
     /// The clock of the last frame: a click lands then.
     now: f64,
+    /// Rigid body physics (X3D RigidBodyCollection), stepped in `frame`.
+    physics: x3d_physics::Physics,
     /// What the page watches: a probe with its event-graph index, and its TimeSensor's.
     watched: Vec<(Probe, Option<u32>, Option<u32>)>,
     stats: FrameStats,
@@ -115,6 +117,7 @@ impl Viewer {
             backend: name,
             msaa,
             now: 0.0,
+            physics: x3d_physics::Physics::new(&Scene::default()),
             watched: Vec::new(),
             stats: FrameStats::default(),
             pm: None,
@@ -183,6 +186,7 @@ impl Viewer {
             st.line_segments,
             scene.animation.routes.len()
         );
+        self.physics = x3d_physics::Physics::new(&scene);
         self.scene = scene;
         self.now = 0.0;
         self.watched.clear();
@@ -193,8 +197,12 @@ impl Viewer {
     pub fn frame(&mut self, seconds: f64) -> Result<(), JsValue> {
         self.now = seconds;
         self.renderer.advance_particles(&self.scene, seconds);
-        if !self.scene.animation.is_empty() {
-            let changes = self.scene.advance(seconds);
+        if !self.scene.animation.is_empty() || !self.physics.is_empty() {
+            let mut changes = self.scene.advance(seconds);
+            if self.physics.step_to(&mut self.scene, seconds) {
+                changes.transforms = true;
+                changes.lights = true;
+            }
             self.renderer.update(&self.scene, &changes);
         }
         let frame = match self.surface.get_current_texture() {

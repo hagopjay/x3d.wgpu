@@ -77,7 +77,7 @@ pub fn run(opts: ViewerOptions) -> Result<()> {
         Arc::new(Mutex::new(std::iter::once(opts.scene.clone()).chain(opts.shader.clone()).collect::<Vec<_>>()));
     spawn_watcher(Arc::clone(&watched), event_loop.create_proxy());
 
-    let mut app = App { opts, scene, watched, state: None, failure: None };
+    let mut app = App { opts, scene, watched, state: None, failure: None, physics: None };
     event_loop.run_app(&mut app)?;
     // 🦀 Errors inside callbacks can't be returned through winit, so we
     // park the first one and return it here.
@@ -124,6 +124,8 @@ struct App {
     watched: Arc<Mutex<Vec<PathBuf>>>,
     state: Option<State>,
     failure: Option<anyhow::Error>,
+    /// Rigid body physics for the scene, built on the first frame.
+    physics: Option<x3d_physics::Physics>,
 }
 
 /// Everything that exists only while we have a window.
@@ -251,6 +253,7 @@ impl App {
                     s.window.request_redraw();
                 }
                 self.scene = scene;
+                self.physics = None;
                 if path != self.opts.scene {
                     let mut w = self.watched.lock().expect("watch list lock");
                     w.retain(|p| *p != self.opts.scene);
@@ -538,11 +541,16 @@ impl ApplicationHandler<UserEvent> for App {
                 let name = self.opts.scene.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let Some(s) = &mut self.state else { return };
                 // Animation: run the event graph to "now", push what changed.
-                let animated = !self.scene.animation.is_empty();
                 let t = s.clock.now();
+                let physics = self.physics.get_or_insert_with(|| x3d_physics::Physics::new(&self.scene));
+                let animated = !self.scene.animation.is_empty() || !physics.is_empty();
                 if animated {
                     s.renderer.advance_particles(&self.scene, t);
-                    let changes = self.scene.advance(t);
+                    let mut changes = self.scene.advance(t);
+                    if physics.step_to(&mut self.scene, t) {
+                        changes.transforms = true;
+                        changes.lights = true;
+                    }
                     s.renderer.update(&self.scene, &changes);
                 }
                 let st = self.scene.report.stats;

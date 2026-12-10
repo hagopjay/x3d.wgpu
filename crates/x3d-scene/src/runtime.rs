@@ -231,6 +231,12 @@ pub enum Behaviour {
         key: Vec<f32>,
         values: KeyValues,
     },
+    /// A RigidBody as an event *source*: a physics host sends its `position_changed` and
+    /// `orientation_changed` with [`Scene::emit`]. Events into it are not applied.
+    RigidBody {
+        collection: u32,
+        body: u32,
+    },
     BooleanFilter,
     BooleanToggle {
         state: bool,
@@ -518,6 +524,27 @@ impl Scene {
     pub fn advance_with(&mut self, t: f64, host: Option<&mut dyn ScriptHost>) -> Changes {
         let mut anim = std::mem::take(&mut self.animation);
         let changes = self.cascade(&mut anim, LOAD_TIME + t.max(0.0), Vec::new(), None, host);
+        self.animation = anim;
+        changes
+    }
+
+    /// Send events out of the event-graph node `from` (a source such as a RigidBody) along its
+    /// ROUTEs at `t`, run the cascade, and apply what it changes.
+    pub fn emit(&mut self, from: u32, fields: &[(&str, Value)], t: f64) -> Changes {
+        let mut anim = std::mem::take(&mut self.animation);
+        let mut to = Vec::new();
+        for r in anim.routes.iter().filter(|r| r.from == from) {
+            for (f, v) in fields {
+                if r.from_field == field_name(f) {
+                    to.push((r.to, r.to_field.clone(), *v));
+                }
+            }
+        }
+        let changes = if to.is_empty() {
+            Changes::default()
+        } else {
+            self.cascade(&mut anim, LOAD_TIME + t.max(0.0), to, None, None)
+        };
         self.animation = anim;
         changes
     }
@@ -982,6 +1009,7 @@ impl Scene {
 /// A behaviour receives one event and answers with zero or more events.
 fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64) -> Vec<(&'static str, Value)> {
     match b {
+        Behaviour::RigidBody { .. } => Vec::new(),
         Behaviour::Interpolator { key, values } => match (field, v.float()) {
             ("fraction", Some(f)) => interpolate(key, values, f).map(|v| ("value", v)).into_iter().collect(),
             _ => Vec::new(),

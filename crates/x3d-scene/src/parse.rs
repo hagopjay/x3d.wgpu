@@ -296,6 +296,8 @@ struct Loader<'a, 'i> {
     anim_ids: HashMap<NodeId, u32>,
     /// ComposedShader node → index into `Scene::shaders`.
     shader_ids: HashMap<NodeId, u32>,
+    /// RigidBody node → (collection, body) in `Scene::physics`, for ROUTEs.
+    body_ids: HashMap<NodeId, (u32, u32)>,
 }
 
 impl<'a, 'i> Loader<'a, 'i> {
@@ -341,6 +343,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             texture_transforms: HashMap::new(),
             anim_ids: HashMap::new(),
             shader_ids: HashMap::new(),
+            body_ids: HashMap::new(),
         }
     }
 
@@ -500,6 +503,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             "Background" => self.background(n),
             "Fog" => self.fog(n),
             "Inline" => self.inline(n, world),
+            "RigidBodyCollection" => self.rigid_body_collection(n, world),
+            // A collidable placed in the scene graph draws its shape where it sits (static).
+            "CollidableShape" | "CollidableOffset" => self.collidable(n, world, depth, &mut Vec::new()),
             _ if crate::sound::SOUND_ROOTS.contains(&name) => {
                 let root = self.audio_node(n, 0)?;
                 let node = self.node();
@@ -514,6 +520,199 @@ impl<'a, 'i> Loader<'a, 'i> {
                 Ok(())
             }
         }
+    }
+
+    // --- Rigid body physics ------------------------------------------------
+
+    fn rigid_body_collection(&mut self, n: Node<'a, 'i>, world: Mat4) -> Result<()> {
+        use crate::physics::{Body, BodyCollection, Joint, JointKind};
+        let ci = self.scene.physics.len() as u32;
+        let mut coll = BodyCollection {
+            def: n.attribute("DEF").map(str::to_owned),
+            enabled: n.field_or("enabled", true)?,
+            gravity: n.field_or("gravity", Vec3::new(0.0, -9.8, 0.0))?,
+            iterations: n.field_or("iterations", 10i32)?.clamp(1, 255) as u32,
+            ..Default::default()
+        };
+        let mut index_of: HashMap<NodeId, usize> = HashMap::new();
+        let mut joints = Vec::new();
+        for c in elements(n) {
+            let c = self.resolve(c)?;
+            match c.name() {
+                "RigidBody" if !index_of.contains_key(&c.id()) => {
+                    let position: Vec3 = c.field_or("position", Vec3::ZERO)?;
+                    let orientation: Quat = c.field_or("orientation", Quat::IDENTITY)?;
+                    let node = self.scene.nodes.len() as u32;
+                    let trs = Trs { translation: position, rotation: orientation, ..Trs::default() };
+                    let body_world = world * trs.matrix();
+                    self.scene.nodes.push(TransformNode {
+                        parent: Some(self.node()),
+                        local: Local::Trs(trs),
+                        world: body_world,
+                    });
+                    self.node_stack.push(node);
+                    let mut colliders = Vec::new();
+                    let mut result = Ok(());
+                    for g in elements(c) {
+                        if let Err(e) = self.resolve(g).and_then(|g| self.collidable(g, body_world, 0, &mut colliders))
+                        {
+                            result = Err(e);
+                            break;
+                        }
+                    }
+                    self.node_stack.pop();
+                    result?;
+                    let damping = c.field_or("autoDamp", false)?;
+                    let bi = coll.bodies.len();
+                    index_of.insert(c.id(), bi);
+                    self.body_ids.insert(c.id(), (ci, bi as u32));
+                    coll.bodies.push(Body {
+                        def: c.attribute("DEF").map(str::to_owned),
+                        node,
+                        enabled: c.field_or("enabled", true)?,
+                        fixed: c.field_or("fixed", false)?,
+                        mass: c.field_or("mass", 1.0f32)?.max(1e-4),
+                        center_of_mass: c.field_or("centerOfMass", Vec3::ZERO)?,
+                        position,
+                        orientation,
+                        linear_velocity: c.field_or("linearVelocity", Vec3::ZERO)?,
+                        angular_velocity: c.field_or("angularVelocity", Vec3::ZERO)?,
+                        linear_damping: if damping { c.field_or("linearDampingFactor", 0.001f32)? } else { 0.0 },
+                        angular_damping: if damping { c.field_or("angularDampingFactor", 0.001f32)? } else { 0.0 },
+                        colliders,
+                        anim: None,
+                    });
+                }
+                "RigidBody" => {}
+                "BallJoint" | "SingleAxisHingeJoint" | "SliderJoint" | "UniversalJoint" | "DoubleAxisHingeJoint" => {
+                    joints.push(c);
+                }
+                "MotorJoint" => self.scene.report.unsupported("MotorJoint"),
+                // Contacts come from every pair of collidables; a CollisionCollection adds nothing to that yet.
+                "CollisionCollection" | "CollisionSpace" | "CollisionSensor" => {}
+                other => self.scene.report.unsupported(&format!("{other} (in a RigidBodyCollection)")),
+            }
+        }
+        for j in joints {
+            let mut ends = [None, None];
+            for b in elements(j) {
+                let slot = usize::from(b.attribute("containerField") == Some("body2"));
+                let b = self.resolve(b)?;
+                ends[slot] = index_of.get(&b.id()).copied();
+            }
+            let axis = |f: &str, d: Vec3| j.field_or(f, d).map(|a: Vec3| a.normalize_or(d));
+            let kind = match j.name() {
+                "BallJoint" => JointKind::Ball,
+                "SingleAxisHingeJoint" => JointKind::Hinge {
+                    axis: axis("axis", Vec3::Y)?,
+                    min: j.field_or("minAngle", -std::f32::consts::PI)?,
+                    max: j.field_or("maxAngle", std::f32::consts::PI)?,
+                },
+                "SliderJoint" => JointKind::Slider {
+                    axis: axis("axis", Vec3::Y)?,
+                    min: j.field_or("minSeparation", 0.0f32)?,
+                    max: j.field_or("maxSeparation", 1.0f32)?,
+                },
+                _ => JointKind::TwoAxis { axis1: axis("axis1", Vec3::X)?, axis2: axis("axis2", Vec3::Y)? },
+            };
+            if matches!(j.name(), "UniversalJoint" | "DoubleAxisHingeJoint") {
+                self.scene.report.approximated(&format!("{} (two hinge axes held, no limits or motors)", j.name()));
+            }
+            coll.joints.push(Joint {
+                kind,
+                body1: ends[0],
+                body2: ends[1],
+                anchor: j.field_or("anchorPoint", Vec3::ZERO)?,
+            });
+        }
+        self.scene.physics.push(coll);
+        Ok(())
+    }
+
+    /// A CollidableShape or CollidableOffset: its own transform node, its shape drawn under it,
+    /// and its collision shape pushed onto `out` (placed in the frame of the node we are inside).
+    fn collidable(
+        &mut self,
+        n: Node<'a, 'i>,
+        world: Mat4,
+        depth: usize,
+        out: &mut Vec<crate::physics::Collider>,
+    ) -> Result<()> {
+        use crate::physics::{Collider, ColliderShape};
+        if depth > 32 || !n.field_or("enabled", true)? {
+            return Ok(());
+        }
+        let trs = Trs {
+            translation: n.field_or("translation", Vec3::ZERO)?,
+            rotation: n.field_or("rotation", Quat::IDENTITY)?,
+            ..Trs::default()
+        };
+        let world = world * trs.matrix();
+        let node = self.scene.nodes.len() as u32;
+        self.scene.nodes.push(TransformNode { parent: Some(self.node()), local: Local::Trs(trs), world });
+        self.node_stack.push(node);
+        let mut inner = Vec::new();
+        let result = (|| -> Result<()> {
+            for c in elements(n) {
+                let c = self.resolve(c)?;
+                match c.name() {
+                    "Shape" => {
+                        let first = self.scene.draws.len();
+                        self.shape(c, world)?;
+                        let geometry =
+                            elements(c).find(|g| !g.has_tag_name("Appearance")).map(|g| self.resolve(g)).transpose()?;
+                        let shape = match geometry.map(|g| (g.tag_name().name(), g)) {
+                            Some(("Box", g)) => ColliderShape::Box { size: g.field_or("size", Vec3::splat(2.0))? },
+                            Some(("Sphere", g)) => ColliderShape::Sphere { radius: g.field_or("radius", 1.0)? },
+                            Some(("Cylinder", g)) => ColliderShape::Cylinder {
+                                radius: g.field_or("radius", 1.0)?,
+                                height: g.field_or("height", 2.0)?,
+                            },
+                            Some(("Cone", g)) => ColliderShape::Cone {
+                                radius: g.field_or("bottomRadius", 1.0)?,
+                                height: g.field_or("height", 2.0)?,
+                            },
+                            other => {
+                                // Any other geometry collides as the box around its vertices.
+                                let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                                for d in &self.scene.draws[first..] {
+                                    for v in &d.mesh.vertices {
+                                        lo = lo.min(Vec3::from(v.position));
+                                        hi = hi.max(Vec3::from(v.position));
+                                    }
+                                }
+                                if lo.x > hi.x {
+                                    continue;
+                                }
+                                if let Some((name, _)) = other {
+                                    self.scene
+                                        .report
+                                        .approximated(&format!("{name} collidable (collides as its bounding box)"));
+                                }
+                                inner.push(Collider {
+                                    shape: ColliderShape::Box { size: hi - lo },
+                                    translation: (lo + hi) * 0.5,
+                                    rotation: Quat::IDENTITY,
+                                });
+                                continue;
+                            }
+                        };
+                        inner.push(Collider { shape, translation: Vec3::ZERO, rotation: Quat::IDENTITY });
+                    }
+                    "CollidableShape" | "CollidableOffset" => self.collidable(c, world, depth + 1, &mut inner)?,
+                    other => self.scene.report.unsupported(&format!("{other} (in a {})", n.name())),
+                }
+            }
+            Ok(())
+        })();
+        self.node_stack.pop();
+        result?;
+        out.extend(inner.into_iter().map(|c| Collider {
+            shape: c.shape,
+            translation: trs.translation + trs.rotation * c.translation,
+            rotation: trs.rotation * c.rotation,
+        }));
+        Ok(())
     }
 
     // --- Sound -------------------------------------------------------------
@@ -2041,6 +2240,10 @@ impl<'a, 'i> Loader<'a, 'i> {
                     let index = *users.first()?;
                     AnimNode::Behaviour(Behaviour::Viewpoint { index, pending: index == 0 })
                 }
+                "RigidBody" => {
+                    let &(collection, body) = self.body_ids.get(&n.id())?;
+                    AnimNode::Behaviour(Behaviour::RigidBody { collection, body })
+                }
                 "BooleanFilter" => AnimNode::Behaviour(Behaviour::BooleanFilter),
                 "BooleanToggle" => AnimNode::Behaviour(Behaviour::BooleanToggle {
                     state: n.field_or("toggle", false).unwrap_or(false),
@@ -2153,6 +2356,11 @@ impl<'a, 'i> Loader<'a, 'i> {
 
     fn finish(mut self) -> Scene {
         let s = &mut self.scene;
+        for (i, a) in s.animation.nodes.iter().enumerate() {
+            if let AnimNode::Behaviour(Behaviour::RigidBody { collection, body }) = a {
+                s.physics[*collection as usize].bodies[*body as usize].anim = Some(i as u32);
+            }
+        }
         let mut stats = s.report.stats;
         stats.shapes = s.draws.len();
         stats.unique_meshes = s.unique_meshes().len();

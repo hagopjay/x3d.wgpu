@@ -62,7 +62,7 @@ const $ = (id) => document.getElementById(id);
 const SCENES = [
   ["01_primitives", "01 primitives"], ["02_indexed_face_sets", "02 indexed face sets"], ["03_def_use_switch", "03 DEF/USE and Switch"],
   ["04_lines_and_points", "04 lines and points"], ["05_still_life", "05 still life (lights)"], ["06_terrain", "06 terrain"], ["07_strips_and_fans", "07 strips and fans"],
-  ["10_sound", "10 sound (X3D 4 SpatialSound)"],
+  ["10_sound", "10 sound (X3D 4 SpatialSound)"], ["11_physics", "11 physics (RigidBodyCollection, Rapier)"],
 ];
 for (const [f, label] of SCENES) $("scene").add(new Option(label, f));
 $("scene").value = "05_still_life";

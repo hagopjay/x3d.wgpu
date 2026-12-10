@@ -639,6 +639,8 @@ pub struct Scene {
     pub proto_fields: std::collections::BTreeMap<(String, String), Vec<(String, String)>>,
     /// X3D 4 Sound graphs (SpatialSound, Sound, AudioDestination…), played by a host; see `sound`.
     pub sounds: Vec<crate::sound::SoundGraph>,
+    /// X3D 4 RigidBodyCollections, simulated by a host (the `x3d-physics` crate); see `physics`.
+    pub physics: Vec<crate::physics::BodyCollection>,
 }
 
 /// A Coordinate that a CoordinateInterpolator drives (`ROUTE CI.value_changed TO CO.set_point`). The interpolator's

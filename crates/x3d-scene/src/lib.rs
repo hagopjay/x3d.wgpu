@@ -31,6 +31,7 @@ pub mod fields;
 pub mod geometry;
 pub mod net;
 mod parse;
+pub mod physics;
 pub mod probe;
 pub mod proto;
 pub mod report;
