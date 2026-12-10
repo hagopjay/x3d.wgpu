@@ -222,8 +222,7 @@ const GROUPS: &[&str] =
 /// Nodes that only matter for animation or interaction.
 fn is_behaviour(name: &str) -> bool {
     const SUFFIXES: &[&str] = &["Sensor", "Interpolator", "Sequencer", "Trigger", "Filter", "Chaser", "Damper"];
-    matches!(name, "Script" | "ROUTE" | "TimeSensor" | "Sound" | "AudioClip")
-        || SUFFIXES.iter().any(|s| name.ends_with(s))
+    matches!(name, "Script" | "ROUTE" | "TimeSensor") || SUFFIXES.iter().any(|s| name.ends_with(s))
 }
 
 /// Texture nodes (but not TextureProperties / TextureTransform / TextureCoordinate).
@@ -501,6 +500,12 @@ impl<'a, 'i> Loader<'a, 'i> {
             "Background" => self.background(n),
             "Fog" => self.fog(n),
             "Inline" => self.inline(n, world),
+            _ if crate::sound::SOUND_ROOTS.contains(&name) => {
+                let root = self.audio_node(n, 0)?;
+                let node = self.node();
+                self.scene.sounds.push(crate::sound::SoundGraph { root, node });
+                Ok(())
+            }
             // TimeSensors, interpolators… are wired up from the ROUTEs at the end.
             _ if is_behaviour(name) => Ok(()),
             _ if is_silent(name) => Ok(()),
@@ -509,6 +514,35 @@ impl<'a, 'i> Loader<'a, 'i> {
                 Ok(())
             }
         }
+    }
+
+    // --- Sound -------------------------------------------------------------
+
+    /// A Sound-component node and its inputs (USE resolved), as data for a host to play.
+    fn audio_node(&mut self, n: Node<'a, 'i>, depth: usize) -> Result<crate::sound::AudioNode> {
+        let n = self.resolve(n)?;
+        let fields = n
+            .attributes()
+            .filter(|a| !matches!(a.name(), "DEF" | "USE" | "containerField" | "class" | "id" | "style"))
+            .map(|a| (a.name().to_owned(), a.value().to_owned()))
+            .collect();
+        let mut inputs = Vec::new();
+        if depth < 64 {
+            for c in elements(n) {
+                let c = self.resolve(c)?;
+                if crate::sound::is_sound_node(c.name()) {
+                    inputs.push(self.audio_node(c, depth + 1)?);
+                } else {
+                    self.scene.report.unsupported(&format!("{} (as a sound input)", c.name()));
+                }
+            }
+        }
+        Ok(crate::sound::AudioNode {
+            kind: n.name().to_owned(),
+            def: n.attribute("DEF").map(str::to_owned),
+            fields,
+            inputs,
+        })
     }
 
     // --- Shape -------------------------------------------------------------
