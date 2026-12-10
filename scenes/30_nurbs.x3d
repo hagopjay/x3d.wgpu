@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile='Immersive' version='4.0'>
+  <head>
+    <component name='NURBS' level='4'/>
+    <meta name='description' content='NURBS: a trimmed patch with a circular hole (textured), a swung vase, a swept tube, a rational circle and a ball riding a NurbsPositionInterpolator.'/>
+  </head>
+  <Scene>
+    <WorldInfo title='30 NURBS'/>
+    <NavigationInfo headlight='true'/>
+    <Viewpoint description='All four' position='0 0.4 7.2'/>
+    <Background skyColor='0.09 0.1 0.14'/>
+    <DirectionalLight direction='-0.4 -0.6 -0.7' intensity='0.8'/>
+
+    <!-- A 4 x 4 cubic patch, cut by a counter-clockwise outer loop and a clockwise rational circle. -->
+    <Transform translation='-2.3 0.3 0' rotation='1 0 0 -0.5'>
+      <Shape>
+        <Appearance>
+          <Material diffuseColor='1 1 1' specularColor='0.3 0.3 0.3'/>
+          <PixelTexture image='4 4 1 0xff 0x60 0xff 0x60 0x60 0xff 0x60 0xff 0xff 0x60 0xff 0x60 0x60 0xff 0x60 0xff' repeatS='true'/>
+        </Appearance>
+        <NurbsTrimmedSurface DEF='Sheet' uDimension='4' vDimension='4' uOrder='4' vOrder='4' uTessellation='24' vTessellation='24' solid='false'>
+          <Coordinate containerField='controlPoint' point='-1.200 -1.200 0.000, -0.400 -1.200 0.496, 0.400 -1.200 -0.128, 1.200 -1.200 -0.463, -1.200 -0.400 0.000, -0.400 -0.400 0.133, 0.400 -0.400 -0.034, 1.200 -0.400 -0.124, -1.200 0.400 -0.000, -0.400 0.400 -0.425, 0.400 0.400 0.109, 1.200 0.400 0.397, -1.200 1.200 -0.000, -0.400 1.200 -0.360, 0.400 1.200 0.093, 1.200 1.200 0.336'/>
+          <Contour2D containerField='trimmingContour'>
+            <ContourPolyline2D controlPoint='0 0 1 0 1 1 0 1 0 0'/>
+          </Contour2D>
+          <Contour2D containerField='trimmingContour'>
+            <NurbsCurve2D order='3' knot='0 0 0 1 1 2 2 3 3 4 4 4' weight='1 0.70711 1 0.70711 1 0.70711 1 0.70711 1' tessellation='48' controlPoint='0.79 0.5 0.79 0.26 0.55 0.26 0.31 0.26 0.31 0.5 0.31 0.74 0.55 0.74 0.79 0.74 0.79 0.5'/>
+          </Contour2D>
+        </NurbsTrimmedSurface>
+      </Shape>
+    </Transform>
+
+    <!-- A vase: a profile carried round a rational circle. -->
+    <Transform translation='0 -1.1 0'>
+      <Shape>
+        <Appearance><Material diffuseColor='0.85 0.45 0.2' specularColor='0.6 0.5 0.4' shininess='0.4'/></Appearance>
+        <NurbsSwungSurface solid='false'>
+          <NurbsCurve2D containerField='profileCurve' order='3' tessellation='24' controlPoint='0.35 0 0.8 0.25 0.9 0.8 0.3 1.3 0.35 1.9 0.55 2.1'/>
+          <NurbsCurve2D containerField='trajectoryCurve' order='3' knot='0 0 0 1 1 2 2 3 3 4 4 4' weight='1 0.70711 1 0.70711 1 0.70711 1 0.70711 1' tessellation='40' controlPoint='1 0 1 1 0 1 -1 1 -1 0 -1 -1 0 -1 1 -1 1 0'/>
+        </NurbsSwungSurface>
+      </Shape>
+    </Transform>
+
+    <!-- A tube: a circle swept along a cubic path. -->
+    <Transform translation='2.3 0.2 0'>
+      <Shape>
+        <Appearance><Material diffuseColor='0.3 0.7 0.9' specularColor='0.5 0.5 0.5'/></Appearance>
+        <NurbsSweptSurface solid='false'>
+          <NurbsCurve2D containerField='crossSectionCurve' order='3' knot='0 0 0 1 1 2 2 3 3 4 4 4' weight='1 0.70711 1 0.70711 1 0.70711 1 0.70711 1' tessellation='16' controlPoint='0.18 0 0.18 0.18 0 0.18 -0.18 0.18 -0.18 0 -0.18 -0.18 0 -0.18 0.18 -0.18 0.18 0'/>
+          <NurbsCurve containerField='trajectoryCurve' order='4' tessellation='48'>
+            <Coordinate point='0.500 -1.000 0.000, 0.181 -0.650 0.466, -0.369 -0.300 0.338, -0.448 0.050 -0.221, 0.044 0.400 -0.498, 0.480 0.750 -0.140, 0.304 1.100 0.397'/>
+          </NurbsCurve>
+        </NurbsSweptSurface>
+      </Shape>
+      <!-- The ball rides the same path. -->
+      <Transform DEF='Rider'>
+        <Shape>
+          <Appearance><Material diffuseColor='1 0.9 0.2' emissiveColor='0.4 0.3 0'/></Appearance>
+          <Sphere radius='0.3'/>
+        </Shape>
+      </Transform>
+    </Transform>
+
+    <!-- A rational circle drawn as a line, round everything. -->
+    <Transform translation='0 -1.15 0' rotation='1 0 0 -1.5708'>
+      <Shape>
+        <Appearance><Material emissiveColor='0.9 0.9 1'/></Appearance>
+        <NurbsCurve order='3' knot='0 0 0 1 1 2 2 3 3 4 4 4' weight='1 0.70711 1 0.70711 1 0.70711 1 0.70711 1' tessellation='96'>
+          <Coordinate point='3.4 0 0, 3.4 3.4 0, 0 3.4 0, -3.4 3.4 0, -3.4 0 0, -3.4 -3.4 0, 0 -3.4 0, 3.4 -3.4 0, 3.4 0 0'/>
+        </NurbsCurve>
+      </Shape>
+    </Transform>
+
+    <TimeSensor DEF='Clock' cycleInterval='6' loop='true'/>
+    <NurbsPositionInterpolator DEF='Path' order='4' knot='0 0 0 0 0.25 0.5 0.75 1 1 1 1'>
+      <Coordinate containerField='controlPoint' point='0.500 -1.000 0.000, 0.181 -0.650 0.466, -0.369 -0.300 0.338, -0.448 0.050 -0.221, 0.044 0.400 -0.498, 0.480 0.750 -0.140, 0.304 1.100 0.397'/>
+    </NurbsPositionInterpolator>
+    <ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Path' toField='set_fraction'/>
+    <ROUTE fromNode='Path' fromField='value_changed' toNode='Rider' toField='set_translation'/>
+  </Scene>
+</X3D>

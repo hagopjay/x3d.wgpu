@@ -22,8 +22,8 @@ fn sensors_that_do_not_run_are_counted() {
 
 #[test]
 fn nodes_the_loader_already_reports_are_not_counted_twice() {
-    let s = scene("<Shape><NurbsCurve controlPoint='0 0 0 1 1 0'/></Shape>");
-    assert_eq!(s.report.unsupported.get("NurbsCurve"), Some(&1));
+    let s = scene("<Shape><GeoElevationGrid xDimension='2' zDimension='2'/></Shape>");
+    assert_eq!(s.report.unsupported.get("GeoElevationGrid"), Some(&1));
 }
 
 #[test]

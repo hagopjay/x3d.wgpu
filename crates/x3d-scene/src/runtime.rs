@@ -350,6 +350,8 @@ pub enum Behaviour {
     Spline(Box<crate::interp::Spline>),
     /// SquadOrientationInterpolator.
     Squad(Box<crate::interp::Squad>),
+    /// NurbsSurfaceInterpolator: an SFVec2f `set_fraction` (u, v) → `position_changed` and `normal_changed`.
+    NurbsSurface(Box<crate::nurbs::Surface>),
     /// EaseInEaseOut: `set_fraction` → `modifiedFraction_changed`.
     Ease {
         key: Vec<f32>,
@@ -1523,6 +1525,13 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
         },
         Behaviour::Squad(sq) => match (field, v.float()) {
             ("fraction", Some(f)) => sq.at(f).map(|q| ("value", Value::Rotation(q))).into_iter().collect(),
+            _ => Vec::new(),
+        },
+        Behaviour::NurbsSurface(s) => match (field, v.vec2()) {
+            ("fraction", Some(uv)) => vec![
+                ("position", Value::Vec3(s.eval(uv.x, uv.y))),
+                ("normal", Value::Vec3(s.normal(uv.x, uv.y).normalize_or(Vec3::Y))),
+            ],
             _ => Vec::new(),
         },
         Behaviour::Ease { key, ease } => match (field, v.float()) {
