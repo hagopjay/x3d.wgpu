@@ -241,7 +241,7 @@ pub enum Behaviour {
     BooleanToggle {
         state: bool,
     },
-    /// A TouchSensor. Nothing here picks: its events come from
+    /// A TouchSensor. Its events come from [`Scene::pointer`] (a picked ray), or from
     /// [`Scene::press`] / [`Scene::release`] (`x3d-view behaviour --click`).
     TouchSensor {
         enabled: bool,
@@ -250,7 +250,11 @@ pub enum Behaviour {
         /// DEF names of the grouping nodes around it, nearest first (`""`
         /// for one without a DEF): the sensor senses its parent's geometry.
         groups: Vec<String>,
+        /// The transform node whose space `hitPoint` is in (index into [`Scene::nodes`]).
+        node: u32,
     },
+    /// A PlaneSensor, CylinderSensor or SphereSensor, run by [`Scene::pointer`].
+    Drag(Box<crate::pointer::Drag>),
     /// `set_boolean` (either value) → `triggerTime` = now.
     TimeTrigger,
     /// A chaser or damper (X3D 4 Followers): ticks every frame while active.
@@ -336,6 +340,8 @@ pub struct Animation {
     pub routes: Vec<Route>,
     /// Pointer events waiting for the next cascade.
     pub inputs: Vec<Input>,
+    /// Which pointing-device sensors the pointer is over, and which it holds.
+    pub pointer: crate::pointer::PointerState,
 }
 
 impl Animation {
@@ -349,7 +355,21 @@ impl Animation {
         let shift = |v: &[u32], by: u32| v.iter().map(|i| i + by).collect::<Vec<_>>();
         for n in &other.nodes {
             self.nodes.push(match n {
-                AnimNode::Behaviour(b) => AnimNode::Behaviour(b.clone()),
+                AnimNode::Behaviour(b) => AnimNode::Behaviour(match b {
+                    Behaviour::TouchSensor { node, .. } => {
+                        let mut b = b.clone();
+                        if let Behaviour::TouchSensor { node: n, .. } = &mut b {
+                            *n = node + offsets.nodes;
+                        }
+                        b
+                    }
+                    Behaviour::Drag(d) => {
+                        let mut d = d.clone();
+                        d.node += offsets.nodes;
+                        Behaviour::Drag(d)
+                    }
+                    _ => b.clone(),
+                }),
                 AnimNode::Target(t) => AnimNode::Target(match t {
                     Target::Transform { nodes, visible } => Target::Transform {
                         nodes: shift(nodes, offsets.nodes),
@@ -540,7 +560,7 @@ impl Scene {
     /// events routed to a Script are dropped.
     pub fn advance_with(&mut self, t: f64, host: Option<&mut dyn ScriptHost>) -> Changes {
         let mut anim = std::mem::take(&mut self.animation);
-        let changes = self.cascade(&mut anim, LOAD_TIME + t.max(0.0), Vec::new(), None, host);
+        let changes = self.cascade(&mut anim, LOAD_TIME + t.max(0.0), Vec::new(), Vec::new(), None, host);
         self.animation = anim;
         changes
     }
@@ -560,8 +580,20 @@ impl Scene {
         let changes = if to.is_empty() {
             Changes::default()
         } else {
-            self.cascade(&mut anim, LOAD_TIME + t.max(0.0), to, None, None)
+            self.cascade(&mut anim, LOAD_TIME + t.max(0.0), to, Vec::new(), None, None)
         };
+        self.animation = anim;
+        changes
+    }
+
+    /// Events leaving event-graph nodes at `t` (field names in normal form): run one cascade from them
+    /// (clocks tick at `t` too, as in [`Scene::emit`]), and apply what it changes.
+    pub(crate) fn send(&mut self, from: Vec<(u32, Cow<'static, str>, Value)>, t: f64) -> Changes {
+        if from.is_empty() {
+            return Changes::default();
+        }
+        let mut anim = std::mem::take(&mut self.animation);
+        let changes = self.cascade(&mut anim, LOAD_TIME + t.max(0.0), Vec::new(), from, None, None);
         self.animation = anim;
         changes
     }
@@ -601,7 +633,7 @@ impl Scene {
             }
         }
         let mut trace = Vec::new();
-        self.cascade(&mut anim, LOAD_TIME + t.max(0.0), to, Some(&mut trace), host);
+        self.cascade(&mut anim, LOAD_TIME + t.max(0.0), to, Vec::new(), Some(&mut trace), host);
         let named = trace.into_iter().map(|(n, f, v)| (anim.names[n as usize].clone(), f, v)).collect();
         self.animation = anim;
         named
@@ -612,6 +644,7 @@ impl Scene {
         anim: &mut Animation,
         now: f64,
         inject: Vec<(u32, String, Value)>,
+        from: Vec<(u32, Cow<'static, str>, Value)>,
         mut trace: Option<&mut Vec<(u32, String, Value)>>,
         mut host: Option<&mut dyn ScriptHost>,
     ) -> Changes {
@@ -722,6 +755,9 @@ impl Scene {
                 }
             }
         }
+
+        // Events sensors sent (Scene::pointer, Scene::emit) leave their nodes like any other.
+        queue.extend(from);
 
         // 2. Events flow along routes until nothing new happens.
         let mut writes: Vec<(u32, String, Value)> = Vec::new();
@@ -1057,6 +1093,10 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64) -> Vec<(&'static 
             _ => Vec::new(),
         },
         Behaviour::Viewpoint { .. } | Behaviour::Script { .. } => Vec::new(),
+        Behaviour::Drag(d) => {
+            d.receive(field, v);
+            Vec::new()
+        }
         Behaviour::TouchSensor { enabled, over, active, .. } => {
             if let ("enabled", Some(x)) = (field, v.boolean()) {
                 *enabled = x;

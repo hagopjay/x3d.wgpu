@@ -355,6 +355,8 @@ pub struct Draw {
     pub lod: Arc<[LodTag]>,
     /// Index into [`Scene::labels`]: the named thing this draw belongs to (perception, S7).
     pub label: u32,
+    /// The pointing-device sensors that sense this draw, nearest first (see [`crate::pointer`]).
+    pub sensors: Arc<[crate::pointer::SensorRef]>,
 }
 
 /// A named thing a viewer can see (S7 perception): the nearest DEF above (or on) the Shape or
@@ -754,9 +756,21 @@ pub struct ParticleSystem {
 impl Scene {
     /// Add an inlined scene's contents, placed by `m`. Its Background and
     /// NavigationInfo don't bind (X3D: only the main scene's do).
-    /// `scopes`: the light scopes the Inline itself sits in.
-    pub fn splice(&mut self, child: &Scene, m: Mat4, parent_node: u32, scopes: &[u32], from: &str) {
+    /// `scopes`: the light scopes the Inline itself sits in; `sensors`: the pointing-device sensors around it
+    /// (nearest first), which sense its shapes too.
+    pub fn splice(
+        &mut self,
+        child: &Scene,
+        m: Mat4,
+        parent_node: u32,
+        scopes: &[u32],
+        sensors: &[crate::pointer::SensorRef],
+        from: &str,
+    ) {
         let scope_offset = self.light_scopes;
+        let anim_offset = self.animation.nodes.len() as u32;
+        // The child's sensors are deeper than any around the Inline.
+        let sensor_base = sensors.iter().map(|r| r.level + 1).max().unwrap_or(0);
         let lod_offset = self.lod_groups;
         let o = Offsets {
             nodes: self.nodes.len() as u32,
@@ -802,6 +816,12 @@ impl Scene {
                     .map(|t| LodTag { group: t.group + lod_offset, center: m.transform_point3(t.center), ..t.clone() })
                     .collect(),
                 scopes: scopes.iter().copied().chain(d.scopes.iter().map(|s| s + scope_offset)).collect(),
+                sensors: d
+                    .sensors
+                    .iter()
+                    .map(|r| crate::pointer::SensorRef { id: r.id + anim_offset, level: r.level + sensor_base })
+                    .chain(sensors.iter().copied())
+                    .collect(),
                 ..d.clone()
             }
         }));

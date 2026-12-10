@@ -174,6 +174,24 @@ struct Input {
     cursor: Option<(f64, f64)>,
     orbiting: bool,
     panning: bool,
+    /// The left button went down on a pointing-device sensor: drags go to it, not to the camera.
+    sensing: bool,
+}
+
+/// Send a pointer event at the cursor to the scene's sensors; true if a sensor took it.
+fn point(s: &mut State, scene: &mut Scene, kind: x3d_scene::pointer::PointerKind) -> bool {
+    let Some((x, y)) = s.input.cursor else { return false };
+    if !scene.has_pointer_sensors() {
+        return false;
+    }
+    let (w, h) = (s.config.width as f32, s.config.height as f32);
+    let (origin, dir) = s.camera.pixel_ray(x as f32, y as f32, w, h);
+    let p = scene.pointer(origin, dir, kind, s.clock.now());
+    if p.changes.any() {
+        s.renderer.update(scene, &p.changes);
+        s.window.request_redraw();
+    }
+    p.captured
 }
 
 impl App {
@@ -483,9 +501,17 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if let Some(s) = &mut self.state {
+                    use x3d_scene::pointer::PointerKind;
                     let down = state == ElementState::Pressed;
                     match button {
-                        MouseButton::Left => s.input.orbiting = down,
+                        MouseButton::Left if down => {
+                            s.input.sensing = point(s, &mut self.scene, PointerKind::Down);
+                            s.input.orbiting = !s.input.sensing;
+                        }
+                        MouseButton::Left => {
+                            point(s, &mut self.scene, PointerKind::Up);
+                            (s.input.orbiting, s.input.sensing) = (false, false);
+                        }
                         MouseButton::Right | MouseButton::Middle => s.input.panning = down,
                         _ => {}
                     }
@@ -496,7 +522,9 @@ impl ApplicationHandler<UserEvent> for App {
                     let p = (position.x, position.y);
                     if let Some((x, y)) = s.input.cursor {
                         let (dx, dy) = ((p.0 - x) as f32, (p.1 - y) as f32);
-                        if s.input.orbiting {
+                        if s.input.sensing {
+                            // The sensor holding the pointer gets the motion (below).
+                        } else if s.input.orbiting {
                             s.camera.orbit(dx, dy);
                             s.window.request_redraw();
                         } else if s.input.panning {
@@ -505,6 +533,9 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                     }
                     s.input.cursor = Some(p);
+                    if !s.input.orbiting && !s.input.panning {
+                        point(s, &mut self.scene, x3d_scene::pointer::PointerKind::Move);
+                    }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {

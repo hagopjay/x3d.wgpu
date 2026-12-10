@@ -119,7 +119,7 @@ const SILENT: &[&str] =
     &["WorldInfo", "ProtoDeclare", "ExternProtoDeclare", "IMPORT", "EXPORT", "IS", "connect", "field", "fieldValue"];
 
 /// Conditional: BooleanToggle and PositionInterpolator2D need a ROUTE;
-/// TouchSensor needs a ROUTE and a click (`x3d-view behaviour --click`);
+/// the pointing-device sensors (Touch, Plane, Cylinder, Sphere) need a ROUTE from them;
 /// ComposedCubeMapTexture is read only by an EnvironmentLight; and these three
 /// are approximated only in some cases, so the report says so only then:
 /// MultiTextureCoordinate (when there is a second set), TextureCoordinateGenerator
@@ -127,6 +127,9 @@ const SILENT: &[&str] =
 const CONDITIONAL: &[&str] = &[
     "BooleanToggle",
     "TouchSensor",
+    "PlaneSensor",
+    "CylinderSensor",
+    "SphereSensor",
     "PositionInterpolator2D",
     "ComposedCubeMapTexture",
     "MultiTextureCoordinate",

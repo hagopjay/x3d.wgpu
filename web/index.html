@@ -156,10 +156,18 @@ function loop(now) {
 
 function attachInput(c) {
   let drag = null;
-  c.addEventListener("pointerdown", (e) => { c.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey }; });
-  c.addEventListener("pointerup", () => { drag = null; });
+  // TouchSensor / PlaneSensor / CylinderSensor / SphereSensor get the pointer first (canvas pixels, y down).
+  const px = (e) => [e.offsetX * c.width / c.clientWidth, e.offsetY * c.height / c.clientHeight];
+  const sense = (e, kind) => viewer ? viewer.pointer(...px(e), kind) : false;
+  c.addEventListener("pointerdown", (e) => {
+    c.setPointerCapture(e.pointerId);
+    const sensed = e.button === 0 && !e.shiftKey && sense(e, 0);
+    drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey, sensed };
+  });
+  c.addEventListener("pointerup", (e) => { if (drag?.sensed || !drag) sense(e, 2); drag = null; });
   c.addEventListener("pointermove", (e) => {
-    if (!drag || !viewer) return;
+    if (!drag || drag.sensed) { sense(e, 1); return; }
+    if (!viewer) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
     if (drag.pan) viewer.pan(dx, dy); else viewer.orbit(dx, dy);
   });
