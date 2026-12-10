@@ -43,6 +43,8 @@ struct Frame {
     fog: vec4f,                 // x = 0 none, 1 linear, 2 exponential; y = visibilityRange
     fog_color: vec4f,
     lights: array<Light, 16>,
+    clusters: vec4u,            // clustered lights: grid x, y, z, w = extra light count (0 = none)
+    cluster_z: vec4f,           // near, far, ln(far / near) of the depth slices
 }
 
 struct Draw {
@@ -68,6 +70,27 @@ struct Draw {
 // EnvironmentLight: the GGX-prefiltered cube (mip = roughness) and its sampler.
 @group(0) @binding(4) var env_cube: texture_cube<f32>;
 @group(0) @binding(5) var env_sampler: sampler;
+// Clustered lighting (cluster.rs): every light past the 16 in `frame.lights`, and per froxel of a
+// 16 × 9 × 24 view grid a count and the indices of the ones that reach it. Needs storage buffers
+// in the fragment stage, so the WebGL2 build drops these `#cluster` blocks.
+// #cluster
+@group(0) @binding(6) var<storage, read> extra_lights: array<Light>;
+@group(0) @binding(7) var<storage, read> light_grid: array<u32>;
+const CLUSTER_MAX = 96u;
+
+// Where this point's froxel list starts in `light_grid`.
+fn cluster_start(p: vec3f) -> u32 {
+    let d = frame.clusters;
+    let clip = frame.view_proj * vec4f(p, 1.0);
+    let ndc = clip.xy / max(clip.w, 1e-6);
+    let cx = min(u32(clamp(ndc.x * 0.5 + 0.5, 0.0, 1.0) * f32(d.x)), d.x - 1u);
+    let cy = min(u32(clamp(0.5 - ndc.y * 0.5, 0.0, 1.0) * f32(d.y)), d.y - 1u);
+    let depth = max(-(frame.view * vec4f(p, 1.0)).z, frame.cluster_z.x);
+    let slice = log(depth / frame.cluster_z.x) / frame.cluster_z.z * f32(d.z);
+    let cz = min(u32(max(slice, 0.0)), d.z - 1u);
+    return ((cz * d.y + cy) * d.x + cx) * (CLUSTER_MAX + 1u);
+}
+// #end
 // Up to BATCH draws that share a mesh sit side by side: one draw call, told apart by instance_index.
 const BATCH = 48u;
 @group(1) @binding(0) var<uniform> draws: array<Draw, 48>;
@@ -332,27 +355,43 @@ fn vs_shadow(@location(0) position: vec3f, @builtin(instance_index) inst: u32) -
 //   diffuse  = light.intensity · base · max(N·L, 0)
 //   specular = light.intensity · specularColour · max(N·H, 0)^(shininess·128)
 
+// One light's share of the classic equation; `shadow` is how much of it is unblocked.
+fn classic_light(light: Light, p: vec3f, n: vec3f, v: vec3f, base: vec3f, specular: vec3f, shininess: f32,
+                 linear_mode: bool, shadow: f32) -> vec3f {
+    let s = sample_light(light, p);
+    if s.reach <= 0.0 { return vec3f(0.0); }
+    var color = light.color_intensity.rgb;
+    if linear_mode { color = srgb_to_linear(color); }
+    let intensity = light.color_intensity.w;
+    let ambient = light.direction_ambient.w * base * draw.emissive.w;
+    let n_dot_l = max(dot(n, s.l), 0.0);
+    let diffuse = intensity * base * n_dot_l;
+    var spec = vec3f(0.0);
+    if n_dot_l > 0.0 {
+        let h = normalize(s.l + v);  // Blinn's half vector
+        spec = intensity * specular * pow(max(dot(n, h), 0.0), shininess);
+    }
+    return s.reach * color * (ambient + shadow * (diffuse + spec));
+}
+
 fn shade_classic(p: vec3f, n: vec3f, base: vec3f, emissive: vec3f, specular: vec3f, linear_mode: bool) -> vec3f {
     let v = normalize(frame.camera_pos.xyz - p);
     let shininess = max(draw.specular.w * 128.0, 1.0);
     var sum = vec3f(0.0);
     for (var i = 0u; i < frame.params.x; i++) {
         if !light_reaches(i) { continue; }
-        let light = frame.lights[i];
-        let s = sample_light(light, p);
-        var color = light.color_intensity.rgb;
-        if linear_mode { color = srgb_to_linear(color); }
-        let intensity = light.color_intensity.w;
-        let ambient = light.direction_ambient.w * base * draw.emissive.w;
-        let n_dot_l = max(dot(n, s.l), 0.0);
-        let diffuse = intensity * base * n_dot_l;
-        var spec = vec3f(0.0);
-        if n_dot_l > 0.0 {
-            let h = normalize(s.l + v);  // Blinn's half vector
-            spec = intensity * specular * pow(max(dot(n, h), 0.0), shininess);
-        }
-        sum += s.reach * color * (ambient + unshadowed(i, p, n) * (diffuse + spec));
+        sum += classic_light(frame.lights[i], p, n, v, base, specular, shininess, linear_mode, unshadowed(i, p, n));
     }
+    // #cluster
+    if frame.clusters.w > 0u {
+        let start = cluster_start(p);
+        let count = min(light_grid[start], CLUSTER_MAX);
+        for (var k = 0u; k < count; k++) {
+            let light = extra_lights[light_grid[start + 1u + k]];
+            sum += classic_light(light, p, n, v, base, specular, shininess, linear_mode, 1.0);
+        }
+    }
+    // #end
     return clamp(emissive + sum, vec3f(0.0), vec3f(1.0));
 }
 
@@ -362,6 +401,26 @@ fn shade_classic(p: vec3f, n: vec3f, base: vec3f, emissive: vec3f, specular: vec
 // height-correlated Smith visibility (V) and Schlick's Fresnel (F).
 // A light of intensity i gives irradiance i·N·L — that is what X_ITE does
 // (measured: baseColor 0.8 under a DirectionalLight of 0.3 → 78/255).
+
+// One light through the BRDF (plus its X3D ambient term); `shadow` is how much of it is unblocked.
+fn pbr_light(light: Light, p: vec3f, n: vec3f, v: vec3f, n_dot_v: f32, f0: vec3f, diffuse_color: vec3f,
+             a2: f32, ao: f32, shadow: f32) -> vec3f {
+    let s = sample_light(light, p);
+    if s.reach <= 0.0 { return vec3f(0.0); }
+    let radiance = light.color_intensity.rgb * light.color_intensity.w * s.reach * shadow;
+    let ambient = light.direction_ambient.w * light.color_intensity.rgb * diffuse_color * ao * s.reach;
+    let n_dot_l = max(dot(n, s.l), 0.0);
+    if n_dot_l <= 0.0 { return ambient; }
+    let h = normalize(s.l + v);
+    let n_dot_h = max(dot(n, h), 0.0);
+    let v_dot_h = max(dot(v, h), 0.0);
+    let dd = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
+    let d = a2 / (PI * dd * dd);
+    let vis = 0.5 / (n_dot_l * sqrt(n_dot_v * n_dot_v * (1.0 - a2) + a2)
+                   + n_dot_v * sqrt(n_dot_l * n_dot_l * (1.0 - a2) + a2));
+    let f = f0 + (1.0 - f0) * pow(1.0 - v_dot_h, 5.0);
+    return ambient + ((1.0 - f) * diffuse_color / PI + d * vis * f) * radiance * n_dot_l;
+}
 
 fn shade_pbr(p: vec3f, n: vec3f, base: vec3f, metallic: f32, roughness: f32, ao: f32, emissive: vec3f) -> vec3f {
     let v = normalize(frame.camera_pos.xyz - p);
@@ -373,22 +432,18 @@ fn shade_pbr(p: vec3f, n: vec3f, base: vec3f, metallic: f32, roughness: f32, ao:
     var sum = vec3f(0.0);
     for (var i = 0u; i < frame.params.x; i++) {
         if !light_reaches(i) { continue; }
-        let light = frame.lights[i];
-        let s = sample_light(light, p);
-        let radiance = light.color_intensity.rgb * light.color_intensity.w * s.reach * unshadowed(i, p, n);
-        sum += light.direction_ambient.w * light.color_intensity.rgb * diffuse_color * ao * s.reach;
-        let n_dot_l = max(dot(n, s.l), 0.0);
-        if n_dot_l <= 0.0 { continue; }
-        let h = normalize(s.l + v);
-        let n_dot_h = max(dot(n, h), 0.0);
-        let v_dot_h = max(dot(v, h), 0.0);
-        let dd = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
-        let d = a2 / (PI * dd * dd);
-        let vis = 0.5 / (n_dot_l * sqrt(n_dot_v * n_dot_v * (1.0 - a2) + a2)
-                       + n_dot_v * sqrt(n_dot_l * n_dot_l * (1.0 - a2) + a2));
-        let f = f0 + (1.0 - f0) * pow(1.0 - v_dot_h, 5.0);
-        sum += ((1.0 - f) * diffuse_color / PI + d * vis * f) * radiance * n_dot_l;
+        sum += pbr_light(frame.lights[i], p, n, v, n_dot_v, f0, diffuse_color, a2, ao, unshadowed(i, p, n));
     }
+    // #cluster
+    if frame.clusters.w > 0u {
+        let start = cluster_start(p);
+        let count = min(light_grid[start], CLUSTER_MAX);
+        for (var k = 0u; k < count; k++) {
+            let light = extra_lights[light_grid[start + 1u + k]];
+            sum += pbr_light(light, p, n, v, n_dot_v, f0, diffuse_color, a2, ao, 1.0);
+        }
+    }
+    // #end
     if frame.env.x > 0.0 {
         sum += environment(n, v, n_dot_v, f0, diffuse_color, roughness, ao);
     }

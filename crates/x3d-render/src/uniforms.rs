@@ -94,10 +94,14 @@ pub struct FrameUniform {
     pub fog: [f32; 4],
     pub fog_color: [f32; 4],
     pub lights: [GpuLight; MAX_LIGHTS],
+    /// Clustered lighting: grid x, y, z and the extra light count (0 = none; see [`crate::cluster`]).
+    pub clusters: [u32; 4],
+    /// Near, far and ln(far / near) of the cluster depth slices.
+    pub cluster_z: [f32; 4],
 }
 const _: () = assert!(
     size_of::<FrameUniform>()
-        == 64 + 64 + 16 * 4 + 16 * 4 + 64 * MAX_SHADOW_MATS + 16 * 2 + 64 + 16 * 9 + 16 * 2 + 80 * MAX_LIGHTS
+        == 64 + 64 + 16 * 4 + 16 * 4 + 64 * MAX_SHADOW_MATS + 16 * 2 + 64 + 16 * 9 + 16 * 2 + 80 * MAX_LIGHTS + 16 * 2
 );
 
 /// Per-draw data: matrices + material. Bound at group 1 with a dynamic offset.

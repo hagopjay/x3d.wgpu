@@ -374,6 +374,8 @@ pub struct Renderer {
     cache: Option<(wgpu::PipelineCache, std::path::PathBuf)>,
     timer: Option<GpuTimer>,
     gpu_cull: Option<GpuCull>,
+    /// Clustered lighting for the lights past the 16 in the frame uniform (needs compute).
+    clusters: Option<crate::cluster::Clusters>,
     particles: Option<Particles>,
     splats: Option<Splats>,
     /// Spatial Glass panels over the scene (HDR path only).
@@ -428,9 +430,12 @@ impl Renderer {
         let device = gpu.device.clone(); // 🦀 wgpu handles are cheap, reference-counted clones
         let sample_count = supported_samples(gpu, color_format, sample_count);
 
+        // Clustered lighting needs compute and storage buffers in the fragment stage: the same
+        // budget as GPU culling. Without it the shader is compiled without its `#cluster` blocks.
+        let clustered = gpu.budget.gpu_cull;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene.wgsl (built in)"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(BUILTIN_SHADER)),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(crate::cluster::scene_source(BUILTIN_SHADER, clustered))),
         });
 
         let uniform_entry = |dynamic: bool, size: usize| wgpu::BindGroupLayoutEntry {
@@ -443,53 +448,67 @@ impl Renderer {
             },
             count: None,
         };
+        let storage_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let mut frame_entries = vec![
+            uniform_entry(false, size_of::<FrameUniform>()),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::Cube,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ];
+        if clustered {
+            frame_entries.extend([storage_entry(6), storage_entry(7)]);
+        }
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("frame layout"),
-            entries: &[
-                uniform_entry(false, size_of::<FrameUniform>()),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::Cube,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+            entries: &frame_entries,
         });
         let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("draw layout"),
@@ -517,7 +536,9 @@ impl Renderer {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let frame_bind_group = frame_group(&device, &frame_layout, &frame_buffer, &shadow, &env_view, &env_sampler);
+        let clusters = clustered.then(|| crate::cluster::Clusters::new(&device));
+        let frame_bind_group =
+            frame_group(&device, &frame_layout, &frame_buffer, &shadow, &env_view, &env_sampler, clusters.as_ref());
 
         let align = device.limits().min_uniform_buffer_offset_alignment;
         let draw_stride = (size_of::<DrawUniform>() as u32).next_multiple_of(align);
@@ -557,6 +578,7 @@ impl Renderer {
             glass: None,
             gauss: if budget_particles { Gauss::new(&device) } else { None },
             gpu_cull,
+            clusters,
             culled_on_gpu: false,
             warned_budget: false,
             draw_layout,
@@ -885,7 +907,7 @@ impl Renderer {
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene.wgsl (reloaded)"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(crate::cluster::scene_source(source, self.clusters.is_some()))),
         });
         // Build one pipeline too: that catches entry points or bindings that
         // no longer match the Rust side.
@@ -1092,12 +1114,38 @@ impl Renderer {
         for &(i, m) in &plan.local {
             lights[i].spot[2] = m as f32;
         }
-        if lights.len() > MAX_LIGHTS && !std::mem::replace(&mut self.warned_lights, true) {
-            log::warn!("{} lights; the shader takes {MAX_LIGHTS}, the rest are ignored", lights.len());
+        // Past the uniform's 16: global point and spot lights go to the light clusters (if this
+        // GPU has them); directional and scoped ones there have nowhere to go.
+        let extra: Vec<GpuLight> = if self.clusters.is_some() && lights.len() > MAX_LIGHTS {
+            scene_lights[MAX_LIGHTS..]
+                .iter()
+                .zip(&lights[MAX_LIGHTS..])
+                .filter(|(l, _)| {
+                    l.on && l.scope.is_none() && !matches!(l.kind, x3d_scene::LightKind::Directional { .. })
+                })
+                .map(|(_, g)| *g)
+                .take(crate::cluster::MAX_EXTRA)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let dropped = lights.len().saturating_sub(MAX_LIGHTS) - extra.len();
+        if dropped > 0 && !std::mem::replace(&mut self.warned_lights, true) {
+            log::warn!(
+                "{} lights; {} past the first {MAX_LIGHTS} are ignored{}",
+                lights.len(),
+                dropped,
+                if self.clusters.is_some() {
+                    " (only global point and spot lights, on, fit the light clusters)"
+                } else {
+                    " (this GPU has no clustered lighting)"
+                }
+            );
         }
+        let cluster_z = [near, far, (far / near.max(1e-6)).max(1.0001).ln(), 0.0];
+        let proj = glam::Mat4::from_translation(jitter.extend(0.0)) * camera.projection(aspect);
         let mut frame = FrameUniform {
-            view_proj: (glam::Mat4::from_translation(jitter.extend(0.0)) * camera.projection(aspect) * view)
-                .to_cols_array_2d(),
+            view_proj: (proj * view).to_cols_array_2d(),
             view: view.to_cols_array_2d(),
             camera_pos: camera.eye().extend(exposure).into(),
             params: [
@@ -1143,11 +1191,13 @@ impl Renderer {
             fog: self.fog.0,
             fog_color: self.fog.1,
             lights: [bytemuck::Zeroable::zeroed(); MAX_LIGHTS],
+            clusters: [crate::cluster::DIMS[0], crate::cluster::DIMS[1], crate::cluster::DIMS[2], extra.len() as u32],
+            cluster_z,
         };
         for (slot, light) in frame.lights.iter_mut().zip(&lights) {
             *slot = *light;
         }
-        stats.lights = frame.params[0];
+        stats.lights = frame.params[0] + frame.clusters[3];
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
 
         // --- 2. order the draws --------------------------------------------
@@ -1306,6 +1356,9 @@ impl Renderer {
             let timing = self.timer.as_mut().map_or((None, None), |t| t.span(timing::SHADOW));
             self.shadow.record(&mut encoder, &plan, &self.draw_bind_group, &casters, &timing);
             stats.shadow_passes = plan.passes.len() as u32;
+        }
+        if let Some(c) = &mut self.clusters {
+            c.record(&self.queue, &mut encoder, &extra, view, proj, near, far);
         }
         if gpu_culling && let Some(gc) = &self.gpu_cull {
             let timing = self.timer.as_mut().and_then(|t| t.compute(timing::CULL));
@@ -1680,19 +1733,21 @@ fn frame_group(
     shadow: &ShadowMaps,
     env_view: &wgpu::TextureView,
     env_sampler: &wgpu::Sampler,
+    clusters: Option<&crate::cluster::Clusters>,
 ) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("frame bind group"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&shadow.sun_array) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&shadow.sampler) },
-            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&shadow.local_array) },
-            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(env_view) },
-            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(env_sampler) },
-        ],
-    })
+    let mut entries = vec![
+        wgpu::BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&shadow.sun_array) },
+        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&shadow.sampler) },
+        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&shadow.local_array) },
+        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(env_view) },
+        wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(env_sampler) },
+    ];
+    if let Some(c) = clusters {
+        entries.push(wgpu::BindGroupEntry { binding: 6, resource: c.lights.as_entire_binding() });
+        entries.push(wgpu::BindGroupEntry { binding: 7, resource: c.grid.as_entire_binding() });
+    }
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("frame bind group"), layout, entries: &entries })
 }
 
 /// A cube texture (Rgba16Float) from per-mip, per-face half-float texels.
@@ -1764,6 +1819,7 @@ impl Renderer {
             &self.shadow,
             &self.env_view,
             &self.env_sampler,
+            self.clusters.as_ref(),
         );
     }
 }

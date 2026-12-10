@@ -32,7 +32,7 @@ see [below](#a-hard-one-giza-v21)) and the **animated, custom-shaded Gobbler 3**
 | Textures | **ImageTexture** (PNG/JPEG, mipmapped, 16× anisotropic), **PixelTexture** (grey, grey+alpha, RGB, RGBA; sharp blocks when magnified, as X_ITE draws it), Box faces map the picture upright in the X3D 4 slots: base/diffuse, normal (no tangents needed), metallicRoughness, occlusion, emissive; Appearance.texture |
 | Texture coordinates | TextureCoordinate (+ `texCoordIndex`), TextureCoordinateGenerator `COORD`, MultiTextureCoordinate (first set), X3D's default bounding-box mapping; TextureTransform, TextureTransform3D, TextureTransformMatrix3D |
 | Per-vertex | Coordinate, Color, ColorRGBA, Normal, `creaseAngle`, `ccw`, `solid`, `colorPerVertex`, `normalPerVertex`, index fields |
-| Lights | DirectionalLight, PointLight, SpotLight: X3D attenuation, radius, beam, and **scoping** (`global='false'` lights only light their own group); up to 16 |
+| Lights | DirectionalLight, PointLight, SpotLight: X3D attenuation, radius, beam, and **scoping** (`global='false'` lights only light their own group). 16 in the frame uniform (with shadows and scoping); with compute, any further global point and spot lights (up to 4096) go through **clustered lighting**: a 16 × 9 × 24 log-depth froxel grid built by a compute pass (`cluster.rs`, `scenes/12_many_lights.x3d` has 240). WebGL2 keeps the 16 |
 | Lines & points | IndexedLineSet, LineSet, PointSet drawn as screen-space quads, so **LineProperties `linewidthScaleFactor`** and **PointProperties** sizes work (and lines behind the camera clip cleanly) |
 | Animation | **TimeSensor**, Scalar / Position / Position2D / Color (HSV) / Orientation (slerp) interpolators, Integer & Boolean sequencers, BooleanFilter, BooleanToggle, Time / Boolean / Integer triggers, **TouchSensor** (clicks from `x3d-view behaviour`; no picking yet), **ROUTEs** into Transforms, Materials, Lights, Switches, TextureTransforms, shader fields and X3D 4 `visible`; Viewpoint `bindTime` |
 | Shaders | **ComposedShader** with GLSL ShaderParts (X_ITE's GLSL ES 300 dialect, inline CDATA, `data:` or files), translated to Vulkan GLSL and validated by **naga**; `field`s become a uniform block, plus X_ITE's built-ins (`x3d_ModelViewMatrix`, `x3d_Viewport`, …) and point sprites |
@@ -213,7 +213,7 @@ All three are **off by default**, so pictures still match X_ITE.
                                           ├─ one uniform buffer, a 512-byte slot per draw
                                           └─ TextureCache: decode, mipmap, upload once per file;
                                              one bind group per distinct texture set
-                      Renderer::render ──── frame uniform (camera + ≤ 16 lights)
+                      Renderer::render ──── frame uniform (camera + ≤ 16 lights) + light clusters
                                           └─ pick LOD levels → opaque draws, then transparent
                                              back-to-front; pipelines cached per
                                              (topology, blend, cull, wireframe, shader, hdr)
