@@ -807,6 +807,10 @@ pub struct Scene {
     pub animation: Animation,
     /// Coordinates that a CoordinateInterpolator reshapes, with the polygons to re-tessellate.
     pub morphs: Vec<Morph>,
+    /// HAnim skins (and displaced segments), posed into their morphs when their joints move.
+    pub skins: Vec<crate::hanim::Skin>,
+    /// HAnimMotions, played onto their joints by [`Scene::step_motions`].
+    pub motions: Vec<crate::hanim::Motion>,
     /// Scripts with Wasm code (project extension), run by a `ScriptHost`.
     pub scripts: Vec<ScriptDecl>,
     /// PROTO instance fields as an SAI client sees them: (instance DEF, field) →
@@ -963,6 +967,8 @@ impl Scene {
             switches: self.switches.len() as u32,
             shader_fields: self.shader_fields.len() as u32,
             morphs: self.morphs.len() as u32,
+            skins: self.skins.len() as u32,
+            motions: self.motions.len() as u32,
         };
         let shader_offset = self.shaders.len() as u32;
         // The child's root hangs under the Inline's node; its other nodes keep
@@ -982,6 +988,7 @@ impl Scene {
         self.switches.extend(child.switches.iter().copied());
         self.shader_fields.extend(child.shader_fields.iter().copied());
         self.morphs.extend(child.morphs.iter().cloned());
+        self.absorb_hanim(child, o.nodes, o.morphs);
         let label_offset = self.labels.len() as u32;
         self.labels.extend(child.labels.iter().cloned());
         self.draws.extend(child.draws.iter().map(|d| {

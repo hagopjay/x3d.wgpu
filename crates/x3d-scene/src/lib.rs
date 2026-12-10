@@ -36,6 +36,7 @@ pub mod fields;
 pub mod follow;
 pub mod geometry;
 pub mod geometry2d;
+pub mod hanim;
 pub mod interp;
 pub mod layering;
 pub mod multitex;

@@ -57,6 +57,8 @@ pub fn fields_of(nodes: &[AnimNode], node: u32) -> &'static [(&'static str, &'st
                 ("textBounds", "SFVec2f"),
                 ("lineBounds", "MFVec2f"),
             ],
+            Target::Displacer { .. } => &[("weight", "SFFloat")],
+            Target::Motion(_) => &[("enabled", "SFBool"), ("loop", "SFBool"), ("frameIndex", "SFInt32")],
             Target::Visible(_) | Target::Shader(_) => &[],
         },
         Some(AnimNode::Behaviour(Behaviour::TimeSensor { .. })) => &[
@@ -138,6 +140,18 @@ impl Scene {
                     let m = self.morphs.get(*m as usize)?;
                     let points = if m.points.is_empty() { m.polys.points.clone() } else { m.points.clone() };
                     Some(Field::List(List::Vec3(points)))
+                }
+                Target::Displacer { skin, index } if field == "weight" => {
+                    v(Value::Float(self.skins.get(*skin as usize)?.displacers.get(*index as usize)?.weight))
+                }
+                Target::Motion(m) => {
+                    let m = self.motions.get(*m as usize)?;
+                    match field {
+                        "enabled" => v(Value::Bool(m.enabled)),
+                        "loop" => v(Value::Bool(m.looping)),
+                        "frameIndex" => v(Value::Int(m.shown.unwrap_or(m.start_frame) as i32)),
+                        _ => None,
+                    }
                 }
                 Target::Text { layout, .. } => match field {
                     "string" => Some(Field::List(List::Str(layout.strings.clone()))),
