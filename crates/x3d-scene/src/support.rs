@@ -149,7 +149,8 @@ pub fn static_support(name: &str) -> Support {
         Support::Drawn
     } else if APPROXIMATED.contains(&name) {
         Support::Approximated
-    } else if SILENT.contains(&name) {
+    } else if SILENT.contains(&name) || name.starts_with("Metadata") {
+        // Metadata carries data, no picture (some of it is read: S8 `sync`, glTF material extensions).
         Support::Silent
     } else {
         Support::Skipped

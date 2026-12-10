@@ -53,11 +53,13 @@ struct Draw {
     texture_matrix: mat4x4f,    // X3D TextureTransform(3D/Matrix3D)
     diffuse: vec4f,             // rgb (diffuseColor or baseColor), a = 1 − transparency
     emissive: vec4f,            // rgb, w = material ambientIntensity
-    specular: vec4f,            // rgb, w = shininess (0..1)
+    specular: vec4f,            // rgb, w = shininess (0..1); PhysicalMaterial: specularColor, specularFactor
     pbr: vec4f,                 // metallic, roughness, occlusionStrength, normalScale
     flags: vec4u,               // x = unlit, y = vertex colours, z = 1 for PhysicalMaterial, w = texture bits
     light_mask: vec4u,          // x: bit i = scene light i reaches this draw (X3D light scoping)
     line: vec4f,                // x: line width / point size in pixels
+    khr: vec4f,                 // PhysicalMaterial: ior, clearcoat, clearcoat roughness, 0
+    sheen: vec4f,               // KHR_materials_sheen: colour, roughness
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -402,37 +404,127 @@ fn shade_classic(p: vec3f, n: vec3f, base: vec3f, emissive: vec3f, specular: vec
 // A light of intensity i gives irradiance i·N·L — that is what X_ITE does
 // (measured: baseColor 0.8 under a DirectionalLight of 0.3 → 78/255).
 
-// One light through the BRDF (plus its X3D ambient term); `shadow` is how much of it is unblocked.
-fn pbr_light(light: Light, p: vec3f, n: vec3f, v: vec3f, n_dot_v: f32, f0: vec3f, diffuse_color: vec3f,
-             a2: f32, ao: f32, shadow: f32) -> vec3f {
-    let s = sample_light(light, p);
-    if s.reach <= 0.0 { return vec3f(0.0); }
-    let radiance = light.color_intensity.rgb * light.color_intensity.w * s.reach * shadow;
-    let ambient = light.direction_ambient.w * light.color_intensity.rgb * diffuse_color * ao * s.reach;
-    let n_dot_l = max(dot(n, s.l), 0.0);
-    if n_dot_l <= 0.0 { return ambient; }
-    let h = normalize(s.l + v);
-    let n_dot_h = max(dot(n, h), 0.0);
-    let v_dot_h = max(dot(v, h), 0.0);
+// 🎨 glTF material extensions layer on the base like this (glTF 2.0 + KHR_materials_*):
+//   coat ∘ (sheen ∘ base): base = diffuse + GGX specular, with F0 from `ior` and KHR_materials_specular;
+//   sheen adds a Charlie-distribution rim and dims the base by its albedo; a clearcoat adds a second GGX
+//   lobe (ior 1.5) on the geometric normal and dims everything under it by its Fresnel.
+// With the defaults (ior 1.5, specular 1, no coat, no sheen) this is plain metallic-roughness.
+struct Surface {
+    n: vec3f,
+    v: vec3f,
+    n_dot_v: f32,
+    roughness: f32,
+    f0: vec3f,
+    f90: f32,
+    diffuse_color: vec3f,
+    a2: f32,
+    coat: f32,
+    coat_roughness: f32,
+    coat_a2: f32,
+    sheen: vec3f,
+    sheen_roughness: f32,
+    // 1 − max(sheen colour) × directional albedo of the sheen lobe.
+    sheen_scale: f32,
+}
+
+fn pow5(x: f32) -> f32 { let x2 = x * x; return x2 * x2 * x; }
+
+// GGX D × height-correlated Smith V.
+fn ggx_dv(a2: f32, n_dot_h: f32, n_dot_l: f32, n_dot_v: f32) -> f32 {
     let dd = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
     let d = a2 / (PI * dd * dd);
     let vis = 0.5 / (n_dot_l * sqrt(n_dot_v * n_dot_v * (1.0 - a2) + a2)
                    + n_dot_v * sqrt(n_dot_l * n_dot_l * (1.0 - a2) + a2));
-    let f = f0 + (1.0 - f0) * pow(1.0 - v_dot_h, 5.0);
-    return ambient + ((1.0 - f) * diffuse_color / PI + d * vis * f) * radiance * n_dot_l;
+    return d * vis;
+}
+
+// Charlie sheen distribution (Estevez & Kulla 2017) with Neubelt's visibility.
+fn sheen_dv(roughness: f32, n_dot_h: f32, n_dot_l: f32, n_dot_v: f32) -> f32 {
+    let inv = 1.0 / max(roughness * roughness, 0.005);
+    let sin2 = max(1.0 - n_dot_h * n_dot_h, 0.0);
+    let d = (2.0 + inv) * pow(sin2, inv * 0.5) / (2.0 * PI);
+    return d / (4.0 * (n_dot_l + n_dot_v - n_dot_l * n_dot_v));
+}
+
+// Directional albedo of the sheen lobe (white sheen), integrated numerically: rows roughness 0..1,
+// columns N·V 0..1, 8 steps each (tools: see the KHR materials PR).
+const SHEEN_E = array<f32, 64>(
+    1.000, 0.316, 0.014, 0.000, 0.000, 0.000, 0.000, 0.000,
+    1.000, 0.646, 0.170, 0.037, 0.006, 0.001, 0.000, 0.000,
+    1.000, 0.667, 0.353, 0.182, 0.086, 0.035, 0.010, 0.001,
+    0.929, 0.597, 0.392, 0.257, 0.163, 0.095, 0.048, 0.016,
+    0.770, 0.542, 0.394, 0.289, 0.209, 0.144, 0.092, 0.049,
+    0.681, 0.504, 0.388, 0.303, 0.236, 0.179, 0.129, 0.085,
+    0.625, 0.478, 0.381, 0.310, 0.252, 0.202, 0.158, 0.116,
+    0.588, 0.460, 0.376, 0.314, 0.263, 0.219, 0.179, 0.141,
+);
+
+fn sheen_albedo(n_dot_v: f32, roughness: f32) -> f32 {
+    let x = clamp(n_dot_v, 0.0, 1.0) * 7.0;
+    let y = clamp(roughness, 0.0, 1.0) * 7.0;
+    let x0 = min(u32(x), 6u);
+    let y0 = min(u32(y), 6u);
+    let fx = x - f32(x0);
+    let fy = y - f32(y0);
+    let a = mix(SHEEN_E[y0 * 8u + x0], SHEEN_E[y0 * 8u + x0 + 1u], fx);
+    let b = mix(SHEEN_E[(y0 + 1u) * 8u + x0], SHEEN_E[(y0 + 1u) * 8u + x0 + 1u], fx);
+    return mix(a, b, fy);
+}
+
+// One light through the BRDF (plus its X3D ambient term); `shadow` is how much of it is unblocked.
+fn pbr_light(light: Light, p: vec3f, s: Surface, ao: f32, shadow: f32) -> vec3f {
+    let sl = sample_light(light, p);
+    if sl.reach <= 0.0 { return vec3f(0.0); }
+    let radiance = light.color_intensity.rgb * light.color_intensity.w * sl.reach * shadow;
+    let coat_v = s.coat * (0.04 + 0.96 * pow5(1.0 - s.n_dot_v));
+    let ambient = light.direction_ambient.w * light.color_intensity.rgb * s.diffuse_color * ao * sl.reach
+                * s.sheen_scale * (1.0 - coat_v);
+    let n_dot_l = max(dot(s.n, sl.l), 0.0);
+    if n_dot_l <= 0.0 { return ambient; }
+    let h = normalize(sl.l + s.v);
+    let n_dot_h = max(dot(s.n, h), 0.0);
+    let v_dot_h = max(dot(s.v, h), 0.0);
+    let fw = pow5(1.0 - v_dot_h);
+    let f = s.f0 + (vec3f(s.f90) - s.f0) * fw;
+    var brdf = (1.0 - f) * s.diffuse_color / PI + ggx_dv(s.a2, n_dot_h, n_dot_l, s.n_dot_v) * f;
+    if s.sheen_scale < 1.0 || any(s.sheen > vec3f(0.0)) {
+        brdf = brdf * s.sheen_scale + s.sheen * sheen_dv(s.sheen_roughness, n_dot_h, n_dot_l, s.n_dot_v);
+    }
+    if s.coat > 0.0 {
+        let fc = s.coat * (0.04 + 0.96 * fw);
+        brdf = brdf * (1.0 - fc) + fc * ggx_dv(s.coat_a2, n_dot_h, n_dot_l, s.n_dot_v);
+    }
+    return ambient + brdf * radiance * n_dot_l;
 }
 
 fn shade_pbr(p: vec3f, n: vec3f, base: vec3f, metallic: f32, roughness: f32, ao: f32, emissive: vec3f) -> vec3f {
-    let v = normalize(frame.camera_pos.xyz - p);
-    let n_dot_v = max(dot(n, v), 1e-4);
-    let f0 = mix(vec3f(0.04), base, metallic);
-    let diffuse_color = base * (1.0 - metallic);
+    var s: Surface;
+    s.n = n;
+    s.v = normalize(frame.camera_pos.xyz - p);
+    s.n_dot_v = max(dot(n, s.v), 1e-4);
+    s.roughness = roughness;
+    // KHR_materials_ior and _specular: the dielectric F0 and F90; metals keep their colour.
+    let ior = draw.khr.x;
+    let r0 = (ior - 1.0) / (ior + 1.0);
+    let spec = draw.specular.w;
+    let dielectric_f0 = min(vec3f(r0 * r0) * draw.specular.rgb, vec3f(1.0)) * spec;
+    s.f0 = mix(dielectric_f0, base, metallic);
+    s.f90 = mix(spec, 1.0, metallic);
+    s.diffuse_color = base * (1.0 - metallic);
     let a = max(roughness * roughness, 0.002);
-    let a2 = a * a;
+    s.a2 = a * a;
+    s.coat = draw.khr.y;
+    s.coat_roughness = draw.khr.z;
+    let ca = max(s.coat_roughness * s.coat_roughness, 0.002);
+    s.coat_a2 = ca * ca;
+    s.sheen = draw.sheen.rgb;
+    s.sheen_roughness = draw.sheen.w;
+    s.sheen_scale = 1.0 - max(max(s.sheen.r, s.sheen.g), s.sheen.b) * sheen_albedo(s.n_dot_v, s.sheen_roughness);
+
     var sum = vec3f(0.0);
     for (var i = 0u; i < frame.params.x; i++) {
         if !light_reaches(i) { continue; }
-        sum += pbr_light(frame.lights[i], p, n, v, n_dot_v, f0, diffuse_color, a2, ao, unshadowed(i, p, n));
+        sum += pbr_light(frame.lights[i], p, s, ao, unshadowed(i, p, n));
     }
     // #cluster
     if frame.clusters.w > 0u {
@@ -440,14 +532,16 @@ fn shade_pbr(p: vec3f, n: vec3f, base: vec3f, metallic: f32, roughness: f32, ao:
         let count = min(light_grid[start], CLUSTER_MAX);
         for (var k = 0u; k < count; k++) {
             let light = extra_lights[light_grid[start + 1u + k]];
-            sum += pbr_light(light, p, n, v, n_dot_v, f0, diffuse_color, a2, ao, 1.0);
+            sum += pbr_light(light, p, s, ao, 1.0);
         }
     }
     // #end
     if frame.env.x > 0.0 {
-        sum += environment(n, v, n_dot_v, f0, diffuse_color, roughness, ao);
+        sum += environment(s, ao);
     }
-    return emissive + sum;
+    // The coat dims the emission under it too (glTF: emission is part of the base layer).
+    let coat_v = s.coat * (0.04 + 0.96 * pow5(1.0 - s.n_dot_v));
+    return emissive * (1.0 - coat_v) + sum;
 }
 
 // --- EnvironmentLight (image-based lighting, see environment.rs) ------------
@@ -471,30 +565,42 @@ fn env_brdf(roughness: f32, n_dot_v: f32) -> vec2f {
     return vec2f(-1.04, 1.04) * a004 + r.zw;
 }
 
-fn environment(n: vec3f, v: vec3f, n_dot_v: f32, f0: vec3f, diffuse_color: vec3f, roughness: f32, ao: f32) -> vec3f {
+fn environment(s: Surface, ao: f32) -> vec3f {
     let to_env = mat3x3f(frame.env_rotation[0].xyz, frame.env_rotation[1].xyz, frame.env_rotation[2].xyz);
-    let irradiance = max(sh_irradiance(to_env * n), vec3f(0.0));
-    let r = to_env * reflect(-v, n);
-    let lod = roughness * (frame.env.y - 1.0);
+    let irradiance = max(sh_irradiance(to_env * s.n), vec3f(0.0));
+    let r = to_env * reflect(-s.v, s.n);
+    let lod = s.roughness * (frame.env.y - 1.0);
     let prefiltered = textureSampleLevel(env_cube, env_sampler, r, lod).rgb;
-    let ab = env_brdf(roughness, n_dot_v);
-    let fss_ess = f0 * ab.x + ab.y; // single-scattering specular
+    let ab = env_brdf(s.roughness, s.n_dot_v);
+    let fss_ess = s.f0 * ab.x + s.f90 * ab.y; // single-scattering specular
     let e = irradiance / PI;        // cosine-weighted mean radiance
     let model = u32(frame.env.z);
+    var base: vec3f;
     if model == 2u {
         // 🎨 Multiple scattering (Fdez-Agüera 2019): light a single GGX bounce
         // loses (1 − Ess) reappears, tinted by the average Fresnel. A white
         // metal in a white furnace then stays white at every roughness.
         let ess = ab.x + ab.y;
         let ems = 1.0 - ess;
-        let f_avg = f0 + (vec3f(1.0) - f0) / 21.0;
+        let f_avg = s.f0 + (vec3f(1.0) - s.f0) / 21.0;
         let fms_ems = fss_ess * f_avg / (vec3f(1.0) - ems * f_avg) * ems;
-        let kd = diffuse_color * (vec3f(1.0) - fss_ess - fms_ems);
-        return frame.env_color.rgb * ao * (fss_ess * prefiltered + (fms_ems + kd) * e);
+        let kd = s.diffuse_color * (vec3f(1.0) - fss_ess - fms_ems);
+        base = fss_ess * prefiltered + (fms_ems + kd) * e;
+    } else {
+        // 1: energy split (diffuse gets what specular didn't); 0: plain sum.
+        let kd = select(vec3f(1.0), vec3f(1.0) - fss_ess, model == 1u);
+        base = s.diffuse_color * kd * e + prefiltered * fss_ess;
     }
-    // 1: energy split (diffuse gets what specular didn't); 0: plain sum.
-    let kd = select(vec3f(1.0), vec3f(1.0) - fss_ess, model == 1u);
-    return frame.env_color.rgb * ao * (diffuse_color * kd * e + prefiltered * fss_ess);
+    // Sheen: the lobe's albedo times the incoming light (a rough, wide lobe: irradiance stands in for it).
+    base = base * s.sheen_scale + s.sheen * sheen_albedo(s.n_dot_v, s.sheen_roughness) * e;
+    if s.coat > 0.0 {
+        let coat_ab = env_brdf(s.coat_roughness, s.n_dot_v);
+        let coat_f = 0.04 * coat_ab.x + coat_ab.y;
+        let coat_pre = textureSampleLevel(env_cube, env_sampler, r, s.coat_roughness * (frame.env.y - 1.0)).rgb;
+        let coat_v = s.coat * (0.04 + 0.96 * pow5(1.0 - s.n_dot_v));
+        base = base * (1.0 - coat_v) + s.coat * coat_f * coat_pre;
+    }
+    return frame.env_color.rgb * ao * base;
 }
 
 // 🎨 Normal mapping *without* precomputed tangents: rebuild the tangent

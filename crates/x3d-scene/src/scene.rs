@@ -242,13 +242,44 @@ impl Textures {
     }
 }
 
-/// PhysicalMaterial's metallic-roughness parameters.
+/// PhysicalMaterial's metallic-roughness parameters, and the glTF material extensions layered on them
+/// (`KHR_materials_ior`, `_specular`, `_clearcoat`, `_sheen`; see [`crate::parse`] for how a scene sets them).
+/// The defaults are glTF's: with them the surface is plain metallic-roughness.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pbr {
     pub metallic: f32,
     pub roughness: f32,
     pub occlusion_strength: f32,
     pub normal_scale: f32,
+    /// Index of refraction of the dielectric part (1.5: F0 = 0.04).
+    pub ior: f32,
+    /// KHR_materials_specular: how strong the dielectric reflection is (`specularFactor`), and its F0 tint.
+    pub specular: f32,
+    pub specular_color: Vec3,
+    /// KHR_materials_clearcoat: a clear dielectric (ior 1.5) layer on top.
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
+    /// KHR_materials_sheen: a cloth-like rim (Charlie distribution) under the clearcoat, over the base.
+    pub sheen_color: Vec3,
+    pub sheen_roughness: f32,
+}
+
+impl Default for Pbr {
+    fn default() -> Self {
+        Self {
+            metallic: 1.0,
+            roughness: 1.0,
+            occlusion_strength: 1.0,
+            normal_scale: 1.0,
+            ior: 1.5,
+            specular: 1.0,
+            specular_color: Vec3::ONE,
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.0,
+            sheen_color: Vec3::ZERO,
+            sheen_roughness: 0.0,
+        }
+    }
 }
 
 /// How a surface is lit, and with what.

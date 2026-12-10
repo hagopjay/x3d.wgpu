@@ -28,7 +28,7 @@ see [below](#a-hard-one-giza-v21)) and the **animated, custom-shaded Gobbler 3**
 | Grouping | Transform, Group, StaticGroup, Switch, **LOD** (per frame, by camera distance), Collision, Anchor, CAD*, X3D 4 `visible` (Billboard approximated) |
 | Files | **Inline** (relative urls, nested, cached, cycle-safe; `load='false'` honoured unless `--load-all-inlines`) |
 | Geometry | Box, Sphere, Cylinder, Cone, IndexedFaceSet, (Indexed)TriangleSet / FanSet / StripSet, (Indexed)QuadSet, ElevationGrid, IndexedLineSet, LineSet, PointSet |
-| Appearance | Material (Blinn-Phong), **PhysicalMaterial (GGX metallic-roughness)**, UnlitMaterial, TwoSidedMaterial (front) |
+| Appearance | Material (Blinn-Phong), **PhysicalMaterial (GGX metallic-roughness, plus the glTF extensions `KHR_materials_ior`, `_specular`, `_clearcoat`, `_sheen` and `_emissive_strength` carried as MetadataSets, see `scenes/15_khr_materials.x3d`)**, UnlitMaterial, TwoSidedMaterial (front) |
 | Textures | **ImageTexture** (PNG/JPEG, mipmapped, 16× anisotropic), **PixelTexture** (grey, grey+alpha, RGB, RGBA; sharp blocks when magnified, as X_ITE draws it), Box faces map the picture upright in the X3D 4 slots: base/diffuse, normal (no tangents needed), metallicRoughness, occlusion, emissive; Appearance.texture |
 | Texture coordinates | TextureCoordinate (+ `texCoordIndex`), TextureCoordinateGenerator `COORD`, MultiTextureCoordinate (first set), X3D's default bounding-box mapping; TextureTransform, TextureTransform3D, TextureTransformMatrix3D |
 | Per-vertex | Coordinate, Color, ColorRGBA, Normal, `creaseAngle`, `ccw`, `solid`, `colorPerVertex`, `normalPerVertex`, index fields |

@@ -1552,15 +1552,70 @@ impl<'a, 'i> Loader<'a, 'i> {
                 out.diffuse = m.field_or("baseColor", Vec3::ONE)?;
                 out.emissive = m.field_or("emissiveColor", Vec3::ZERO)?;
                 out.transparency = m.field_or("transparency", 0.0)?;
-                out.pbr = Some(Pbr {
+                let mut pbr = Pbr {
                     metallic: m.field_or("metallic", 1.0)?,
                     roughness: m.field_or("roughness", 1.0)?,
                     occlusion_strength: m.field_or("occlusionStrength", 1.0)?,
                     normal_scale: m.field_or("normalScale", 1.0)?,
-                });
+                    ..Pbr::default()
+                };
+                out.emissive *= self.khr_materials(m, &mut pbr);
+                out.pbr = Some(pbr);
             }
         }
         Ok(out)
+    }
+
+    /// glTF material extensions on a PhysicalMaterial (a project extension; X3D 4.0 has no fields for them).
+    /// They ride in standard metadata, shaped like the glTF JSON: a `MetadataSet` named after the extension
+    /// holding a `MetadataFloat` per property, anywhere in the material's metadata:
+    ///
+    /// ```xml
+    /// <PhysicalMaterial baseColor='0.6 0 0' metallic='0' roughness='0.5'>
+    ///   <MetadataSet containerField='metadata' name='KHR_materials_clearcoat'>
+    ///     <MetadataFloat containerField='value' name='clearcoatFactor' value='1'/>
+    ///   </MetadataSet>
+    /// </PhysicalMaterial>
+    /// ```
+    ///
+    /// Read: `KHR_materials_ior` (ior), `_specular` (specularFactor, specularColorFactor), `_clearcoat`
+    /// (clearcoatFactor, clearcoatRoughnessFactor), `_sheen` (sheenColorFactor, sheenRoughnessFactor) and
+    /// `_emissive_strength` (emissiveStrength, returned: it scales the emissive colour). Other extensions are
+    /// reported unsupported.
+    fn khr_materials(&mut self, m: Node<'a, 'i>, pbr: &mut Pbr) -> f32 {
+        let mut emissive_strength = 1.0;
+        let sets: Vec<_> = m
+            .descendants()
+            .filter(|d| d.has_tag_name("MetadataSet"))
+            .filter_map(|d| Some((d, d.attribute("name")?.strip_prefix("KHR_materials_")?)))
+            .collect();
+        for (set, ext) in sets {
+            let floats = |name: &str| -> Option<Vec<f32>> {
+                let f =
+                    set.children().find(|c| c.has_tag_name("MetadataFloat") && c.attribute("name") == Some(name))?;
+                f.field_or::<Vec<f32>>("value", Vec::new()).ok().filter(|v| !v.is_empty())
+            };
+            let one = |name: &str| floats(name).map(|v| v[0]);
+            let rgb = |name: &str| floats(name).filter(|v| v.len() >= 3).map(|v| Vec3::new(v[0], v[1], v[2]));
+            match ext {
+                "ior" => pbr.ior = one("ior").unwrap_or(1.5).max(1.0),
+                "specular" => {
+                    pbr.specular = one("specularFactor").unwrap_or(1.0).clamp(0.0, 1.0);
+                    pbr.specular_color = rgb("specularColorFactor").unwrap_or(Vec3::ONE).max(Vec3::ZERO);
+                }
+                "clearcoat" => {
+                    pbr.clearcoat = one("clearcoatFactor").unwrap_or(0.0).clamp(0.0, 1.0);
+                    pbr.clearcoat_roughness = one("clearcoatRoughnessFactor").unwrap_or(0.0).clamp(0.0, 1.0);
+                }
+                "sheen" => {
+                    pbr.sheen_color = rgb("sheenColorFactor").unwrap_or(Vec3::ZERO).clamp(Vec3::ZERO, Vec3::ONE);
+                    pbr.sheen_roughness = one("sheenRoughnessFactor").unwrap_or(0.0).clamp(0.0, 1.0);
+                }
+                "emissive_strength" => emissive_strength = one("emissiveStrength").unwrap_or(1.0).max(0.0),
+                other => self.scene.report.unsupported(&format!("PhysicalMaterial KHR_materials_{other}")),
+            }
+        }
+        emissive_strength
     }
 
     /// X3D 4 puts textures *inside* the material, each named by its
