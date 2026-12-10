@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Full" version="4.0">
+  <head><meta name="description" content="Layering and Layout. Layer 0 is a small courtyard with a label in ScreenFontStyle that stays 18 points tall however far you walk. Layer 1 has its own camera and Viewport: an inset in the lower right corner showing a turning knot of boxes from above, over whatever is behind it. Layer 2 is a LayoutLayer heads-up display: a title panel pinned to the top left corner 12 pixels from the edges, and a bar along the bottom that is always 40 % of the window wide and 10 pixels tall."/></head>
+  <Scene>
+    <Viewpoint position="0 2 9" orientation="1 0 0 -0.15" description="Courtyard"/>
+    <Background skyColor="0.3 0.45 0.7 0.8 0.85 0.9" skyAngle="1.5708" groundColor="0.3 0.27 0.22 0.5 0.45 0.38" groundAngle="1.5708"/>
+    <DirectionalLight direction="-0.4 -1 -0.5" intensity="0.9"/>
+
+    <!-- Layer 0: the scene outside the LayerSet. -->
+    <Transform translation="0 -0.01 0">
+      <Shape><Appearance><Material diffuseColor="0.45 0.5 0.4"/></Appearance><Box size="14 0.02 12"/></Shape>
+    </Transform>
+    <Transform translation="-2 0.75 0">
+      <Shape><Appearance><Material diffuseColor="0.8 0.3 0.25"/></Appearance><Cylinder radius="0.6" height="1.5"/></Shape>
+      <Transform translation="0 1.3 0">
+        <Shape>
+          <Appearance><UnlitMaterial emissiveColor="1 1 1"/></Appearance>
+          <Text string='"red tower"'><ScreenFontStyle pointSize="18" family='"SANS"' justify='"MIDDLE" "MIDDLE"'/></Text>
+        </Shape>
+      </Transform>
+    </Transform>
+    <Transform translation="2 0.6 -1.5">
+      <Shape><Appearance><Material diffuseColor="0.3 0.5 0.85"/></Appearance><Sphere radius="0.6"/></Shape>
+    </Transform>
+
+    <LayerSet order="0 1 2">
+      <!-- Layer 1: an inset with its own camera, looking down at a turning knot. -->
+      <Layer DEF="Inset">
+        <Viewport containerField="viewport" clipBoundary="0.68 0.98 0.04 0.38"/>
+        <Viewpoint position="0 6 0.01" orientation="1 0 0 -1.5691" fieldOfView="0.7"/>
+        <DirectionalLight direction="0 -1 -0.3" global="true"/>
+        <Shape>
+          <Appearance><UnlitMaterial emissiveColor="0.12 0.12 0.16"/></Appearance>
+          <Box size="4 0.02 4"/>
+        </Shape>
+        <Transform DEF="Knot">
+          <Shape><Appearance><Material diffuseColor="0.95 0.75 0.2"/></Appearance><Box size="2 0.3 0.3"/></Shape>
+          <Shape><Appearance><Material diffuseColor="0.3 0.85 0.45"/></Appearance><Box size="0.3 0.3 2"/></Shape>
+        </Transform>
+      </Layer>
+
+      <!-- Layer 2: a heads-up display laid out in the window. -->
+      <LayoutLayer>
+        <LayoutGroup>
+          <Layout containerField="layout" align='"LEFT" "TOP"' offset="12 -12" offsetUnits='"PIXEL" "PIXEL"'
+                  size="260 64" sizeUnits='"PIXEL" "PIXEL"' scaleMode='"PIXEL" "PIXEL"'/>
+          <Shape>
+            <Appearance><UnlitMaterial emissiveColor="0.08 0.1 0.14" transparency="0.2"/></Appearance>
+            <Rectangle2D size="260 64"/>
+          </Shape>
+          <Transform translation="-118 4 1">
+            <Shape>
+              <Appearance><UnlitMaterial emissiveColor="1 0.9 0.6"/></Appearance>
+              <Text string='"Layers and Layout"'><FontStyle size="22" family='"SANS"' style="BOLD"/></Text>
+            </Shape>
+          </Transform>
+          <Transform translation="-118 -20 1">
+            <Shape>
+              <Appearance><UnlitMaterial emissiveColor="0.75 0.8 0.9"/></Appearance>
+              <Text string='"a LayoutLayer, in pixels"'><FontStyle size="14" family='"SANS"'/></Text>
+            </Shape>
+          </Transform>
+        </LayoutGroup>
+        <LayoutGroup>
+          <Layout containerField="layout" align='"CENTER" "BOTTOM"' offset="0 16" offsetUnits='"WORLD" "PIXEL"'
+                  size="0.4 10" sizeUnits='"FRACTION" "PIXEL"' scaleMode='"FRACTION" "FRACTION"'/>
+          <Shape>
+            <Appearance><UnlitMaterial emissiveColor="0.95 0.45 0.3"/></Appearance>
+            <Rectangle2D size="1 1"/>
+          </Shape>
+        </LayoutGroup>
+      </LayoutLayer>
+    </LayerSet>
+
+    <TimeSensor DEF="Clock" cycleInterval="8" loop="true"/>
+    <OrientationInterpolator DEF="Turn" key="0 0.5 1" keyValue="0 1 0 0 0 1 0 3.1416 0 1 0 6.2832"/>
+    <ROUTE fromNode="Clock" fromField="fraction_changed" toNode="Turn" toField="set_fraction"/>
+    <ROUTE fromNode="Turn" fromField="value_changed" toNode="Knot" toField="rotation"/>
+  </Scene>
+</X3D>

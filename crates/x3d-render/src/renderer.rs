@@ -311,6 +311,8 @@ struct DrawItem {
     light_mask: u32,
     /// Bit i: ClipPlane i cuts this draw.
     clip_mask: u32,
+    /// Its X3D layer (0 outside a LayerSet).
+    layer: u32,
     transparent: bool,
     center: Vec3,
     /// Bounding-sphere radius (world), for frustum culling.
@@ -431,6 +433,9 @@ pub struct Renderer {
     scene_headlight: bool,
     /// The scene's ClipPlanes in world space (see [`FrameUniform::clip_planes`]).
     clip_world: [[f32; 4]; crate::uniforms::MAX_CLIP_PLANES],
+    /// X3D layers (empty without a LayerSet) and which are drawn, back to front.
+    layers: Vec<x3d_scene::layering::Layer>,
+    layer_order: Vec<u32>,
     targets: Option<Targets>,
     warned_lights: bool,
 }
@@ -619,6 +624,8 @@ impl Renderer {
             sky: None,
             scene_headlight: true,
             clip_world: [[0.0; 4]; crate::uniforms::MAX_CLIP_PLANES],
+            layers: Vec::new(),
+            layer_order: Vec::new(),
             targets: None,
             post: None,
             temporal: None,
@@ -682,6 +689,11 @@ impl Renderer {
         self.shader_sources.clone_from(&scene.shaders);
         self.shader_fields.clone_from(&scene.shader_fields);
         self.bounds = scene.bounds();
+        self.layers.clone_from(&scene.layers);
+        self.layer_order = scene.drawn_layers();
+        if self.layers.len() > crate::uniforms::MAX_LAYERS {
+            log::warn!("{} layers: only the first {} are drawn", self.layers.len(), crate::uniforms::MAX_LAYERS);
+        }
         let mut slots: Vec<u32> = Vec::new();
         self.textures.set_background(&scene.background);
         if scene.clip_planes.len() > crate::uniforms::MAX_CLIP_PLANES {
@@ -725,12 +737,10 @@ impl Renderer {
                 self.materials.len() - 1
             });
             // 🦀 `fold` builds the bit mask: bit i = scene light i reaches this draw.
-            let light_mask = scene
-                .lights
-                .iter()
-                .take(32)
-                .enumerate()
-                .fold(0u32, |mask, (i, l)| if l.reaches(&draw.scopes) { mask | 1 << i } else { mask });
+            let light_mask = scene.lights.iter().take(32).enumerate().fold(0u32, |mask, (i, l)| {
+                // A light lights its own layer only.
+                if l.layer == draw.layer && l.reaches(&draw.scopes) { mask | 1 << i } else { mask }
+            });
             let clip_mask = draw
                 .clips
                 .iter()
@@ -772,6 +782,7 @@ impl Renderer {
                 texture_alpha,
                 light_mask,
                 clip_mask,
+                layer: draw.layer,
                 transparent: false,
                 center: Vec3::ZERO,
                 radius: 0.0,
@@ -945,6 +956,7 @@ impl Renderer {
             let mut uniform = uniform;
             uniform.line[1] = (draw.label + 1) as f32; // the ObjectId view's colour (exact below 2^24)
             uniform.light_mask[1] = item.clip_mask;
+            uniform.light_mask[2] = item.layer;
             bytes[at..at + size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&uniform));
             // X_ITE's rule: blended if the material is transparent, the base
             // texture has alpha, or the colours come from a ColorRGBA node.
@@ -952,6 +964,10 @@ impl Renderer {
             let bounds = draw.world_bounds();
             item.center = bounds.center();
             item.radius = if bounds.is_empty() { 0.0 } else { bounds.size().length() * 0.5 };
+            // Other layers have cameras of their own: never culled by this one's frustum.
+            if item.layer != 0 {
+                item.radius = 1e18;
+            }
             item.model = draw.transform;
         }
         self.queue.write_buffer(&self.draw_buffer, 0, &bytes);
@@ -1185,7 +1201,9 @@ impl Renderer {
                 .iter()
                 .zip(&lights[MAX_LIGHTS..])
                 .filter(|(l, _)| {
-                    l.on && l.scope.is_none() && !matches!(l.kind, x3d_scene::LightKind::Directional { .. })
+                    l.on && l.scope.is_none()
+                        && l.layer == 0
+                        && !matches!(l.kind, x3d_scene::LightKind::Directional { .. })
                 })
                 .map(|(_, g)| *g)
                 .take(crate::cluster::MAX_EXTRA)
@@ -1258,6 +1276,7 @@ impl Renderer {
             clusters: [crate::cluster::DIMS[0], crate::cluster::DIMS[1], crate::cluster::DIMS[2], extra.len() as u32],
             cluster_z,
             clip_planes: self.clip_world,
+            layers: self.gpu_layers(camera, proj, view, aspect, jitter),
         };
         for (slot, light) in frame.lights.iter_mut().zip(&lights) {
             *slot = *light;
@@ -1289,7 +1308,8 @@ impl Renderer {
             // X3D LOD: draw only the level the camera's distance picks.
             // …and only the chosen child of each animated Switch.
             let switched_on = self.guards[d.guard].iter().all(|g| self.switches[g.switch as usize] == g.child as i32);
-            shown && switched_on && self.lods[d.lod].iter().all(|t| t.active(eye))
+            let drawn = self.layer_rank(d.layer).is_some();
+            shown && drawn && switched_on && self.lods[d.lod].iter().all(|t| t.active(eye))
         };
         let mut culled = 0;
         let (mut transparent, mut opaque): (Vec<DrawItem>, Vec<DrawItem>) = self
@@ -1298,7 +1318,7 @@ impl Renderer {
             .filter(selected)
             .filter(|d| {
                 // 🎨 CPU frustum culling: a bounding sphere entirely outside the view.
-                let keep = !cpu_culling || cull::sphere_visible(&planes, d.center, d.radius);
+                let keep = !cpu_culling || d.layer != 0 || cull::sphere_visible(&planes, d.center, d.radius);
                 culled += u32::from(!keep);
                 keep
             })
@@ -1319,7 +1339,7 @@ impl Renderer {
                 .draws
                 .iter()
                 .filter(selected)
-                .filter(|d| !d.transparent && !encloses(d))
+                .filter(|d| !d.transparent && d.layer == 0 && !encloses(d))
                 .map(|d| (d.offset, d.first, d.mesh))
                 .collect();
             c.sort_unstable();
@@ -1327,7 +1347,16 @@ impl Renderer {
         };
         // Back to front: farthest first. `total_cmp` sorts floats without
         // panicking on NaN (f32 is only `PartialOrd`).
-        transparent.sort_by(|a, b| b.center.distance_squared(eye).total_cmp(&a.center.distance_squared(eye)));
+        // Layer by layer, back to front (another layer's eye is its own camera's).
+        let eye_of = |d: &DrawItem| match self.layers.get(d.layer as usize).and_then(x3d_scene::layering::Layer::eye) {
+            Some(e) if d.layer != 0 => e,
+            _ => eye,
+        };
+        transparent.sort_by(|a, b| {
+            self.layer_rank(a.layer)
+                .cmp(&self.layer_rank(b.layer))
+                .then_with(|| b.center.distance_squared(eye_of(b)).total_cmp(&a.center.distance_squared(eye_of(a))))
+        });
         let ordered: Vec<(DrawItem, PipelineKey)> =
             opaque.into_iter().chain(transparent).map(|d| (d, key_for(&d, &self.meshes))).collect();
 
@@ -1630,6 +1659,55 @@ impl Renderer {
         }
         stats.cpu_ms = started.elapsed().as_secs_f32() * 1000.0;
         stats
+    }
+
+    /// Where layer `i` is drawn among the layers, back (0) to front; `None` when it is not drawn.
+    fn layer_rank(&self, i: u32) -> Option<usize> {
+        if self.layers.is_empty() {
+            return (i == 0).then_some(0);
+        }
+        self.layer_order.iter().filter(|&&l| (l as usize) < crate::uniforms::MAX_LAYERS).position(|&l| l == i)
+    }
+
+    /// Each layer's camera, viewport and depth slice for this frame. The layer drawn first keeps
+    /// almost the whole depth range; each later one gets a thin slice in front of the ones before.
+    fn gpu_layers(
+        &self,
+        camera: &OrbitCamera,
+        proj: glam::Mat4,
+        view: glam::Mat4,
+        aspect: f32,
+        jitter: glam::Vec2,
+    ) -> [crate::uniforms::GpuLayer; crate::uniforms::MAX_LAYERS] {
+        use crate::uniforms::{GpuLayer, MAX_LAYERS};
+        let mut out = [GpuLayer::PLAIN; MAX_LAYERS];
+        out[0].eye = camera.eye().extend(0.0).to_array();
+        out[0].view_proj = (proj * view).to_cols_array_2d();
+        if self.layers.is_empty() {
+            return out;
+        }
+        const SLICE: f32 = 1.0 / 1024.0;
+        let drawn: Vec<u32> = self.layer_order.iter().copied().filter(|&l| (l as usize) < MAX_LAYERS).collect();
+        let n = drawn.len() as f32;
+        let jitter = glam::Mat4::from_translation(jitter.extend(0.0));
+        for (rank, &i) in drawn.iter().enumerate() {
+            let layer = self.layers.get(i as usize).cloned().unwrap_or_default();
+            let k = rank as f32;
+            // z' = near + z·(far − near) of its slice.
+            let (near, far) =
+                if rank == 0 { ((n - 1.0) * SLICE, 1.0) } else { ((n - 1.0 - k) * SLICE, (n - k) * SLICE) };
+            let (layer_view, layer_proj) = match layer.view_projection(aspect) {
+                Some(vp) => vp,
+                None => (view, camera.projection(layer.aspect(aspect))),
+            };
+            out[i as usize] = GpuLayer {
+                view_proj: (layer.to_window() * jitter * layer_proj * layer_view).to_cols_array_2d(),
+                eye: layer.eye().unwrap_or(camera.eye()).extend(0.0).to_array(),
+                depth: [far - near, near, f32::from(u8::from(i == 0)), 0.0],
+                rect: layer.ndc_rect(),
+            };
+        }
+        out
     }
 
     /// Issue `ordered` (minus what `skip` rejects) into `pass`; with `indirect`, indexed draws read

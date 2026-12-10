@@ -155,6 +155,10 @@ fn parse_inner(xml: &str, opts: &LoadOptions, dir: Option<&Path>, state: &mut In
     }
     loader.count_silent_drops(scene_el);
     let mut scene = loader.finish();
+    // A first placement for Layouts and screen text; hosts call `set_viewport` with the real window.
+    if scene.has_layouts() {
+        scene.set_viewport(1280, 720);
+    }
     if let Some((_, notes)) = expanded {
         scene.report.stats.proto_instances = notes.expanded;
         scene.proto_fields = notes.interfaces;
@@ -339,6 +343,10 @@ struct Loader<'a, 'i> {
     viewpoint_groups: Vec<(String, bool)>,
     /// The Anchors we are inside ([`Scene::anchors`]), innermost last.
     anchors: Vec<u32>,
+    /// The layer we are in (0 outside a LayerSet), and the Layouts we are inside ([`Scene::layouts`]).
+    layer: u32,
+    layouts: Vec<u32>,
+    seen_layer_set: bool,
     /// Collision groups: (transform node, box centre, box size in its space, enabled), made into
     /// sensors when a ROUTE reads them.
     collisions: HashMap<NodeId, (u32, Vec3, Vec3, bool)>,
@@ -411,6 +419,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             clips: Vec::new(),
             viewpoint_groups: Vec::new(),
             anchors: Vec::new(),
+            layer: 0,
+            layouts: Vec::new(),
+            seen_layer_set: false,
             collisions: HashMap::new(),
             avatar_radius: 0.25,
             sensors: Vec::new(),
@@ -594,6 +605,16 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
             _ if GROUPS.contains(&name) => self.children(n, world, depth),
             "InstancedShapes" => self.instanced_shapes(n, world, depth),
+            "LayerSet" => self.layer_set(n, world, depth),
+            // Outside a LayerSet a layer is drawn as a group of layer 0.
+            "Layer" | "LayoutLayer" if self.layer == 0 && !self.seen_layer_set => {
+                self.scene.report.approximated(&format!("{name} outside a LayerSet (drawn in layer 0)"));
+                self.layer_contents(n, world, depth)
+            }
+            "Layer" | "LayoutLayer" => self.layer_contents(n, world, depth),
+            "LayoutGroup" => self.layout_group(n, world, depth),
+            // Read by its Layer or LayoutGroup.
+            "Viewport" | "Layout" => Ok(()),
             // A node of the transform tree whose turn follows the viewer (`Scene::face_billboards`).
             "Billboard" => {
                 let axis = n.field_or("axisOfRotation", Vec3::Y)?;
@@ -678,6 +699,10 @@ impl<'a, 'i> Loader<'a, 'i> {
                         self.avatar_radius = r.max(0.0);
                     }
                 }
+                Ok(())
+            }
+            "Background" | "TextureBackground" | "Fog" if self.layer != 0 => {
+                self.scene.report.approximated(&format!("{name} in a Layer (layer 0's is used)"));
                 Ok(())
             }
             "Background" | "TextureBackground" => self.background(n),
@@ -946,12 +971,25 @@ impl<'a, 'i> Loader<'a, 'i> {
         };
         let material_id = self.material_id(appearance, &mesh)?;
         let label = self.label(n, "Shape");
+        // Text in a ScreenFontStyle: under a node that sizes it in pixels and turns it to the screen.
+        let screen = match g.has_tag_name("Text").then(|| self.child(g, &["ScreenFontStyle"])).transpose()?.flatten() {
+            Some(fs) => {
+                let points = fs.field_or("pointSize", 12.0f32)?;
+                let id = self.scene.nodes.len() as u32;
+                let local = Local::Screen { points, layer: self.layer, matrix: Mat4::IDENTITY };
+                self.scene.nodes.push(TransformNode { parent: Some(self.node()), local, world });
+                self.node_stack.push(id);
+                true
+            }
+            None => false,
+        };
         self.scene.draws.push(Draw {
             label,
             lod: self.lod.as_slice().into(),
             scopes: self.scopes.as_slice().into(),
             clips: self.clips.as_slice().into(),
             anchor: self.anchors.last().copied(),
+            layer: self.layer,
             node: self.node(),
             material: self.scene.materials[material_id as usize].clone(),
             material_id,
@@ -960,6 +998,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             mesh,
             transform: world,
         });
+        if screen {
+            self.node_stack.pop();
+        }
         Ok(())
     }
 
@@ -1105,12 +1146,8 @@ impl<'a, 'i> Loader<'a, 'i> {
         use crate::text::{FontStyle, TextLayout};
         let mut style = FontStyle::default();
         if let Some(fs) = self.child(g, &["FontStyle", "ScreenFontStyle"])? {
-            style.size = if fs.has_tag_name("ScreenFontStyle") {
-                self.scene.report.approximated("ScreenFontStyle (drawn in the scene at 1 unit per 12 points)");
-                fs.field_or("pointSize", 12.0f32)? / 12.0
-            } else {
-                fs.field_or("size", 1.0f32)?
-            };
+            // ScreenFontStyle: built 1 unit tall, then sized on the screen by a `Local::Screen` node (`shape`).
+            style.size = if fs.has_tag_name("ScreenFontStyle") { 1.0 } else { fs.field_or("size", 1.0f32)? };
             style.spacing = fs.field_or("spacing", 1.0f32)?;
             style.horizontal = fs.field_or("horizontal", true)?;
             style.left_to_right = fs.field_or("leftToRight", true)?;
@@ -2397,7 +2434,7 @@ impl<'a, 'i> Loader<'a, 'i> {
         let clips = self.clips.clone();
         let anchor = self.anchors.last().copied();
         let sensors = self.nearest_sensors();
-        self.scene.splice(&child, world, self.node(), (&scopes, &clips, anchor), &sensors, &name);
+        self.scene.splice(&child, world, self.node(), (&scopes, &clips, anchor, self.layer), &sensors, &name);
         Ok(())
     }
 
@@ -2442,12 +2479,16 @@ impl<'a, 'i> Loader<'a, 'i> {
             shadows: n.field_or("shadows", false)?,
             shadow_intensity: n.field_or("shadowIntensity", 1.0f32)?.clamp(0.0, 1.0),
             node: self.node(),
+            layer: self.layer,
         });
         self.used_as(n, id);
         Ok(())
     }
 
     fn viewpoint(&mut self, n: Node<'a, 'i>, world: Mat4) -> Result<()> {
+        if self.layer != 0 {
+            return self.layer_viewpoint(n, world);
+        }
         if n.has_tag_name("OrthoViewpoint") {
             self.scene.report.approximated("OrthoViewpoint (shown in perspective)");
         }
@@ -2473,6 +2514,128 @@ impl<'a, 'i> Loader<'a, 'i> {
             field_of_view: n.field_or("fieldOfView", d.field_of_view)?,
             center_of_rotation: world.transform_point3(n.field_or("centerOfRotation", Vec3::ZERO)?),
         });
+        Ok(())
+    }
+
+    /// X3D LayerSet: its layers get numbers from 1 (in `layers` order); `order` says which are drawn.
+    fn layer_set(&mut self, n: Node<'a, 'i>, world: Mat4, depth: usize) -> Result<()> {
+        if std::mem::replace(&mut self.seen_layer_set, true) || self.layer != 0 {
+            self.scene.report.approximated("a second LayerSet (only the first is used)");
+            return Ok(());
+        }
+        if self.scene.layers.is_empty() {
+            self.scene.layers.push(crate::layering::Layer::default());
+        }
+        let first = self.scene.layers.len() as u32;
+        for c in elements(n) {
+            let c = self.resolve(c)?;
+            if !matches!(c.name(), "Layer" | "LayoutLayer") {
+                continue;
+            }
+            let layer = crate::layering::Layer {
+                def: c.attribute("DEF").unwrap_or_default().to_owned(),
+                camera: if c.has_tag_name("LayoutLayer") {
+                    crate::layering::LayerCamera::LAYOUT
+                } else {
+                    crate::layering::LayerCamera::Main
+                },
+                pickable: c.field_or("pickable", true)?,
+                ..Default::default()
+            };
+            self.layer = self.scene.layers.len() as u32;
+            self.scene.layers.push(layer);
+            let result = self.layer_contents(c, world, depth + 1);
+            self.layer = 0;
+            result?;
+        }
+        let order: Vec<i32> = n.field_or("order", vec![0])?;
+        let count = self.scene.layers.len() as i32;
+        self.scene.layer_order =
+            order.into_iter().filter(|&i| i == 0 || (i >= first as i32 && i < count)).map(|i| i as u32).collect();
+        Ok(())
+    }
+
+    /// A Layer's or LayoutLayer's children, in its Viewport, under its Layout.
+    fn layer_contents(&mut self, n: Node<'a, 'i>, world: Mat4, depth: usize) -> Result<()> {
+        if let Some(v) = self.child(n, &["Viewport"])?
+            && self.layer != 0
+        {
+            let b: Vec<f32> = v.field_or("clipBoundary", vec![0.0, 1.0, 0.0, 1.0])?;
+            let get = |i: usize, d: f32| b.get(i).copied().unwrap_or(d).clamp(0.0, 1.0);
+            self.scene.layers[self.layer as usize].clip = [get(0, 0.0), get(1, 1.0), get(2, 0.0), get(3, 1.0)];
+        }
+        self.laid_out(n, world, depth)
+    }
+
+    /// X3D LayoutGroup: its Layout places it in the enclosing one's rectangle.
+    fn layout_group(&mut self, n: Node<'a, 'i>, world: Mat4, depth: usize) -> Result<()> {
+        if self.child(n, &["Viewport"])?.is_some() {
+            self.scene.report.approximated("LayoutGroup viewport (not clipped to it)");
+        }
+        if !matches!(self.scene.layer(self.layer).camera, crate::layering::LayerCamera::Ortho { .. }) {
+            self.scene.report.approximated("LayoutGroup outside a LayoutLayer (laid out as in one)");
+        }
+        self.laid_out(n, world, depth)
+    }
+
+    /// Children under a `Local::Layout` node when `n` has a Layout (`Scene::set_viewport` places it).
+    fn laid_out(&mut self, n: Node<'a, 'i>, world: Mat4, depth: usize) -> Result<()> {
+        let Some(l) = self.child(n, &["Layout"])? else { return self.children(n, world, depth) };
+        let strings = |f: &str| -> Result<Vec<String>> { l.field_or(f, Vec::new()) };
+        let layout = crate::layering::Layout::from_fields(
+            &strings("align")?,
+            &l.field_or::<Vec<f32>>("offset", Vec::new())?,
+            &strings("offsetUnits")?,
+            &l.field_or::<Vec<f32>>("size", Vec::new())?,
+            &strings("sizeUnits")?,
+            &strings("scaleMode")?,
+        );
+        let id = self.scene.nodes.len() as u32;
+        self.scene.nodes.push(TransformNode { parent: Some(self.node()), local: Local::Layout(Mat4::IDENTITY), world });
+        let b = self.scene.layouts.len() as u32;
+        self.scene.layouts.push(crate::layering::LayoutBox {
+            layout,
+            node: id,
+            parent: self.layouts.last().copied(),
+            layer: self.layer,
+        });
+        self.layouts.push(b);
+        self.node_stack.push(id);
+        let result = self.children(n, world, depth);
+        self.node_stack.pop();
+        self.layouts.pop();
+        result
+    }
+
+    /// The first Viewpoint or OrthoViewpoint of a Layer is its camera (not one of the viewer's).
+    fn layer_viewpoint(&mut self, n: Node<'a, 'i>, world: Mat4) -> Result<()> {
+        use crate::layering::LayerCamera;
+        let layer = &self.scene.layers[self.layer as usize];
+        if layer.camera != LayerCamera::Main {
+            if layer.camera != LayerCamera::LAYOUT {
+                self.scene.report.approximated("a second Viewpoint in a Layer (the first is its camera)");
+            }
+            return Ok(());
+        }
+        let (_, rotation, _) = world.to_scale_rotation_translation();
+        let position = world.transform_point3(n.field_or("position", Vec3::new(0.0, 0.0, 10.0))?);
+        let orientation = rotation * n.field_or("orientation", Quat::IDENTITY)?;
+        let camera = if n.has_tag_name("OrthoViewpoint") {
+            let f: Vec<f32> = n.field_or("fieldOfView", vec![-1.0, -1.0, 1.0, 1.0])?;
+            let get = |i: usize, d: f32| f.get(i).copied().unwrap_or(d);
+            LayerCamera::Ortho {
+                position,
+                orientation,
+                field_of_view: [get(0, -1.0), get(1, -1.0), get(2, 1.0), get(3, 1.0)],
+            }
+        } else {
+            LayerCamera::Perspective {
+                position,
+                orientation,
+                field_of_view: n.field_or("fieldOfView", std::f32::consts::FRAC_PI_4)?,
+            }
+        };
+        self.scene.layers[self.layer as usize].camera = camera;
         Ok(())
     }
 

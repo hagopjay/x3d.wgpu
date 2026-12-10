@@ -202,15 +202,15 @@ impl Viewer {
         self.now = seconds;
         self.renderer.advance_particles(&self.scene, seconds);
         let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
-        if self.scene.animation.is_empty() && self.physics.is_empty() && self.scene.has_billboards() {
+        if self.scene.animation.is_empty() && self.physics.is_empty() && self.scene.follows_viewer() {
             // Nothing runs, but Billboards follow the camera.
-            if self.scene.set_viewer(self.camera.viewer(aspect)) {
+            if self.scene.set_view(self.camera.viewer(aspect), self.config.width, self.config.height) {
                 let changes = x3d_scene::runtime::Changes { transforms: true, ..Default::default() };
                 self.renderer.update(&self.scene, &changes);
             }
         }
         if !self.scene.animation.is_empty() || !self.physics.is_empty() {
-            let turned = self.scene.set_viewer(self.camera.viewer(aspect));
+            let turned = self.scene.set_view(self.camera.viewer(aspect), self.config.width, self.config.height);
             let mut changes = self.scripts.advance(&mut self.scene, seconds);
             changes.transforms |= turned;
             if self.physics.step_to(&mut self.scene, seconds) {

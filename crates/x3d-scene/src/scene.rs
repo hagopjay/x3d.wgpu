@@ -401,6 +401,8 @@ pub struct Draw {
     pub clips: Arc<[u32]>,
     /// The innermost Anchor around it ([`Scene::anchors`]): clicking it follows the link.
     pub anchor: Option<u32>,
+    /// Its layer (0 outside a LayerSet; see [`crate::layering`]).
+    pub layer: u32,
     /// The transform node this draw hangs from: `transform` is its world matrix.
     pub node: u32,
     /// Index into [`Scene::materials`]; `material` mirrors it, kept live by events.
@@ -552,6 +554,8 @@ pub struct Light {
     pub shadow_intensity: f32,
     /// The transform node the light sits under ([`Scene::nodes`]).
     pub node: u32,
+    /// Its layer: it lights only that layer's draws.
+    pub layer: u32,
     /// `kind` in the node's own space; `kind` is this placed in the world.
     pub local: LightKind,
 }
@@ -609,6 +613,7 @@ impl Light {
             intensity: 1.0,
             ambient_intensity: 0.0,
             scope: None,
+            layer: 0,
             on: true,
             shadows: false,
             shadow_intensity: 1.0,
@@ -735,6 +740,14 @@ pub struct Scene {
     pub clip_planes: Vec<ClipPlane>,
     /// X3D `Anchor`s (see [`Draw::anchor`]).
     pub anchors: Vec<Anchor>,
+    /// X3D Layering: layer 0 (outside the LayerSet) then the LayerSet's layers; empty without one.
+    pub layers: Vec<crate::layering::Layer>,
+    /// The LayerSet's `order`: the layers drawn, back to front.
+    pub layer_order: Vec<u32>,
+    /// Layouts, parents before children (see [`crate::layering`]).
+    pub layouts: Vec<crate::layering::LayoutBox>,
+    /// The window's size in pixels, as last told by [`Scene::set_viewport`].
+    pub viewport_px: glam::Vec2,
 
     // --- the live part (see `runtime`) ---
     /// The transform tree; node 0 is the root. Parents come before children.
@@ -889,7 +902,7 @@ impl Scene {
         child: &Scene,
         m: Mat4,
         parent_node: u32,
-        (scopes, clips, anchor): (&[u32], &[u32], Option<u32>),
+        (scopes, clips, anchor, layer): (&[u32], &[u32], Option<u32>, u32),
         sensors: &[crate::pointer::SensorRef],
         from: &str,
     ) {
@@ -946,6 +959,7 @@ impl Scene {
                 scopes: scopes.iter().copied().chain(d.scopes.iter().map(|s| s + scope_offset)).collect(),
                 clips: clips.iter().copied().chain(d.clips.iter().map(|c| c + clip_offset)).collect(),
                 anchor: d.anchor.map(|a| a + anchor_offset).or(anchor),
+                layer,
                 sensors: d
                     .sensors
                     .iter()
@@ -957,11 +971,19 @@ impl Scene {
         }));
         self.clip_planes.extend(child.clip_planes.iter().map(|c| ClipPlane { node: c.node + o.nodes, ..*c }));
         self.anchors.extend(child.anchors.iter().cloned());
+        let layout_offset = self.layouts.len() as u32;
+        self.layouts.extend(child.layouts.iter().map(|b| crate::layering::LayoutBox {
+            node: b.node + o.nodes,
+            parent: b.parent.map(|p| p + layout_offset),
+            layer,
+            ..*b
+        }));
         self.lod_groups += child.lod_groups;
         self.light_scopes += child.light_scopes;
         self.lights.extend(child.lights.iter().map(|l| Light {
             scope: l.scope.map(|s| s + scope_offset),
             node: l.node + o.nodes,
+            layer,
             ..l.transformed(&m)
         }));
         self.animation.absorb(&child.animation, &o);
@@ -977,7 +999,8 @@ impl Scene {
 
     /// The world-space box around every draw.
     pub fn bounds(&self) -> Aabb {
-        self.draws.iter().map(Draw::world_bounds).fold(Aabb::EMPTY, Aabb::union)
+        // Layer 0's: other layers have cameras of their own.
+        self.draws.iter().filter(|d| d.layer == 0).map(Draw::world_bounds).fold(Aabb::EMPTY, Aabb::union)
     }
 
     /// The world-space box around every Gaussian splat (centres only), through each cloud's Transform.

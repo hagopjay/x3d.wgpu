@@ -145,12 +145,12 @@ pub fn camera_for(scene: &Scene, viewpoint: Option<usize>) -> OrbitCamera {
 
 /// `scene` with its Billboards turned toward the shot's camera (a copy only when it has any).
 fn facing<'s>(scene: &'s Scene, shot: &Shot) -> std::borrow::Cow<'s, Scene> {
-    if !scene.has_billboards() {
+    if !scene.follows_viewer() {
         return std::borrow::Cow::Borrowed(scene);
     }
     let mut s = scene.clone();
     let aspect = shot.size.0 as f32 / shot.size.1.max(1) as f32;
-    s.set_viewer(camera_for(scene, shot.viewpoint).viewer(aspect));
+    s.set_view(camera_for(scene, shot.viewpoint).viewer(aspect), shot.size.0, shot.size.1);
     std::borrow::Cow::Owned(s)
 }
 

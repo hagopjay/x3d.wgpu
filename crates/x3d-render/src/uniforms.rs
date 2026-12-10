@@ -21,6 +21,34 @@ pub const SUN_CASCADES_MAX: usize = 4;
 pub const MAX_LIGHTS: usize = 16;
 /// ClipPlanes a scene can have (more are left out, and reported).
 pub const MAX_CLIP_PLANES: usize = 8;
+/// X3D layers with their own camera and depth slice (layer 0 and up to 7 of a LayerSet).
+pub const MAX_LAYERS: usize = 8;
+
+/// One X3D layer's camera (see `x3d_scene::layering`): a draw's `light_mask[2]` says which.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct GpuLayer {
+    /// Its world → window clip space (its viewport's rectangle included). Unused for layer 0,
+    /// which has `FrameUniform::view_proj`.
+    pub view_proj: [[f32; 4]; 4],
+    /// Its camera's position (xyz).
+    pub eye: [f32; 4],
+    /// Its slice of the depth range, `z' = x·z + y`, so later layers draw in front; z = 1 if fog
+    /// reaches it.
+    pub depth: [f32; 4],
+    /// Its viewport in window NDC: min x, min y, max x, max y (pixels outside are discarded).
+    pub rect: [f32; 4],
+}
+
+impl GpuLayer {
+    /// Layer 0 without a LayerSet: the whole depth range, the whole window, fogged.
+    pub const PLAIN: Self = Self {
+        view_proj: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+        eye: [0.0; 4],
+        depth: [1.0, 0.0, 1.0, 0.0],
+        rect: [-1.0, -1.0, 1.0, 1.0],
+    };
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -102,6 +130,8 @@ pub struct FrameUniform {
     pub cluster_z: [f32; 4],
     /// X3D ClipPlanes in world space (a draw's `light_mask[1]` says which cut it).
     pub clip_planes: [[f32; 4]; MAX_CLIP_PLANES],
+    /// X3D layers (see [`GpuLayer`]).
+    pub layers: [GpuLayer; MAX_LAYERS],
 }
 const _: () = assert!(
     size_of::<FrameUniform>()
@@ -117,6 +147,7 @@ const _: () = assert!(
             + 80 * MAX_LIGHTS
             + 16 * 2
             + 16 * MAX_CLIP_PLANES
+            + 112 * MAX_LAYERS
 );
 
 /// Per-draw data: matrices + material. Bound at group 1 with a dynamic offset.
