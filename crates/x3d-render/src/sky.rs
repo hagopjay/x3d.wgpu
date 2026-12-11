@@ -67,6 +67,54 @@ pub fn panorama_texels(faces: &[Option<image::RgbaImage>; 6]) -> Option<(u32, [V
     Some((size, out))
 }
 
+/// The whole Background as a GPU cube (RGBA8, display-encoded, `size`² per face): the sky and ground colour
+/// ramps with the panorama over them, as the sky pass draws it. What a GeneratedCubeMapTexture reflects here.
+pub fn background_texels(b: &Background, panorama: &[Option<image::RgbaImage>; 6], size: u32) -> [Vec<u8>; 6] {
+    let (n_sky, sky) = stops(&b.sky_colors, &b.sky_angles);
+    let (n_ground, ground) = stops(&b.ground_colors, &b.ground_angles);
+    let ramp = |n: u32, s: &[[f32; 4]; STOPS], angle: f32| -> Vec3 {
+        let mut c = Vec3::from_slice(&s[0][..3]);
+        for i in 1..n as usize {
+            if angle <= s[i][3] {
+                let (a, b) = (s[i - 1], s[i]);
+                let t = ((angle - a[3]) / (b[3] - a[3]).max(1e-6)).clamp(0.0, 1.0);
+                return Vec3::from_slice(&a[..3]).lerp(Vec3::from_slice(&b[..3]), t);
+            }
+            c = Vec3::from_slice(&s[i][..3]);
+        }
+        c
+    };
+    // The panorama's own cube, read at the nearest texel.
+    let pano = panorama_texels(panorama);
+    std::array::from_fn(|face| {
+        let mut out = Vec::with_capacity((size * size * 4) as usize);
+        for y in 0..size {
+            for x in 0..size {
+                let d = texel_dir(face, x, y, size);
+                let from_zenith = d.y.clamp(-1.0, 1.0).acos();
+                let from_nadir = std::f32::consts::PI - from_zenith;
+                let mut c = ramp(n_sky, &sky, from_zenith);
+                if n_ground > 0 && from_nadir <= ground[n_ground as usize - 1][3] {
+                    c = ramp(n_ground, &ground, from_nadir);
+                }
+                let mut a = [c.x, c.y, c.z].map(|v| v * 255.0);
+                if let Some((n, faces)) = &pano {
+                    let (px, py) = ((x * n / size).min(n - 1), (y * n / size).min(n - 1));
+                    let i = ((py * n + px) * 4) as usize;
+                    let p = &faces[face][i..i + 4];
+                    let alpha = f32::from(p[3]) / 255.0;
+                    for k in 0..3 {
+                        a[k] = a[k] * (1.0 - alpha) + f32::from(p[k]) * alpha;
+                    }
+                }
+                out.extend(a.map(|v| v.round().clamp(0.0, 255.0) as u8));
+                out.push(255);
+            }
+        }
+        out
+    })
+}
+
 #[derive(Debug)]
 pub struct Sky {
     shader: wgpu::ShaderModule,
