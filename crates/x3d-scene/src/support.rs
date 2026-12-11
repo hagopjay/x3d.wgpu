@@ -35,6 +35,7 @@ const DRAWN: &[&str] = &[
     "TextureProjector",
     "TextureProjectorParallel",
     "GeneratedCubeMapTexture",
+    "RenderedTexture",
     "Text",
     "FontStyle",
     "Transform",

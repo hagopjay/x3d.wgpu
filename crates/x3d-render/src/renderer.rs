@@ -252,6 +252,8 @@ pub struct FrameStats {
     pub shadow_passes: u32,
     /// GeneratedCubeMapTexture faces drawn.
     pub cube_faces: u32,
+    /// RenderedTexture pictures drawn.
+    pub rendered_textures: u32,
     /// GPU milliseconds per pass from timestamp queries (`timing::PASSES`),
     /// for the newest frame whose readback finished; `None` if unsupported.
     pub gpu: Option<PassTimes>,
@@ -366,6 +368,16 @@ struct PipelineKey {
 /// A draw and the pipeline it is drawn with.
 type Keyed = (DrawItem, PipelineKey);
 
+/// A RenderedTexture the renderer draws (see `rendered.rs`).
+#[derive(Debug, Clone)]
+struct RenderedJob {
+    id: u32,
+    update: x3d_scene::CubeUpdate,
+    viewpoint: x3d_scene::Viewpoint,
+    /// `Renderer::draws` indices left out of its picture, sorted.
+    leave_out: Vec<usize>,
+}
+
 /// The kinds of pass a scene pipeline draws in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 enum PassTarget {
@@ -374,6 +386,8 @@ enum PassTarget {
     Main,
     /// A GeneratedCubeMapTexture face: RGBA8, one sample, mirrored (front faces clockwise).
     Cube,
+    /// A RenderedTexture: RGBA8, one sample.
+    Texture,
     /// Weighted-blended OIT: the accumulation and revealage targets (see `oit.rs`).
     Oit,
 }
@@ -430,6 +444,8 @@ pub struct Renderer {
     /// its `update` and the draws that reflect it.
     reflect: Option<crate::reflect::Reflect>,
     generated: Vec<(u32, x3d_scene::CubeUpdate, Vec<usize>)>,
+    /// RenderedTextures some draw shows (see `rendered.rs`).
+    rendered: Vec<RenderedJob>,
     /// Weighted-blended OIT targets (`RenderSettings::oit`), made when first needed.
     oit: Option<crate::oit::Oit>,
     warned_oit: bool,
@@ -674,6 +690,7 @@ impl Renderer {
             projectors,
             reflect: None,
             generated: Vec::new(),
+            rendered: Vec::new(),
             oit: None,
             warned_oit: false,
             culled_on_gpu: false,
@@ -779,6 +796,7 @@ impl Renderer {
         }
         let mut slots: Vec<u32> = Vec::new();
         self.textures.set_background(&scene.background);
+        self.textures.set_rendered(&scene.rendered_textures);
         if scene.clip_planes.len() > crate::uniforms::MAX_CLIP_PLANES {
             log::warn!(
                 "{} ClipPlanes: the first {} cut, the rest are left out",
@@ -928,8 +946,37 @@ impl Renderer {
                 }
             }
         }
-        let ids: Vec<u32> = self.generated.iter().map(|g| g.0).collect();
+        let mut ids: Vec<u32> = self.generated.iter().map(|g| g.0).collect();
         self.textures.keep_generated(&ids);
+        self.rendered = scene
+            .rendered_textures
+            .iter()
+            .filter(|r| self.textures.rendered_mut(r.id).is_some())
+            .take(crate::reflect::MAX_RENDERED)
+            .map(|r| {
+                // Left out: the draws that show it, and its excludeNodes.
+                let mut leave_out: Vec<usize> = self
+                    .draws
+                    .iter()
+                    .filter(|d| {
+                        let m = &scene.draws[d.source].material.textures;
+                        r.exclude.contains(&(d.source as u32))
+                            || m.slots().into_iter().flatten().any(|t| t.rendered_id() == Some(r.id))
+                    })
+                    .map(|d| d.index)
+                    .collect();
+                leave_out.sort_unstable();
+                RenderedJob { id: r.id, update: r.update, viewpoint: r.viewpoint.clone(), leave_out }
+            })
+            .collect();
+        if scene.rendered_textures.len() > crate::reflect::MAX_RENDERED {
+            log::warn!(
+                "{} RenderedTextures: the first {} shown are drawn",
+                scene.rendered_textures.len(),
+                crate::reflect::MAX_RENDERED
+            );
+        }
+        ids.extend(self.rendered.iter().map(|r| r.id));
         if let Some(r) = &mut self.reflect {
             r.keep(&ids);
         }
@@ -1209,7 +1256,7 @@ impl Renderer {
                 bias: Default::default(),
             }),
             multisample: wgpu::MultisampleState {
-                count: if key.target == PassTarget::Cube { 1 } else { self.sample_count },
+                count: if matches!(key.target, PassTarget::Cube | PassTarget::Texture) { 1 } else { self.sample_count },
                 ..Default::default()
             },
             fragment: Some(wgpu::FragmentState {
@@ -1222,7 +1269,7 @@ impl Renderer {
                         blend: key.blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
-                    PassTarget::Cube => vec![Some(wgpu::ColorTargetState {
+                    PassTarget::Cube | PassTarget::Texture => vec![Some(wgpu::ColorTargetState {
                         format: crate::textures::GENERATED_FORMAT,
                         blend: key.blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
@@ -1669,7 +1716,10 @@ impl Renderer {
             self.shadow.record(&mut encoder, &plan, &self.draw_bind_group, &casters, &timing);
             stats.shadow_passes = plan.passes.len() as u32;
         }
-        // Live reflections first: the scene pass samples them.
+        // Rendered textures, then live reflections (which may show them): the scene pass samples both.
+        if !self.rendered.is_empty() && settings.view != DebugView::ObjectId {
+            self.render_rendered(&mut encoder, &frame, settings, &mut stats);
+        }
         if !self.generated.is_empty() && settings.view != DebugView::ObjectId {
             self.render_generated(&mut encoder, &frame, settings, &mut stats);
         }
@@ -1953,6 +2003,136 @@ impl Renderer {
         stats
     }
 
+    /// What a cube face or a RenderedTexture sees from `eye`: layer 0's draws in built-in shading
+    /// (opaque in batch order, then transparent far to near), less those `leave_out` names, keyed
+    /// for `target` with their pipelines made.
+    fn target_draws(
+        &mut self,
+        settings: &RenderSettings,
+        eye: Vec3,
+        target: PassTarget,
+        leave_out: &dyn Fn(&DrawItem) -> bool,
+    ) -> Vec<(DrawItem, PipelineKey)> {
+        let selected = |d: &&DrawItem| {
+            let shown = match self.meshes[d.mesh].topology() {
+                Topology::Triangles => true,
+                Topology::Lines => settings.show_lines,
+                Topology::Points => settings.show_points,
+            };
+            shown
+                && d.layer == 0
+                && d.custom.is_none()
+                && !leave_out(d)
+                && self.guards[d.guard].iter().all(|g| self.switches[g.switch as usize] == g.child as i32)
+                && self.lods[d.lod].iter().all(|t| t.active(eye))
+        };
+        let (mut transparent, mut opaque): (Vec<DrawItem>, Vec<DrawItem>) =
+            self.draws.iter().filter(selected).partition(|d| d.transparent);
+        opaque.sort_by_key(|d| (d.offset, d.first));
+        transparent.sort_by(|a, b| b.center.distance_squared(eye).total_cmp(&a.center.distance_squared(eye)));
+        let ordered: Vec<(DrawItem, PipelineKey)> = opaque
+            .into_iter()
+            .chain(transparent)
+            .map(|d| {
+                let m = &self.meshes[d.mesh];
+                let key = PipelineKey {
+                    topology: m.topology(),
+                    blend: d.transparent,
+                    cull: settings.cull_back_faces && m.solid(),
+                    wireframe: false,
+                    program: None,
+                    hdr: false,
+                    target,
+                };
+                (d, key)
+            })
+            .collect();
+        for (_, key) in &ordered {
+            if !self.pipelines.contains_key(key) {
+                let p = self.create_pipeline(&self.shader, *key);
+                self.pipelines.insert(*key, p);
+            }
+        }
+        ordered
+    }
+
+    /// Draw every RenderedTexture due for a picture (see `rendered.rs`) from its viewpoint, the draws
+    /// that show it and its excludeNodes left out.
+    fn render_rendered(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &FrameUniform,
+        settings: &RenderSettings,
+        stats: &mut FrameStats,
+    ) {
+        if self.reflect.is_none() {
+            self.reflect = Some(crate::reflect::Reflect::new(&self.device, &self.queue));
+        }
+        let Some(mut reflect) = self.reflect.take() else { return };
+        let background = self.textures.background_cube().map(|c| c.view.clone());
+        let jobs: Vec<RenderedJob> = self
+            .rendered
+            .iter()
+            .filter(|j| {
+                self.textures
+                    .rendered_mut(j.id)
+                    .is_some_and(|t| !t.rendered || j.update == x3d_scene::CubeUpdate::Always)
+            })
+            .cloned()
+            .collect();
+        // A picture can show another one: on the first frame the others hold nothing yet, so the
+        // pictures are drawn twice then, the second time showing each other's first.
+        let first = jobs.iter().any(|j| self.textures.rendered_mut(j.id).is_some_and(|t| !t.rendered));
+        let rounds = if first && jobs.len() > 1 { 2 } else { 1 };
+        let jobs: Vec<(usize, RenderedJob)> = (0..rounds).flat_map(|_| jobs.iter().cloned().enumerate()).collect();
+        for (k, job) in jobs {
+            let Some(target) = self.textures.rendered_mut(job.id) else { continue };
+            target.rendered = true;
+            let (size, color, depth) = ((target.width, target.height), target.color.clone(), target.depth.clone());
+            let eye = job.viewpoint.position;
+            let ordered = self
+                .target_draws(settings, eye, PassTarget::Texture, &|d| job.leave_out.binary_search(&d.index).is_ok());
+            let range = crate::rendered::near_far(&job.viewpoint, &self.bounds);
+            let (camera, inv) = crate::rendered::frame(frame, &job.viewpoint, size, range);
+            let buffer = reflect.write_camera_frame(&self.device, &self.queue, job.id, &camera);
+            let group = frame_group(
+                &self.device,
+                &self.frame_layout,
+                buffer,
+                &self.shadow,
+                (&self.env_view, &self.env_sampler),
+                &self.projectors.view,
+                self.clusters.as_ref(),
+            );
+            let sky = background.as_ref().map(|b| reflect.camera_sky_group(&self.device, &self.queue, k, size, inv, b));
+            let clear = clear_color(&self.background, false);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("RenderedTexture"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some(sky) = &sky {
+                reflect.draw_camera_sky(&mut pass, sky, k);
+            }
+            self.record_draws(&mut pass, &group, &ordered, None, &|_| false, stats);
+            stats.draw_calls += 1;
+            stats.rendered_textures += 1;
+        }
+        self.reflect = Some(reflect);
+    }
+
     /// Draw the scene into the six faces of every GeneratedCubeMapTexture due for a picture (see
     /// `reflect.rs`), from the centre of the shapes that reflect it, those shapes left out.
     fn render_generated(
@@ -1982,46 +2162,7 @@ impl Renderer {
             let eye = members.iter().map(|&m| self.draws[m].center).sum::<Vec3>() / members.len().max(1) as f32;
 
             // What the cube sees: layer 0, built-in shading, everything but the shapes that reflect it.
-            let selected = |d: &&DrawItem| {
-                let shown = match self.meshes[d.mesh].topology() {
-                    Topology::Triangles => true,
-                    Topology::Lines => settings.show_lines,
-                    Topology::Points => settings.show_points,
-                };
-                shown
-                    && d.layer == 0
-                    && d.custom.is_none()
-                    && d.generated != Some(id)
-                    && self.guards[d.guard].iter().all(|g| self.switches[g.switch as usize] == g.child as i32)
-                    && self.lods[d.lod].iter().all(|t| t.active(eye))
-            };
-            let (mut transparent, mut opaque): (Vec<DrawItem>, Vec<DrawItem>) =
-                self.draws.iter().filter(selected).partition(|d| d.transparent);
-            opaque.sort_by_key(|d| (d.offset, d.first));
-            transparent.sort_by(|a, b| b.center.distance_squared(eye).total_cmp(&a.center.distance_squared(eye)));
-            let ordered: Vec<(DrawItem, PipelineKey)> = opaque
-                .into_iter()
-                .chain(transparent)
-                .map(|d| {
-                    let m = &self.meshes[d.mesh];
-                    let key = PipelineKey {
-                        topology: m.topology(),
-                        blend: d.transparent,
-                        cull: settings.cull_back_faces && m.solid(),
-                        wireframe: false,
-                        program: None,
-                        hdr: false,
-                        target: PassTarget::Cube,
-                    };
-                    (d, key)
-                })
-                .collect();
-            for (_, key) in &ordered {
-                if !self.pipelines.contains_key(key) {
-                    let p = self.create_pipeline(&self.shader, *key);
-                    self.pipelines.insert(*key, p);
-                }
-            }
+            let ordered = self.target_draws(settings, eye, PassTarget::Cube, &|d| d.generated == Some(id));
 
             let range = crate::reflect::near_far(eye, &self.bounds);
             let frames: [FrameUniform; 6] =

@@ -76,7 +76,7 @@ pub fn near_far(eye: Vec3, bounds: &x3d_scene::Aabb) -> (f32, f32) {
 }
 
 const SKY_WGSL: &str = r"
-struct Face { index: vec4u, size: vec4f }
+struct Face { index: vec4u, size: vec4f, inv: mat4x4f }
 @group(0) @binding(0) var<uniform> face: Face;
 @group(0) @binding(1) var background: texture_cube<f32>;
 @group(0) @binding(2) var s: sampler;
@@ -87,9 +87,16 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(p * 2.0 - 1.0, 1.0, 1.0);
 }
 
-// The direction through this texel of the face (x3d_scene::cubemap::texel_dir).
+// The direction through this texel of the face (x3d_scene::cubemap::texel_dir); index 6 is a
+// RenderedTexture's camera, whose ray comes from the inverse of its projection and turn.
 @fragment
 fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    if face.index.x == 6u {
+        let ndc = vec2f(2.0 * at.x / face.size.x - 1.0, 1.0 - 2.0 * at.y / face.size.y);
+        let far = face.inv * vec4f(ndc, 1.0, 1.0);
+        let near = face.inv * vec4f(ndc, 0.0, 1.0);
+        return textureSampleLevel(background, s, far.xyz / far.w - near.xyz / near.w, 0.0);
+    }
     let u = 2.0 * at.x / face.size.x - 1.0;
     let v = 2.0 * at.y / face.size.x - 1.0;
     var d: vec3f;
@@ -115,11 +122,19 @@ pub struct Reflect {
     sky_uniforms: wgpu::Buffer,
     /// Six frame uniforms per cube (by cube id).
     frames: std::collections::HashMap<u32, [wgpu::Buffer; 6]>,
+    /// One frame uniform per RenderedTexture (by its id).
+    camera_frames: std::collections::HashMap<u32, wgpu::Buffer>,
 }
 
 /// The most cubes drawn in one frame (each is six passes over the scene).
 pub const MAX_PER_FRAME: usize = 8;
+/// The most RenderedTextures drawn in one frame (see `rendered.rs`).
+pub const MAX_RENDERED: usize = 8;
 const SLOT: u64 = 256;
+/// The `Face` uniform: index, size, and a RenderedTexture's inverse projection.
+const FACE_BYTES: u64 = 96;
+/// Slots: six per cube, then one per RenderedTexture.
+const SLOTS: usize = 6 * MAX_PER_FRAME + MAX_RENDERED;
 
 impl Reflect {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
@@ -136,7 +151,7 @@ impl Reflect {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new(32),
+                        min_binding_size: wgpu::BufferSize::new(FACE_BYTES),
                     },
                     count: None,
                 },
@@ -190,10 +205,12 @@ impl Reflect {
             multiview_mask: None,
             cache: None,
         });
-        // Slot k·6 + f holds face index f (written once) and the cube's size (written per frame).
-        let mut bytes = vec![0u8; SLOT as usize * 6 * MAX_PER_FRAME];
-        for slot in 0..6 * MAX_PER_FRAME {
-            bytes[slot * SLOT as usize..][..4].copy_from_slice(&((slot % 6) as u32).to_le_bytes());
+        // Slot k·6 + f holds face index f (written once) and the cube's size (written per frame); the
+        // slots after the cubes' hold index 6 (a RenderedTexture).
+        let mut bytes = vec![0u8; SLOT as usize * SLOTS];
+        for slot in 0..SLOTS {
+            let index = if slot < 6 * MAX_PER_FRAME { (slot % 6) as u32 } else { 6 };
+            bytes[slot * SLOT as usize..][..4].copy_from_slice(&index.to_le_bytes());
         }
         let sky_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cube face index"),
@@ -213,12 +230,34 @@ impl Reflect {
             }),
             sky_uniforms,
             frames: std::collections::HashMap::new(),
+            camera_frames: std::collections::HashMap::new(),
         }
     }
 
-    /// Forget the frame uniforms of cubes a new scene no longer has.
+    /// Forget the frame uniforms of cubes and RenderedTextures a new scene no longer has.
     pub fn keep(&mut self, ids: &[u32]) {
         self.frames.retain(|id, _| ids.contains(id));
+        self.camera_frames.retain(|id, _| ids.contains(id));
+    }
+
+    /// RenderedTexture `id`'s frame uniform buffer, written with this frame's.
+    pub fn write_camera_frame(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: u32,
+        frame: &FrameUniform,
+    ) -> &wgpu::Buffer {
+        let buffer = self.camera_frames.entry(id).or_insert_with(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("RenderedTexture frame"),
+                size: size_of::<FrameUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        queue.write_buffer(buffer, 0, bytemuck::bytes_of(frame));
+        buffer
     }
 
     /// Cube `id`'s six frame uniform buffers, written with this frame's face frames.
@@ -258,6 +297,10 @@ impl Reflect {
             let at = (k * 6 + f) as u64 * SLOT + 16;
             queue.write_buffer(&self.sky_uniforms, at, bytemuck::cast_slice(&[size as f32, 0.0, 0.0, 0.0]));
         }
+        self.sky_group_on(device, background)
+    }
+
+    fn sky_group_on(&self, device: &wgpu::Device, background: &wgpu::TextureView) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cube face background"),
             layout: &self.sky_layout,
@@ -267,13 +310,37 @@ impl Reflect {
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                         buffer: &self.sky_uniforms,
                         offset: 0,
-                        size: wgpu::BufferSize::new(32),
+                        size: wgpu::BufferSize::new(FACE_BYTES),
                     }),
                 },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(background) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         })
+    }
+
+    /// The Background bind group for RenderedTexture number `k` of this frame: `inv` turns clip space
+    /// into directions (the inverse of its projection times its view without the move).
+    pub fn camera_sky_group(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        k: usize,
+        (width, height): (u32, u32),
+        inv: glam::Mat4,
+        background: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        let at = (6 * MAX_PER_FRAME + k) as u64 * SLOT + 16;
+        queue.write_buffer(&self.sky_uniforms, at, bytemuck::cast_slice(&[width as f32, height as f32, 0.0, 0.0]));
+        queue.write_buffer(&self.sky_uniforms, at + 16, bytemuck::cast_slice(&inv.to_cols_array()));
+        self.sky_group_on(device, background)
+    }
+
+    /// Draw the Background into this frame's RenderedTexture number `k`.
+    pub fn draw_camera_sky(&self, pass: &mut wgpu::RenderPass<'_>, group: &wgpu::BindGroup, k: usize) {
+        pass.set_pipeline(&self.sky);
+        pass.set_bind_group(0, group, &[((6 * MAX_PER_FRAME + k) as u64 * SLOT) as u32]);
+        pass.draw(0..3, 0..1);
     }
 
     /// Draw the Background into face `face` of this frame's cube number `k`.

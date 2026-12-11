@@ -315,3 +315,7 @@
 "Matrix4VertexAttribute"
 "numComponents"
 "VolumePickSensor"
+"RenderedTexture"
+"excludeNodes"
+"depthMap"
+"dimensions"

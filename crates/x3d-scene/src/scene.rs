@@ -292,6 +292,43 @@ pub struct GeneratedCube {
     pub update: CubeUpdate,
 }
 
+/// A RenderedTexture (X3D 4.1, 19775-1 18.4.8): the scene seen from a viewpoint, drawn into a 2D texture
+/// that surfaces show like any image (its [`TextureRef::path`] is `rendered:<id>`, see
+/// [`TextureRef::rendered_id`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderedTexture {
+    /// Tells the textures of one load apart (DEF / USE share one); shared with [`GeneratedCube::id`]'s counter.
+    pub id: u32,
+    /// Texels across and up (`dimensions` 0 and 1, 1 to [`RenderedTexture::MAX_SIZE`]).
+    pub width: u32,
+    pub height: u32,
+    /// Same values as a GeneratedCubeMapTexture's.
+    pub update: CubeUpdate,
+    /// The camera: the `viewpoint` field, where that Viewpoint sits in the world (the default
+    /// Viewpoint when the field is empty).
+    pub viewpoint: Viewpoint,
+    /// `excludeNodes`: the draws (indices into [`Scene::draws`]) left out of the picture. Draws that
+    /// show the texture itself are always left out (a picture cannot contain itself).
+    pub exclude: Vec<u32>,
+}
+
+impl RenderedTexture {
+    /// The largest `dimensions` accepted (a file must not ask for a gigabyte target).
+    pub const MAX_SIZE: u32 = 2048;
+    /// The path of its [`TextureRef`].
+    pub fn path(id: u32) -> PathBuf {
+        PathBuf::from(format!("rendered:{id}"))
+    }
+}
+
+impl TextureRef {
+    /// The [`RenderedTexture::id`] this texture shows, when it is one.
+    pub fn rendered_id(&self) -> Option<u32> {
+        self.inline.is_none().then_some(())?;
+        self.path.to_str()?.strip_prefix("rendered:")?.parse().ok()
+    }
+}
+
 /// GeneratedCubeMapTexture `update`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum CubeUpdate {
@@ -860,6 +897,8 @@ pub struct Scene {
     pub textures_3d: Vec<crate::texture3d::Texture3D>,
     /// VolumeData, SegmentedVolumeData and IsoSurfaceVolumeData (see [`crate::volume`]).
     pub volumes: Vec<crate::volume::Volume>,
+    /// RenderedTextures (X3D 4.1), by first use; draws show them through [`TextureRef::rendered_id`].
+    pub rendered_textures: Vec<RenderedTexture>,
     /// X3D `Anchor`s (see [`Draw::anchor`]).
     pub anchors: Vec<Anchor>,
     /// X3D Layering: layer 0 (outside the LayerSet) then the LayerSet's layers; empty without one.
@@ -1211,6 +1250,18 @@ impl Scene {
             }
         }));
         self.particles.extend(child.particles.iter().map(|p| ParticleSystem { node: p.node + o.nodes, ..p.clone() }));
+        {
+            let (_, rotation, _) = m.to_scale_rotation_translation();
+            self.rendered_textures.extend(child.rendered_textures.iter().map(|r| RenderedTexture {
+                exclude: r.exclude.iter().map(|d| d + o.draws).collect(),
+                viewpoint: Viewpoint {
+                    position: m.transform_point3(r.viewpoint.position),
+                    orientation: rotation * r.viewpoint.orientation,
+                    ..r.viewpoint.clone()
+                },
+                ..r.clone()
+            }));
+        }
         let layout_offset = self.layouts.len() as u32;
         self.layouts.extend(child.layouts.iter().map(|b| crate::layering::LayoutBox {
             node: b.node + o.nodes,

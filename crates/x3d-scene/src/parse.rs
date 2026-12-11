@@ -339,6 +339,11 @@ const TEXCOORD_NODES: &[&str] = &[
     "MultiTextureCoordinate",
 ];
 
+/// Ids of the textures the renderer draws into (GeneratedCubeMapTexture, RenderedTexture). 🦀 One
+/// counter for the whole process: Inlined files are parsed by their own parsers, and their targets
+/// must not be mistaken for ours.
+static NEXT_TARGET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 fn is_texture(name: &str) -> bool {
     name.ends_with("Texture") || name.ends_with("Texture3D") || name == "ImageTextureAtlas"
 }
@@ -388,6 +393,11 @@ struct Loader<'a, 'i> {
     clips: Vec<u32>,
     /// Each GeneratedCubeMapTexture node's [`crate::scene::GeneratedCube::id`].
     generated_cubes: HashMap<roxmltree::NodeId, u32>,
+    /// Each RenderedTexture node's [`crate::scene::RenderedTexture::id`] and texture.
+    rendered_ids: HashMap<NodeId, TextureRef>,
+    /// RenderedTextures whose viewpoint and excludeNodes are settled once the whole scene is read:
+    /// (index in `Scene::rendered_textures`, the viewpoint's DEF, the excluded nodes).
+    rendered_pending: Vec<(usize, Option<&'a str>, Vec<NodeId>)>,
     /// Each 3D texture node's index in `Scene::textures_3d` (DEF/USE share it).
     textures_3d: HashMap<NodeId, u32>,
     /// The 3D textures shapes show, by `Scene::textures_3d` index: one shared copy each.
@@ -500,6 +510,8 @@ impl<'a, 'i> Loader<'a, 'i> {
             scopes: Vec::new(),
             clips: Vec::new(),
             generated_cubes: HashMap::new(),
+            rendered_ids: HashMap::new(),
+            rendered_pending: Vec::new(),
             textures_3d: HashMap::new(),
             volumes_3d: HashMap::new(),
             viewpoint_groups: Vec::new(),
@@ -534,7 +546,8 @@ impl<'a, 'i> Loader<'a, 'i> {
             font_libraries: doc.descendants().filter(|n| n.has_tag_name("FontLibrary")).collect(),
             pick_targets: doc
                 .descendants()
-                .filter(|n| n.attribute("containerField") == Some("pickTarget"))
+                // RenderedTexture excludeNodes are found the same way.
+                .filter(|n| matches!(n.attribute("containerField"), Some("pickTarget" | "excludeNodes")))
                 .filter_map(|n| n.attribute("USE").or_else(|| n.attribute("DEF")))
                 .collect(),
             pick_draws: HashMap::new(),
@@ -3053,6 +3066,9 @@ impl<'a, 'i> Loader<'a, 'i> {
         if el.has_tag_name("MovieTexture") {
             return self.movie_texture(el);
         }
+        if el.has_tag_name("RenderedTexture") {
+            return self.rendered_texture(el);
+        }
         if !el.has_tag_name("ImageTexture") {
             self.scene.report.unsupported(&format!("{} (only ImageTexture and PixelTexture so far)", el.name()));
             return Ok(None);
@@ -3096,6 +3112,79 @@ impl<'a, 'i> Loader<'a, 'i> {
             inline: None,
             nearest: false,
         }))
+    }
+
+    /// RenderedTexture (X3D 4.1): a 2D picture of the scene from its `viewpoint`, drawn by the renderer
+    /// (see [`crate::scene::RenderedTexture`]). Its camera and excluded draws are settled in `finish`.
+    fn rendered_texture(&mut self, el: Node<'a, 'i>) -> Result<Option<TextureRef>> {
+        if let Some(t) = self.rendered_ids.get(&el.id()) {
+            return Ok(Some(t.clone()));
+        }
+        let dims: Vec<i32> = el.field_or("dimensions", vec![128, 128, 4, 1, 1])?;
+        let side = |i: usize| {
+            let n = dims.get(i).copied().unwrap_or(128);
+            n.clamp(1, crate::scene::RenderedTexture::MAX_SIZE as i32) as u32
+        };
+        let (width, height) = (side(0), side(1));
+        let update = crate::scene::CubeUpdate::parse(el.attribute("update").unwrap_or("NONE").trim_matches('"').trim());
+        let depth: Vec<bool> = el.field_or("depthMap", Vec::new())?;
+        if depth.iter().any(|&d| d) {
+            self.scene.report.approximated("RenderedTexture depthMap (the colour picture is drawn)");
+        }
+        let mut camera = None;
+        let mut exclude = Vec::new();
+        for c in elements(el) {
+            let field = c.attribute("containerField");
+            let c = self.resolve(c)?;
+            match field.unwrap_or(if c.name().ends_with("Viewpoint") { "viewpoint" } else { "" }) {
+                "viewpoint" if camera.is_none() => camera = Some(c),
+                "excludeNodes" => exclude.push(c.id()),
+                "scene" => self.scene.report.approximated("RenderedTexture scene (the main scene is drawn)"),
+                "background" | "fogs" | "foreground" | "navigationInfo" => self
+                    .scene
+                    .report
+                    .approximated(&format!("RenderedTexture {} (the scene's own is used)", field.unwrap_or_default())),
+                _ => {}
+            }
+        }
+        // Where the camera stands until `finish` finds the Viewpoint in the scene: its own fields.
+        let mut viewpoint = Viewpoint::default();
+        if let Some(v) = camera {
+            let d = Viewpoint::default();
+            viewpoint.position = v.field_or("position", d.position)?;
+            viewpoint.orientation = v.field_or("orientation", Quat::IDENTITY)?;
+            if v.has_tag_name("OrthoViewpoint") {
+                let f: Vec<f32> = v.field_or("fieldOfView", vec![-1.0, -1.0, 1.0, 1.0])?;
+                let get = |i: usize, d: f32| f.get(i).copied().unwrap_or(d);
+                viewpoint.ortho = Some([get(0, -1.0), get(1, -1.0), get(2, 1.0), get(3, 1.0)]);
+            } else {
+                viewpoint.field_of_view = v.field_or("fieldOfView", d.field_of_view)?;
+            }
+            viewpoint.def = v.attribute("DEF").unwrap_or_default().to_owned();
+        }
+        let id = NEXT_TARGET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.rendered_pending.push((
+            self.scene.rendered_textures.len(),
+            camera.and_then(|v| v.attribute("DEF")),
+            exclude,
+        ));
+        self.scene.rendered_textures.push(crate::scene::RenderedTexture {
+            id,
+            width,
+            height,
+            update,
+            viewpoint,
+            exclude: Vec::new(),
+        });
+        let t = TextureRef {
+            path: crate::scene::RenderedTexture::path(id),
+            repeat_s: el.field_or("repeatS", true)?,
+            repeat_t: el.field_or("repeatT", true)?,
+            inline: None,
+            nearest: false,
+        };
+        self.rendered_ids.insert(el.id(), t.clone());
+        Ok(Some(t))
     }
 
     /// MovieTexture: its frames decoded into an atlas, played by texture matrix ([`crate::movie`]).
@@ -3669,11 +3758,10 @@ impl<'a, 'i> Loader<'a, 'i> {
         if el.has_tag_name("GeneratedCubeMapTexture") {
             // 🦀 One counter for the whole process: Inlined files are parsed by their own parsers,
             // and their cubes must not be mistaken for ours.
-            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let id = *self
                 .generated_cubes
                 .entry(el.id())
-                .or_insert_with(|| NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                .or_insert_with(|| NEXT_TARGET.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
             let size: i32 = el.field_or("size", 128)?;
             let size = (size.clamp(8, 1024) as u32).next_power_of_two().min(1024);
             let update =
@@ -4964,6 +5052,17 @@ impl<'a, 'i> Loader<'a, 'i> {
             if let Some(AnimNode::Behaviour(Behaviour::Pick(p))) = self.scene.animation.nodes.get_mut(id as usize) {
                 p.targets = targets;
             }
+        }
+        // RenderedTextures: the camera where its Viewpoint stands in the scene, and the draws left out.
+        for (i, def, exclude) in std::mem::take(&mut self.rendered_pending) {
+            let placed = def.and_then(|d| self.scene.viewpoints.iter().find(|v| v.def == d)).cloned();
+            let draws: Vec<u32> =
+                exclude.iter().flat_map(|n| self.pick_draws.get(n).into_iter().flatten().copied()).collect();
+            let r = &mut self.scene.rendered_textures[i];
+            if let Some(v) = placed {
+                r.viewpoint = v;
+            }
+            r.exclude = draws;
         }
         // Skins with displacers or binding coordinates start posed.
         self.scene.pose_skins();
