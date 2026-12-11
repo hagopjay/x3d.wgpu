@@ -389,6 +389,11 @@ pub enum Behaviour {
         collection: u32,
         body: u32,
     },
+    /// A CollisionSensor as an event *source* (index into [`Scene::collision_sensors`]): a physics host
+    /// sends its `isActive`.
+    CollisionSensor {
+        index: u32,
+    },
     /// SplinePositionInterpolator(2D) / SplineScalarInterpolator: Hermite splines.
     Spline(Box<crate::interp::Spline>),
     /// SquadOrientationInterpolator.
@@ -1720,7 +1725,10 @@ fn deliver(
 /// A behaviour receives one event and answers with zero or more events.
 fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) -> Vec<(&'static str, Value)> {
     match b {
-        Behaviour::RigidBody { .. } | Behaviour::MfFollower(_) | Behaviour::GeoLod { .. } => Vec::new(),
+        Behaviour::RigidBody { .. }
+        | Behaviour::CollisionSensor { .. }
+        | Behaviour::MfFollower(_)
+        | Behaviour::GeoLod { .. } => Vec::new(),
         Behaviour::Follower(f) => f.receive(field, v, now),
         Behaviour::Interpolator { key, values } => match (field, v.float()) {
             ("fraction", Some(f)) => match values {

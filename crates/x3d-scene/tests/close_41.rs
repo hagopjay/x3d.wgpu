@@ -1,5 +1,7 @@
 //! Closing X3D 4.1 coverage: nodes the support table used to call skipped, and the 4.1 additions.
 
+use x3d_scene::parse_str;
+
 fn scene(body: &str) -> x3d_scene::Scene {
     x3d_scene::parse_str(&format!("<X3D><Scene>{body}</Scene></X3D>")).unwrap()
 }
@@ -328,4 +330,126 @@ fn volume_pick_sensor_takes_primitives_and_bounds() {
     s.advance(0.0);
     assert!(!pick_sensor(&s, "V").active);
     assert!(s.report.warnings.iter().any(|w| w.contains("encloses no volume")), "{}", s.report);
+}
+
+#[test]
+fn local_fogs_reach_their_siblings_and_below_the_innermost_winning() {
+    let s = parse_str(
+        "<X3D><Scene>
+           <Shape><Box/></Shape>
+           <Transform>
+             <LocalFog DEF='Outer' color='1 0 0' visibilityRange='20' fogType='EXPONENTIAL'/>
+             <Shape><Box/></Shape>
+             <Group>
+               <LocalFog color='0 1 0' visibilityRange='5'/>
+               <Shape><Sphere/></Shape>
+             </Group>
+             <Group><LocalFog visibilityRange='0'/><Shape><Cone/></Shape></Group>
+           </Transform>
+           <Shape><Cylinder/></Shape>
+         </Scene></X3D>",
+    )
+    .unwrap();
+    let fogs: Vec<_> = s.draws.iter().map(|d| d.fog).collect();
+    // A LocalFog with visibilityRange 0 is off: the cone stays in the outer one.
+    assert_eq!(fogs, vec![None, Some(0), Some(1), Some(0), None]);
+    assert_eq!(s.local_fogs.len(), 2);
+    assert!(s.local_fogs[0].exponential && s.local_fogs[0].visibility_range == 20.0);
+    assert_eq!(s.local_fogs[1].color, glam::Vec3::new(0.0, 1.0, 0.0));
+    assert!(s.report.unsupported.is_empty(), "{:?}", s.report.unsupported);
+}
+
+#[test]
+fn fog_coordinates_follow_the_points_they_belong_to() {
+    let s = parse_str(
+        "<X3D><Scene>
+           <Shape><IndexedTriangleSet index='0 1 2 2 1 3'>
+             <Coordinate point='0 0 0 1 0 0 0 1 0 1 1 0'/><FogCoordinate depth='0 0.25 0.5 1'/>
+           </IndexedTriangleSet></Shape>
+           <Shape><ElevationGrid xDimension='2' zDimension='2' height='0 1 2 3'>
+             <FogCoordinate depth='0.1 0.2 0.3 0.4'/>
+           </ElevationGrid></Shape>
+           <Shape><IndexedFaceSet coordIndex='0 1 2 -1'>
+             <Coordinate point='0 0 0 1 0 0 0 1 0'/><TextureCoordinate3D point='0 0 0 1 0 0 0 1 1'/>
+             <FogCoordinate depth='1 1 1'/>
+           </IndexedFaceSet></Shape>
+         </Scene></X3D>",
+    )
+    .unwrap();
+    let depth_at = |d: usize, p: [f32; 3]| {
+        s.draws[d].mesh.vertices.iter().filter(|v| v.position == p).map(|v| v.texcoord[2]).collect::<Vec<_>>()
+    };
+    assert!(s.draws[0].mesh.fog_coords);
+    assert!(depth_at(0, [1.0, 1.0, 0.0]).iter().all(|&d| d == 1.0));
+    assert!(depth_at(0, [1.0, 0.0, 0.0]).iter().all(|&d| d == 0.25));
+    // ElevationGrid: point (i, j) = (1, 1) has height 3 and the fourth depth.
+    assert!(s.draws[1].mesh.fog_coords);
+    let corner = depth_at(1, [1.0, 3.0, 1.0]);
+    assert!(!corner.is_empty() && corner.iter().all(|&d| (d - 0.4).abs() < 1e-6), "{corner:?}");
+    // Beside 3D texture coordinates the depths have nowhere to go.
+    assert!(!s.draws[2].mesh.fog_coords);
+    assert!(format!("{:?}", s.report.approximated).contains("FogCoordinate"));
+}
+
+#[test]
+fn local_fog_and_fog_coordinate_are_drawn_in_the_support_table() {
+    for name in ["LocalFog", "FogCoordinate"] {
+        assert_eq!(x3d_scene::support::static_support(name), x3d_scene::support::Support::Drawn, "{name}");
+    }
+}
+
+/// A 10 × 4 × 8 room of six thin walls, each with these AcousticProperties.
+fn room(props: &str) -> String {
+    let wall = |at: &str, size: &str| {
+        format!(
+            "<Transform translation='{at}'><Shape><Appearance><Material/>{props}</Appearance><Box size='{size}'/></Shape></Transform>"
+        )
+    };
+    format!(
+        "<X3D><Scene>{}{}{}{}{}{}<Shape><Box/></Shape></Scene></X3D>",
+        wall("0 0 0", "10 0.02 8"),
+        wall("0 4 0", "10 0.02 8"),
+        wall("-5 2 0", "0.02 4 8"),
+        wall("5 2 0", "0.02 4 8"),
+        wall("0 2 -4", "10 4 0.02"),
+        wall("0 2 4", "10 4 0.02"),
+    )
+}
+
+#[test]
+fn acoustic_properties_give_a_sabine_room() {
+    use x3d_scene::sound::Room;
+    let s = parse_str(&room("<AcousticProperties absorption='0.2' specular='0.6' diffuse='0.2'/>")).unwrap();
+    assert_eq!(s.acoustics.len(), 6, "the plain box at the end has none");
+    assert!(format!("{:?}", s.report.approximated).contains("AcousticProperties"));
+    let r = Room::of(&s).unwrap();
+    assert!((r.volume - 10.02 * 4.02 * 8.02).abs() < 0.5, "the box the walls span: {}", r.volume);
+    // Both faces of every wall count: about twice 2·(10·4 + 10·8 + 4·8) m².
+    assert!((r.area - 2.0 * 2.0 * (40.0 + 80.0 + 32.0)).abs() < 10.0, "{}", r.area);
+    let sabine = 0.161 * r.volume / (0.2 * r.area);
+    assert!((r.rt60 - sabine).abs() < 1e-3, "{} vs {sabine}", r.rt60);
+    assert!((r.wet - 0.64).abs() < 1e-3, "(1 − 0.2) × (0.6 + 0.2): {}", r.wet);
+    // Twice the absorption, half the time; refraction lets sound out.
+    let harder =
+        Room::of(&parse_str(&room("<AcousticProperties absorption='0.4' specular='1' refraction='0.1'/>")).unwrap())
+            .unwrap();
+    assert!((harder.rt60 * 2.0 - r.rt60).abs() < 1e-3);
+    assert!((harder.wet - 0.5).abs() < 1e-3);
+    // Nothing absorbs: the longest reverb.
+    let live = Room::of(&parse_str(&room("<AcousticProperties specular='1'/>")).unwrap()).unwrap();
+    assert_eq!(live.rt60, Room::MAX_RT60);
+    assert!(Room::json(Some(live)).starts_with("{\"rt60\":10,"));
+    assert_eq!(Room::of(&parse_str(&room("")).unwrap()), None);
+    assert_eq!(Room::json(None), "null");
+}
+
+#[test]
+fn the_acoustic_room_demo_has_a_room() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes/49_acoustic_room.x3d");
+    let s = x3d_scene::load(&path).unwrap();
+    assert_eq!(s.acoustics.len(), 6, "four stone surfaces, a stone block and a curtain");
+    assert_eq!(s.sounds.len(), 1);
+    let r = x3d_scene::sound::Room::of(&s).unwrap();
+    assert!((0.6..1.0).contains(&r.rt60) && r.wet > 0.6, "{r:?}");
+    assert!(s.report.unsupported.is_empty(), "{:?}", s.report.unsupported);
 }

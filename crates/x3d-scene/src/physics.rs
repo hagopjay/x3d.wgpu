@@ -9,6 +9,13 @@
 //!
 //! A body named by a ROUTE becomes an event source: the simulator sends its `position_changed`
 //! and `orientation_changed` (see `Scene::emit`), so a body can also drive any Transform.
+//!
+//! Collisions: a collection's `collider` (a CollisionCollection, with CollisionSpaces inside it)
+//! says which collidables touch, and with what bounce and friction ([`CollisionFilter`]); without
+//! one, every collidable touches every other. A **CollisionSensor** watching that CollisionCollection
+//! ([`CollisionSensor`]) gets the simulator's contacts each step as [`Contact`]s (19775-1 37.4.4's
+//! fields) and sends `isActive`. **MotorJoint** turns body2 against body1 about up to three axes
+//! ([`JointKind::Motor`]).
 
 use glam::{Quat, Vec3};
 
@@ -26,6 +33,8 @@ pub const PHYSICS_NODES: &[&str] = &[
     "UniversalJoint",
     "DoubleAxisHingeJoint",
     "MotorJoint",
+    "CollisionSensor",
+    "Contact",
 ];
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -37,6 +46,52 @@ pub struct BodyCollection {
     pub iterations: u32,
     pub bodies: Vec<Body>,
     pub joints: Vec<Joint>,
+    /// Its `collider` CollisionCollection, when it has one.
+    pub collider: Option<CollisionFilter>,
+}
+
+/// A CollisionCollection (19775-1 37.4.3): which collidables touch, and how.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CollisionFilter {
+    pub enabled: bool,
+    /// The collidables it holds, directly or through CollisionSpaces ([`Collider::collidable`] ids).
+    pub members: Vec<u32>,
+    /// Restitution: `bounce` when `appliedParameters` holds BOUNCE, else 0.
+    pub bounce: f32,
+    /// Below this approach speed (m/s) nothing bounces (`minBounceSpeed`).
+    pub min_bounce_speed: f32,
+    /// Friction: `frictionCoefficients` x when `appliedParameters` asks for user friction, else `None`
+    /// (the simulator's default).
+    pub friction: Option<f32>,
+}
+
+/// A CollisionSensor (19775-1 37.4.5): the contacts of a collection's collider, as events.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CollisionSensor {
+    pub def: Option<String>,
+    pub enabled: bool,
+    /// The RigidBodyCollection whose collider it watches (`None`: a collider no collection uses).
+    pub collection: Option<u32>,
+    /// Its event-graph node, when a ROUTE reads it.
+    pub anim: Option<u32>,
+}
+
+/// A Contact (19775-1 37.4.4): where two collidables touch, as a CollisionSensor reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Contact {
+    /// In the collection's frame.
+    pub position: Vec3,
+    /// From geometry1 into geometry2.
+    pub normal: Vec3,
+    /// How far they overlap (positive when they do).
+    pub depth: f32,
+    /// The bodies (indices into the collection's `bodies`) and collidables ([`Collider::collidable`]).
+    pub body1: usize,
+    pub body2: usize,
+    pub geometry1: u32,
+    pub geometry2: u32,
+    pub bounce: f32,
+    pub friction: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +141,9 @@ pub struct Collider {
     /// Placement in the body's frame (CollidableShape/CollidableOffset translation and rotation).
     pub translation: Vec3,
     pub rotation: Quat,
+    /// The collidable nodes it came from, as ids a CollisionCollection lists: the CollidableShape
+    /// and the outermost CollidableOffset around it (the same id when it stands alone).
+    pub collidable: [u32; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -99,6 +157,20 @@ pub enum JointKind {
     /// UniversalJoint and DoubleAxisHingeJoint: two hinge axes (simulated as a ball joint with the
     /// twist about axis1 × axis2 locked).
     TwoAxis { axis1: Vec3, axis2: Vec3 },
+    /// MotorJoint (19775-1 37.4.12): no hold on the bodies, but up to three motor axes. With
+    /// `autoCalc` each axis turns body2 against body1 with its torque; without, each holds the
+    /// bodies at its angle.
+    Motor { axes: [Option<MotorAxis>; 3], auto_calc: bool },
+}
+
+/// One MotorJoint axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotorAxis {
+    pub axis: Vec3,
+    /// `axisNAngle`, radians.
+    pub angle: f32,
+    /// `axisNTorque`, N·m.
+    pub torque: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

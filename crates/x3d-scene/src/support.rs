@@ -35,6 +35,7 @@ const DRAWN: &[&str] = &[
     "TextureProjector",
     "TextureProjectorParallel",
     "GeneratedCubeMapTexture",
+    "RenderedTexture",
     "Text",
     "FontStyle",
     "Transform",
@@ -106,6 +107,8 @@ const DRAWN: &[&str] = &[
     "NavigationInfo",
     "Background",
     "Fog",
+    "LocalFog",
+    "FogCoordinate",
     "TimeSensor",
     "ScalarInterpolator",
     "PositionInterpolator",
@@ -168,7 +171,8 @@ const DRAWN: &[&str] = &[
     "Matrix4VertexAttribute",
 ];
 
-const APPROXIMATED: &[&str] = &["MultiTextureCoordinate", "TextureCoordinateGenerator", "TwoSidedMaterial", "Tangent"];
+const APPROXIMATED: &[&str] =
+    &["MultiTextureCoordinate", "TextureCoordinateGenerator", "TwoSidedMaterial", "Tangent", "AcousticProperties"];
 
 const SILENT: &[&str] =
     &["WorldInfo", "ProtoDeclare", "ExternProtoDeclare", "IMPORT", "EXPORT", "IS", "connect", "field", "fieldValue"];
@@ -216,7 +220,7 @@ pub fn static_support(name: &str) -> Support {
         || crate::texture3d::TEXTURE3D_NODES.contains(&name)
         || name == "PickableGroup"
         || crate::sound::is_sound_node(name)
-        || crate::physics::PHYSICS_NODES.contains(&name) && !matches!(name, "MotorJoint" | "CollisionSpace")
+        || crate::physics::PHYSICS_NODES.contains(&name)
         || name.starts_with("CAD") && matches!(name, "CADAssembly" | "CADLayer" | "CADPart" | "CADFace")
     {
         Support::Drawn

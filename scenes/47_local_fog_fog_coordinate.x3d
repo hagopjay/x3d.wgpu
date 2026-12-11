@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Full" version="4.1">
+  <head>
+    <component name="EnvironmentalEffects" level="4"/>
+    <meta name="description" content="LocalFog and FogCoordinate. A light grey Fog fades the row of pillars on the left as it recedes. On the right, a group of red and orange shapes stands in a dense green LocalFog (LINEAR, 22 m) that only they are drawn in; the shapes outside it keep the grey Fog. In front, a rolling ElevationGrid carries a FogCoordinate depth per grid point, deeper where the ground is low, so mist lies in the hollows whatever the distance."/>
+  </head>
+  <Scene>
+    <Viewpoint position="0 3.2 11" orientation="1 0 0 -0.16" description="Valley"/>
+    <Background skyColor="0.62 0.68 0.74 0.78 0.8 0.82" skyAngle="1.5708"/>
+    <NavigationInfo headlight="false"/>
+    <DirectionalLight direction="-0.4 -1 -0.5" intensity="0.85" ambientIntensity="0.35" global="true"/>
+    <Fog color="0.78 0.8 0.82" visibilityRange="40"/>
+
+    <!-- Distance fog: pillars receding into the grey Fog. -->
+    <Transform translation="-3.2 1.6 2">
+      <Shape><Appearance DEF="Stone"><Material diffuseColor="0.85 0.82 0.76"/></Appearance><Cylinder radius="0.35" height="3.2"/></Shape>
+    </Transform>
+    <Transform translation="-3.2 1.6 -3">
+      <Shape><Appearance USE="Stone"/><Cylinder radius="0.35" height="3.2"/></Shape>
+    </Transform>
+    <Transform translation="-3.2 1.6 -8">
+      <Shape><Appearance USE="Stone"/><Cylinder radius="0.35" height="3.2"/></Shape>
+    </Transform>
+    <Transform translation="-3.2 1.6 -13">
+      <Shape><Appearance USE="Stone"/><Cylinder radius="0.35" height="3.2"/></Shape>
+    </Transform>
+    <Transform translation="-3.2 1.6 -18">
+      <Shape><Appearance USE="Stone"/><Cylinder radius="0.35" height="3.2"/></Shape>
+    </Transform>
+    <Transform translation="-3.2 1.6 -23">
+      <Shape><Appearance USE="Stone"/><Cylinder radius="0.35" height="3.2"/></Shape>
+    </Transform>
+    <Transform translation="-3.2 1.6 -28">
+      <Shape><Appearance USE="Stone"/><Cylinder radius="0.35" height="3.2"/></Shape>
+    </Transform>
+
+    <!-- A pocket of green LocalFog around the shapes on the right. -->
+    <Transform translation="3.4 0 -2">
+      <LocalFog color="0.25 0.55 0.3" visibilityRange="22"/>
+      <Transform translation="0 0.8 0">
+        <Shape><Appearance><Material diffuseColor="0.9 0.15 0.1"/></Appearance><Sphere radius="0.8"/></Shape>
+      </Transform>
+      <Transform translation="1.3 0.5 -1.8">
+        <Shape><Appearance><Material diffuseColor="0.95 0.5 0.1"/></Appearance><Box size="1 1 1"/></Shape>
+      </Transform>
+      <Transform translation="-0.9 0.6 -3.5">
+        <Shape><Appearance><Material diffuseColor="0.9 0.2 0.2"/></Appearance><Cone bottomRadius="0.6" height="1.2"/></Shape>
+      </Transform>
+    </Transform>
+    <!-- The same shapes outside it, for comparison. -->
+    <Transform translation="0.4 0.8 -2">
+      <Shape><Appearance><Material diffuseColor="0.9 0.15 0.1"/></Appearance><Sphere radius="0.8"/></Shape>
+    </Transform>
+
+    <!-- Mist in the hollows: FogCoordinate depths, higher where the ground is lower. -->
+    <Transform translation="-9.0 -0.6 -9.0">
+      <Shape>
+        <Appearance><Material diffuseColor="0.35 0.55 0.25"/></Appearance>
+        <ElevationGrid xDimension="13" zDimension="13" xSpacing="1.5" zSpacing="1.5" creaseAngle="1.2"
+                       height="0.744 1.075 0.711 0.15 -0.201 -0.46 -0.789 -0.897 -0.393 0.504 1.057 0.873 0.309 0.73 0.841 0.494 0.17 -0.034 -0.377 -0.818 -0.86 -0.245 0.56 0.876 0.618 0.25 0.499 0.374 0.161 0.158 0.132 -0.212 -0.623 -0.572 -0.026 0.449 0.446 0.208 0.142 0.117 -0.188 -0.195 0.107 0.244 -0.001 -0.247 -0.112 0.195 0.196 -0.107 -0.239 0.007 -0.307 -0.685 -0.483 0.018 0.27 0.21 0.215 0.387 0.347 -0.125 -0.623 -0.603 -0.131 -0.645 -0.977 -0.634 -0.092 0.21 0.376 0.638 0.778 0.386 -0.418 -0.953 -0.791 -0.244 -0.796 -0.988 -0.62 -0.198 0.09 0.459 0.9 0.947 0.304 -0.592 -1.007 -0.763 -0.311 -0.713 -0.724 -0.455 -0.266 -0.045 0.438 0.92 0.84 0.131 -0.591 -0.774 -0.539 -0.313 -0.42 -0.268 -0.187 -0.268 -0.151 0.312 0.681 0.489 -0.074 -0.411 -0.327 -0.187 -0.244 -0.002 0.247 0.114 -0.193 -0.197 0.106 0.24 -0.005 -0.245 -0.103 0.202 0.196 -0.112 0.417 0.676 0.375 -0.05 -0.173 -0.138 -0.285 -0.498 -0.331 0.241 0.66 0.51 0.06 0.713 0.904 0.539 0.126 -0.098 -0.362 -0.747 -0.845 -0.309 0.517 0.921 0.681 0.233 0.798 0.878 0.57 0.286 -0.001 -0.508 -1.011 -0.946 -0.193 0.64 0.917 0.676 0.363">
+          <FogCoordinate depth="0.0 0.0 0.0 0.286 0.536 0.721 0.956 1.0 0.674 0.033 0.0 0.0 0.172 0.0 0.0 0.04 0.271 0.417 0.662 0.977 1.0 0.568 0.0 0.0 0.0 0.214 0.036 0.126 0.278 0.28 0.299 0.544 0.838 0.801 0.411 0.072 0.074 0.244 0.291 0.309 0.527 0.532 0.316 0.219 0.394 0.569 0.473 0.254 0.253 0.469 0.564 0.388 0.612 0.882 0.738 0.38 0.2 0.243 0.239 0.116 0.145 0.482 0.838 0.824 0.486 0.854 1.0 0.846 0.459 0.243 0.124 0.0 0.0 0.117 0.691 1.0 0.958 0.567 0.961 1.0 0.836 0.534 0.329 0.065 0.0 0.0 0.176 0.816 1.0 0.938 0.615 0.902 0.91 0.718 0.583 0.425 0.08 0.0 0.0 0.299 0.815 0.946 0.778 0.616 0.693 0.584 0.526 0.584 0.501 0.17 0.0 0.044 0.446 0.686 0.626 0.526 0.567 0.394 0.216 0.311 0.531 0.534 0.317 0.221 0.396 0.568 0.466 0.249 0.253 0.473 0.095 0.0 0.125 0.429 0.516 0.491 0.596 0.749 0.629 0.221 0.0 0.029 0.35 0.0 0.0 0.008 0.303 0.463 0.651 0.926 0.996 0.614 0.024 0.0 0.0 0.226 0.0 0.0 0.0 0.189 0.394 0.756 1.0 1.0 0.531 0.0 0.0 0.0 0.134"/>
+        </ElevationGrid>
+      </Shape>
+    </Transform>
+  </Scene>
+</X3D>

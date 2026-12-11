@@ -110,6 +110,9 @@ pub struct Mesh {
     /// Its colours came from a ColorRGBA node: X_ITE then draws the shape
     /// blended (as transparent), whatever the material says.
     pub rgba_colors: bool,
+    /// A FogCoordinate gave each vertex its fog depth (0 clear … 1 all fog), held in `texcoord[2]`
+    /// in place of a distance from the eye.
+    pub fog_coords: bool,
     pub bounds: Aabb,
     /// For logs: the X3D node name and DEF, e.g. `IndexedFaceSet "Hull"`.
     pub label: String,
@@ -137,6 +140,7 @@ impl Mesh {
             solid: true,
             has_colors: false,
             rgba_colors: false,
+            fog_coords: false,
             bounds,
             label: String::new(),
             attributes: Vec::new(),
@@ -290,6 +294,43 @@ pub struct GeneratedCube {
     /// Texels across each face (`size`, rounded to a power of two, 8 to 1024).
     pub size: u32,
     pub update: CubeUpdate,
+}
+
+/// A RenderedTexture (X3D 4.1, 19775-1 18.4.8): the scene seen from a viewpoint, drawn into a 2D texture
+/// that surfaces show like any image (its [`TextureRef::path`] is `rendered:<id>`, see
+/// [`TextureRef::rendered_id`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderedTexture {
+    /// Tells the textures of one load apart (DEF / USE share one); shared with [`GeneratedCube::id`]'s counter.
+    pub id: u32,
+    /// Texels across and up (`dimensions` 0 and 1, 1 to [`RenderedTexture::MAX_SIZE`]).
+    pub width: u32,
+    pub height: u32,
+    /// Same values as a GeneratedCubeMapTexture's.
+    pub update: CubeUpdate,
+    /// The camera: the `viewpoint` field, where that Viewpoint sits in the world (the default
+    /// Viewpoint when the field is empty).
+    pub viewpoint: Viewpoint,
+    /// `excludeNodes`: the draws (indices into [`Scene::draws`]) left out of the picture. Draws that
+    /// show the texture itself are always left out (a picture cannot contain itself).
+    pub exclude: Vec<u32>,
+}
+
+impl RenderedTexture {
+    /// The largest `dimensions` accepted (a file must not ask for a gigabyte target).
+    pub const MAX_SIZE: u32 = 2048;
+    /// The path of its [`TextureRef`].
+    pub fn path(id: u32) -> PathBuf {
+        PathBuf::from(format!("rendered:{id}"))
+    }
+}
+
+impl TextureRef {
+    /// The [`RenderedTexture::id`] this texture shows, when it is one.
+    pub fn rendered_id(&self) -> Option<u32> {
+        self.inline.is_none().then_some(())?;
+        self.path.to_str()?.strip_prefix("rendered:")?.parse().ok()
+    }
 }
 
 /// GeneratedCubeMapTexture `update`.
@@ -528,6 +569,8 @@ pub struct Draw {
     pub label: u32,
     /// The pointing-device sensors that sense this draw, nearest first (see [`crate::pointer`]).
     pub sensors: Arc<[crate::pointer::SensorRef]>,
+    /// The LocalFog it is inside ([`Scene::local_fogs`]): it replaces the scene's Fog here.
+    pub fog: Option<u32>,
 }
 
 /// A named thing a viewer can see (S7 perception): the nearest DEF above (or on) the Shape or
@@ -841,6 +884,9 @@ pub struct Scene {
     pub background: Background,
     /// The first `Fog` with a visibilityRange above 0.
     pub fog: Option<Fog>,
+    /// LocalFogs (X3D 4.1 Environmental effects): each fogs only what is beside it in its group
+    /// and below (see [`Draw::fog`]).
+    pub local_fogs: Vec<Fog>,
     /// The first `EnvironmentLight` (image-based lighting), if any.
     pub environment: Option<Environment>,
     /// NavigationInfo `headlight` (true unless a scene turns it off).
@@ -860,6 +906,8 @@ pub struct Scene {
     pub textures_3d: Vec<crate::texture3d::Texture3D>,
     /// VolumeData, SegmentedVolumeData and IsoSurfaceVolumeData (see [`crate::volume`]).
     pub volumes: Vec<crate::volume::Volume>,
+    /// RenderedTextures (X3D 4.1), by first use; draws show them through [`TextureRef::rendered_id`].
+    pub rendered_textures: Vec<RenderedTexture>,
     /// X3D `Anchor`s (see [`Draw::anchor`]).
     pub anchors: Vec<Anchor>,
     /// X3D Layering: layer 0 (outside the LayerSet) then the LayerSet's layers; empty without one.
@@ -911,6 +959,10 @@ pub struct Scene {
     pub sounds: Vec<crate::sound::SoundGraph>,
     /// X3D 4 RigidBodyCollections, simulated by a host (the `x3d-physics` crate); see `physics`.
     pub physics: Vec<crate::physics::BodyCollection>,
+    /// X3D 4 CollisionSensors (see [`crate::physics::CollisionSensor`]).
+    pub collision_sensors: Vec<crate::physics::CollisionSensor>,
+    /// Surfaces with X3D 4 AcousticProperties (see [`crate::sound::Room`]).
+    pub acoustics: Vec<crate::sound::AcousticSurface>,
 }
 
 /// A Coordinate that a CoordinateInterpolator drives (`ROUTE CI.value_changed TO CO.set_point`). The interpolator's
@@ -1150,6 +1202,8 @@ impl Scene {
         }));
         let label_offset = self.labels.len() as u32;
         self.labels.extend(child.labels.iter().cloned());
+        let fog_offset = self.local_fogs.len() as u32;
+        self.local_fogs.extend(child.local_fogs.iter().copied());
         self.draws.extend(child.draws.iter().map(|d| {
             Draw {
                 label: d.label + label_offset,
@@ -1168,6 +1222,7 @@ impl Scene {
                 scopes: scopes.iter().copied().chain(d.scopes.iter().map(|s| s + scope_offset)).collect(),
                 clips: clips.iter().copied().chain(d.clips.iter().map(|c| c + clip_offset)).collect(),
                 anchor: d.anchor.map(|a| a + anchor_offset).or(anchor),
+                fog: d.fog.map(|f| f + fog_offset),
                 layer,
                 sensors: d
                     .sensors
@@ -1211,6 +1266,20 @@ impl Scene {
             }
         }));
         self.particles.extend(child.particles.iter().map(|p| ParticleSystem { node: p.node + o.nodes, ..p.clone() }));
+        self.acoustics
+            .extend(child.acoustics.iter().map(|a| crate::sound::AcousticSurface { draw: a.draw + o.draws, ..*a }));
+        {
+            let (_, rotation, _) = m.to_scale_rotation_translation();
+            self.rendered_textures.extend(child.rendered_textures.iter().map(|r| RenderedTexture {
+                exclude: r.exclude.iter().map(|d| d + o.draws).collect(),
+                viewpoint: Viewpoint {
+                    position: m.transform_point3(r.viewpoint.position),
+                    orientation: rotation * r.viewpoint.orientation,
+                    ..r.viewpoint.clone()
+                },
+                ..r.clone()
+            }));
+        }
         let layout_offset = self.layouts.len() as u32;
         self.layouts.extend(child.layouts.iter().map(|b| crate::layering::LayoutBox {
             node: b.node + o.nodes,

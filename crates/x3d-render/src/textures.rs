@@ -42,6 +42,21 @@ pub struct GeneratedTarget {
     pub rendered: bool,
 }
 
+/// A RenderedTexture's picture, drawn into by the renderer (see `rendered.rs`).
+#[derive(Debug)]
+pub struct RenderedTarget {
+    pub width: u32,
+    pub height: u32,
+    /// The picture as a render attachment.
+    pub color: wgpu::TextureView,
+    /// Depth for drawing it.
+    pub depth: wgpu::TextureView,
+    /// What surfaces sample.
+    pub texture: Arc<GpuTexture>,
+    /// It holds a picture of the scene.
+    pub rendered: bool,
+}
+
 /// The texture format of a generated cube: display-encoded, as the scene shader writes to a
 /// non-sRGB target and as the Background cube holds it.
 pub const GENERATED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -77,6 +92,9 @@ pub struct TextureCache {
     background: Option<(Background, Arc<GpuTexture>)>,
     /// GeneratedCubeMapTextures by [`x3d_scene::GeneratedCube::id`].
     generated: HashMap<u32, GeneratedTarget>,
+    /// RenderedTextures' sizes, by id ([`TextureCache::set_rendered`]), and their targets once a material asks.
+    rendered_sizes: HashMap<u32, (u32, u32)>,
+    rendered: HashMap<u32, RenderedTarget>,
     /// 🦀 `Option` remembers failures too, so a missing file warns once.
     images: HashMap<PathBuf, Option<Arc<GpuTexture>>>,
     sets: HashMap<Textures, Arc<MaterialTextures>>,
@@ -151,6 +169,8 @@ impl TextureCache {
             cubes: HashMap::new(),
             background: None,
             generated: HashMap::new(),
+            rendered_sizes: HashMap::new(),
+            rendered: HashMap::new(),
             images: HashMap::new(),
             sets: HashMap::new(),
         }
@@ -165,6 +185,7 @@ impl TextureCache {
         self.images.values().flatten().map(|t| t.bytes).sum::<u64>()
             + self.cubes.values().flatten().map(|t| t.bytes).sum::<u64>()
             + self.generated.values().map(|t| t.cube.bytes).sum::<u64>()
+            + self.rendered.values().map(|t| t.texture.bytes).sum::<u64>()
             + self.volumes.values().flatten().map(|t| t.bytes).sum::<u64>()
     }
 
@@ -200,6 +221,64 @@ impl TextureCache {
             Some(Reflection::Generated(g)) => keep.contains(&g.id),
             _ => true,
         });
+    }
+
+    /// The scene's RenderedTextures: their sizes, for when a material first shows one. Targets and
+    /// texture sets of ones the scene no longer has are dropped.
+    pub fn set_rendered(&mut self, rendered: &[x3d_scene::RenderedTexture]) {
+        self.rendered_sizes = rendered.iter().map(|r| (r.id, (r.width, r.height))).collect();
+        let sizes = &self.rendered_sizes;
+        self.rendered.retain(|id, t| sizes.get(id) == Some(&(t.width, t.height)));
+        let kept = &self.rendered;
+        self.sets.retain(|t, _| {
+            t.slots().into_iter().flatten().all(|s| s.rendered_id().is_none_or(|id| kept.contains_key(&id)))
+        });
+    }
+
+    /// A RenderedTexture's target, once a material has shown it.
+    pub fn rendered_mut(&mut self, id: u32) -> Option<&mut RenderedTarget> {
+        self.rendered.get_mut(&id)
+    }
+
+    fn rendered_target(&mut self, id: u32) -> Option<Arc<GpuTexture>> {
+        if let Some(t) = self.rendered.get(&id) {
+            return Some(Arc::clone(&t.texture));
+        }
+        let &(width, height) = self.rendered_sizes.get(&id)?;
+        let max = self.device.limits().max_texture_dimension_2d;
+        let (width, height) = (width.min(max), height.min(max));
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        let color = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("RenderedTexture"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: GENERATED_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let depth = self
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("RenderedTexture depth"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::renderer::DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let view = color.create_view(&Default::default());
+        let texture =
+            Arc::new(GpuTexture { view: view.clone(), has_alpha: false, bytes: u64::from(width * height * 4) });
+        self.rendered.insert(
+            id,
+            RenderedTarget { width, height, color: view, depth, texture: Arc::clone(&texture), rendered: false },
+        );
+        Some(texture)
     }
 
     fn generated_cube(&mut self, g: &x3d_scene::GeneratedCube) -> Arc<GpuTexture> {
@@ -410,6 +489,9 @@ impl TextureCache {
     }
 
     fn image(&mut self, t: &x3d_scene::TextureRef) -> Option<Arc<GpuTexture>> {
+        if let Some(id) = t.rendered_id() {
+            return self.rendered_target(id);
+        }
         let path = t.path.as_path();
         if let Some(cached) = self.images.get(path) {
             return cached.clone();

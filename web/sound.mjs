@@ -10,6 +10,10 @@
 // BiquadFilter, Delay, DynamicsCompressor, WaveShaper, Convolver, Analyser, ChannelMerger,
 // ChannelSplitter, ChannelSelector. MicrophoneSource and StreamAudioSource stay silent (they need
 // a media stream this page does not ask for); StreamAudioDestination plays to the speakers.
+//
+// AcousticProperties: Viewer.sound_room() gives the room its surfaces enclose (Sabine's RT60 and
+// how much they reflect); setRoom() sends everything through a convolution reverb with a decaying
+// noise impulse of that length, mixed in at that level. No reflections are traced per surface.
 
 const num = (f, k, d) => (f[k] === undefined ? d : Number(String(f[k]).trim().split(/[\s,]+/)[0]));
 const nums = (f, k) => (f[k] === undefined ? [] : String(f[k]).trim().split(/[\s,]+/).filter(Boolean).map(Number));
@@ -39,9 +43,28 @@ export class X3DSound {
     return this.notes;
   }
 
+  /** The reverb of Viewer.sound_room() JSON ({rt60, wet} or null: none). */
+  setRoom(json) {
+    const room = JSON.parse(json);
+    if (this.reverb) { this.reverb.disconnect(); this.reverb = null; }
+    if (!room || !(room.wet > 0)) return;
+    const c = this.ctx, seconds = Math.min(6, Math.max(0.05, room.rt60)), len = Math.ceil(seconds * c.sampleRate);
+    const ir = c.createBuffer(2, len, c.sampleRate);
+    // -60 dB at rt60: amplitude e^(-6.91 t / rt60).
+    for (let ch = 0; ch < 2; ch++) {
+      const d = ir.getChannelData(ch);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.exp((-6.91 * i) / (room.rt60 * c.sampleRate));
+    }
+    const conv = new ConvolverNode(c, { buffer: ir });
+    const wet = new GainNode(c, { gain: room.wet });
+    this.out.connect(conv).connect(wet).connect(c.destination);
+    this.reverb = conv;
+  }
+
   stop() {
     for (const s of this.sources) { try { s.stop(); } catch { /* never started */ } }
     this.out.disconnect();
+    if (this.reverb) { this.reverb.disconnect(); this.reverb = null; }
     this.out = new GainNode(this.ctx, { gain: 1 });
     this.out.connect(this.ctx.destination);
     this.panners = []; this.sources = []; this.listener = null; this.notes = []; this.byDef = new Map();

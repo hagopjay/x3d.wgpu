@@ -268,6 +268,7 @@ fn default_container(name: &str) -> &'static str {
         "TextureProperties" => "textureProperties",
         "LineProperties" => "lineProperties",
         "FillProperties" => "fillProperties",
+        "AcousticProperties" => "acousticProperties",
         n if n.ends_with("Material") => "material",
         n if n.ends_with("Texture") || n.ends_with("Texture3D") => "texture",
         "Box" | "Sphere" | "Cone" | "Cylinder" | "Text" | "ElevationGrid" | "GeoElevationGrid" | "Extrusion"
@@ -339,6 +340,11 @@ const TEXCOORD_NODES: &[&str] = &[
     "MultiTextureCoordinate",
 ];
 
+/// Ids of the textures the renderer draws into (GeneratedCubeMapTexture, RenderedTexture). 🦀 One
+/// counter for the whole process: Inlined files are parsed by their own parsers, and their targets
+/// must not be mistaken for ours.
+static NEXT_TARGET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 fn is_texture(name: &str) -> bool {
     name.ends_with("Texture") || name.ends_with("Texture3D") || name == "ImageTextureAtlas"
 }
@@ -386,8 +392,15 @@ struct Loader<'a, 'i> {
     scopes: Vec<u32>,
     /// The ClipPlanes that cut what we are inside right now ([`Scene::clip_planes`]).
     clips: Vec<u32>,
+    /// The LocalFogs around what we are inside right now (the innermost wins).
+    local_fogs: Vec<u32>,
     /// Each GeneratedCubeMapTexture node's [`crate::scene::GeneratedCube::id`].
     generated_cubes: HashMap<roxmltree::NodeId, u32>,
+    /// Each RenderedTexture node's [`crate::scene::RenderedTexture::id`] and texture.
+    rendered_ids: HashMap<NodeId, TextureRef>,
+    /// RenderedTextures whose viewpoint and excludeNodes are settled once the whole scene is read:
+    /// (index in `Scene::rendered_textures`, the viewpoint's DEF, the excluded nodes).
+    rendered_pending: Vec<(usize, Option<&'a str>, Vec<NodeId>)>,
     /// Each 3D texture node's index in `Scene::textures_3d` (DEF/USE share it).
     textures_3d: HashMap<NodeId, u32>,
     /// The 3D textures shapes show, by `Scene::textures_3d` index: one shared copy each.
@@ -435,6 +448,13 @@ struct Loader<'a, 'i> {
     shader_ids: HashMap<NodeId, u32>,
     /// RigidBody node → (collection, body) in `Scene::physics`, for ROUTEs.
     body_ids: HashMap<NodeId, (u32, u32)>,
+    /// Each collidable node's id ([`crate::physics::Collider::collidable`]), by node.
+    collidable_ids: HashMap<NodeId, u32>,
+    /// Each RigidBodyCollection `collider` (a CollisionCollection) and the collection it belongs to.
+    collision_collections: HashMap<NodeId, u32>,
+    /// Each CollisionSensor's index in `Scene::collision_sensors`, and the CollisionCollection it watches.
+    sensor_ids: HashMap<NodeId, u32>,
+    sensor_colliders: Vec<(usize, Option<NodeId>)>,
     /// TransformSensors and their `targetObject` elements, placed once every node is drawn.
     sensor_targets: Vec<(u32, NodeId)>,
     /// Polygon geometry → its morph in `Scene::morphs` (a skin and a ROUTE may both want one).
@@ -499,7 +519,10 @@ impl<'a, 'i> Loader<'a, 'i> {
             lod: Vec::new(),
             scopes: Vec::new(),
             clips: Vec::new(),
+            local_fogs: Vec::new(),
             generated_cubes: HashMap::new(),
+            rendered_ids: HashMap::new(),
+            rendered_pending: Vec::new(),
             textures_3d: HashMap::new(),
             volumes_3d: HashMap::new(),
             viewpoint_groups: Vec::new(),
@@ -524,6 +547,10 @@ impl<'a, 'i> Loader<'a, 'i> {
             anim_ids: HashMap::new(),
             shader_ids: HashMap::new(),
             body_ids: HashMap::new(),
+            collidable_ids: HashMap::new(),
+            collision_collections: HashMap::new(),
+            sensor_ids: HashMap::new(),
+            sensor_colliders: Vec::new(),
             sensor_targets: Vec::new(),
             morph_ids: HashMap::new(),
             humanoids: Vec::new(),
@@ -534,7 +561,8 @@ impl<'a, 'i> Loader<'a, 'i> {
             font_libraries: doc.descendants().filter(|n| n.has_tag_name("FontLibrary")).collect(),
             pick_targets: doc
                 .descendants()
-                .filter(|n| n.attribute("containerField") == Some("pickTarget"))
+                // RenderedTexture excludeNodes are found the same way.
+                .filter(|n| matches!(n.attribute("containerField"), Some("pickTarget" | "excludeNodes")))
                 .filter_map(|n| n.attribute("USE").or_else(|| n.attribute("DEF")))
                 .collect(),
             pick_draws: HashMap::new(),
@@ -601,6 +629,7 @@ impl<'a, 'i> Loader<'a, 'i> {
         // ClipPlanes cut them.
         let outer = self.sensors.len();
         let outer_clips = self.clips.len();
+        let outer_fogs = self.local_fogs.len();
         let found: Vec<_> = elements(n).filter_map(|c| self.resolve(c).ok()).collect();
         for c in found {
             if c.has_tag_name("ClipPlane") {
@@ -613,6 +642,18 @@ impl<'a, 'i> Loader<'a, 'i> {
                     self.clips.push(self.scene.clip_planes.len() as u32);
                 }
                 self.scene.clip_planes.push(plane);
+            } else if c.has_tag_name("LocalFog") {
+                // 19775-1 24.4.3: it fogs its siblings and what is below them, in place of the Fog.
+                let range: f32 = c.field_or("visibilityRange", 0.0)?;
+                if c.field_or("enabled", true)? && range > 0.0 {
+                    let kind = c.attribute("fogType").unwrap_or("LINEAR").trim().trim_matches('"').to_ascii_uppercase();
+                    self.local_fogs.push(self.scene.local_fogs.len() as u32);
+                    self.scene.local_fogs.push(Fog {
+                        color: c.field_or("color", Vec3::ONE)?,
+                        exponential: kind.starts_with("EXPONENTIAL"),
+                        visibility_range: range,
+                    });
+                }
             } else if POINTER_SENSORS.contains(&c.name()) {
                 if let Some(id) = self.anim_node_of(c, c.attribute("DEF").unwrap_or_default()) {
                     self.sensors.push(SensorRef { id, level: depth as u32 });
@@ -633,6 +674,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             .try_for_each(|c| self.visit(c, world, depth + 1));
         self.sensors.truncate(outer);
         self.clips.truncate(outer_clips);
+        self.local_fogs.truncate(outer_fogs);
         if scoped {
             self.scopes.pop();
         }
@@ -893,9 +935,13 @@ impl<'a, 'i> Loader<'a, 'i> {
             "Background" | "TextureBackground" => self.background(n),
             "Fog" => self.fog(n),
             // Read by its parent group (`children`), which hands it to its siblings.
-            "ClipPlane" => Ok(()),
+            "ClipPlane" | "LocalFog" => Ok(()),
             "Inline" => self.inline(n, world),
             "RigidBodyCollection" => self.rigid_body_collection(n, world),
+            "CollisionSensor" => self.collision_sensor(n),
+            // A CollisionCollection or CollisionSpace counts where a collection's `collider` or a
+            // CollisionSensor names it; a Contact is what a CollisionSensor sends, nothing to draw.
+            "CollisionCollection" | "CollisionSpace" | "Contact" => Ok(()),
             // A collidable placed in the scene graph draws its shape where it sits (static).
             "CollidableShape" | "CollidableOffset" => self.collidable(n, world, depth, &mut Vec::new()),
             _ if crate::sound::SOUND_ROOTS.contains(&name) => {
@@ -976,12 +1022,25 @@ impl<'a, 'i> Loader<'a, 'i> {
                     });
                 }
                 "RigidBody" => {}
-                "BallJoint" | "SingleAxisHingeJoint" | "SliderJoint" | "UniversalJoint" | "DoubleAxisHingeJoint" => {
+                "BallJoint"
+                | "SingleAxisHingeJoint"
+                | "SliderJoint"
+                | "UniversalJoint"
+                | "DoubleAxisHingeJoint"
+                | "MotorJoint" => {
                     joints.push(c);
                 }
-                "MotorJoint" => self.scene.report.unsupported("MotorJoint"),
-                // Contacts come from every pair of collidables; a CollisionCollection adds nothing to that yet.
-                "CollisionCollection" | "CollisionSpace" | "CollisionSensor" => {}
+                // The `collider`: which collidables touch, and how (without one, all of them do).
+                "CollisionCollection" if coll.collider.is_none() => {
+                    coll.collider = Some(self.collision_filter(c)?);
+                    self.collision_collections.insert(c.id(), ci);
+                }
+                "CollisionCollection" => {
+                    self.scene.report.approximated(
+                        "a second CollisionCollection in a RigidBodyCollection (the first is its collider)",
+                    );
+                }
+                "CollisionSensor" => self.collision_sensor(c)?,
                 other => self.scene.report.unsupported(&format!("{other} (in a RigidBodyCollection)")),
             }
         }
@@ -1005,6 +1064,24 @@ impl<'a, 'i> Loader<'a, 'i> {
                     min: j.field_or("minSeparation", 0.0f32)?,
                     max: j.field_or("maxSeparation", 1.0f32)?,
                 },
+                "MotorJoint" => {
+                    let enabled = j.field_or("enabledAxes", 1i32)?.clamp(0, 3) as usize;
+                    let mut axes = [None; 3];
+                    for (k, slot) in axes.iter_mut().enumerate().take(enabled) {
+                        let a: Vec3 = j.field_or(&format!("motor{}Axis", k + 1), Vec3::ZERO)?;
+                        if a.length_squared() > 1e-12 {
+                            *slot = Some(crate::physics::MotorAxis {
+                                axis: a.normalize(),
+                                angle: j.field_or(&format!("axis{}Angle", k + 1), 0.0f32)?,
+                                torque: j.field_or(&format!("axis{}Torque", k + 1), 0.0f32)?,
+                            });
+                        }
+                    }
+                    self.scene.report.approximated(
+                        "MotorJoint (motorNAngle / motorNAngleRate are not sent; stops and angle events are not read)",
+                    );
+                    JointKind::Motor { axes, auto_calc: j.field_or("autoCalc", false)? }
+                }
                 _ => JointKind::TwoAxis { axis1: axis("axis1", Vec3::X)?, axis2: axis("axis2", Vec3::Y)? },
             };
             if matches!(j.name(), "UniversalJoint" | "DoubleAxisHingeJoint") {
@@ -1043,6 +1120,7 @@ impl<'a, 'i> Loader<'a, 'i> {
         let node = self.scene.nodes.len() as u32;
         self.scene.nodes.push(TransformNode { parent: Some(self.node()), local: Local::Trs(trs), world });
         self.node_stack.push(node);
+        let id = self.collidable_id(n);
         let mut inner = Vec::new();
         let result = (|| -> Result<()> {
             for c in elements(n) {
@@ -1085,11 +1163,17 @@ impl<'a, 'i> Loader<'a, 'i> {
                                     shape: ColliderShape::Box { size: hi - lo },
                                     translation: (lo + hi) * 0.5,
                                     rotation: Quat::IDENTITY,
+                                    collidable: [id, id],
                                 });
                                 continue;
                             }
                         };
-                        inner.push(Collider { shape, translation: Vec3::ZERO, rotation: Quat::IDENTITY });
+                        inner.push(Collider {
+                            shape,
+                            translation: Vec3::ZERO,
+                            rotation: Quat::IDENTITY,
+                            collidable: [id, id],
+                        });
                     }
                     "CollidableShape" | "CollidableOffset" => self.collidable(c, world, depth + 1, &mut inner)?,
                     other => self.scene.report.unsupported(&format!("{other} (in a {})", n.name())),
@@ -1103,7 +1187,80 @@ impl<'a, 'i> Loader<'a, 'i> {
             shape: c.shape,
             translation: trs.translation + trs.rotation * c.translation,
             rotation: trs.rotation * c.rotation,
+            // The outermost collidable around it ends up second.
+            collidable: [c.collidable[0], id],
         }));
+        Ok(())
+    }
+
+    /// A collidable node's id (DEF/USE share one).
+    fn collidable_id(&mut self, n: Node<'a, 'i>) -> u32 {
+        let next = self.collidable_ids.len() as u32;
+        *self.collidable_ids.entry(n.id()).or_insert(next)
+    }
+
+    /// A CollisionCollection: its collidables (through CollisionSpaces too) and contact parameters.
+    fn collision_filter(&mut self, n: Node<'a, 'i>) -> Result<crate::physics::CollisionFilter> {
+        fn gather<'a, 'i>(l: &mut Loader<'a, 'i>, n: Node<'a, 'i>, depth: usize, out: &mut Vec<u32>) -> Result<()> {
+            for c in elements(n) {
+                let c = l.resolve(c)?;
+                match c.name() {
+                    "CollidableShape" | "CollidableOffset" => {
+                        let id = l.collidable_id(c);
+                        if !out.contains(&id) {
+                            out.push(id);
+                        }
+                    }
+                    "CollisionSpace" if depth < 16 && c.field_or("enabled", true)? => gather(l, c, depth + 1, out)?,
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        let mut members = Vec::new();
+        gather(self, n, 0, &mut members)?;
+        let applied: Vec<String> = n.field_or("appliedParameters", vec!["BOUNCE".to_owned()])?;
+        let has = |p: &str| applied.iter().any(|a| a == p);
+        let friction: Vec2 = n.field_or("frictionCoefficients", Vec2::ZERO)?;
+        if applied
+            .iter()
+            .any(|a| !matches!(a.as_str(), "BOUNCE" | "USER_FRICTION" | "FRICTION_COEFFICIENT-2" | "DEFAULT"))
+        {
+            self.scene.report.approximated(
+                "CollisionCollection appliedParameters past BOUNCE and USER_FRICTION (slip, softness and surface speed are not read)",
+            );
+        }
+        Ok(crate::physics::CollisionFilter {
+            enabled: n.field_or("enabled", true)?,
+            members,
+            bounce: if has("BOUNCE") { n.field_or("bounce", 0.0f32)?.clamp(0.0, 1.0) } else { 0.0 },
+            min_bounce_speed: n.field_or("minBounceSpeed", 0.1f32)?.max(0.0),
+            friction: (has("USER_FRICTION") || has("FRICTION_COEFFICIENT-2")).then(|| friction.x.max(0.0)),
+        })
+    }
+
+    /// A CollisionSensor: an event source for the contacts of the CollisionCollection it holds.
+    fn collision_sensor(&mut self, n: Node<'a, 'i>) -> Result<()> {
+        if self.sensor_ids.contains_key(&n.id()) {
+            return Ok(());
+        }
+        let mut collider = None;
+        for c in elements(n) {
+            let c = self.resolve(c)?;
+            if c.has_tag_name("CollisionCollection") {
+                collider = Some(c.id());
+                break;
+            }
+        }
+        let index = self.scene.collision_sensors.len();
+        self.sensor_ids.insert(n.id(), index as u32);
+        self.sensor_colliders.push((index, collider));
+        self.scene.collision_sensors.push(crate::physics::CollisionSensor {
+            def: n.attribute("DEF").map(str::to_owned),
+            enabled: n.field_or("enabled", true)?,
+            collection: None,
+            anim: None,
+        });
         Ok(())
     }
 
@@ -1189,9 +1346,25 @@ impl<'a, 'i> Loader<'a, 'i> {
             material_id,
             switches: self.switch_guards.as_slice().into(),
             sensors: self.nearest_sensors().into(),
+            fog: self.local_fogs.last().copied(),
             mesh,
             transform: world,
         });
+        // AcousticProperties: the surface joins the room a sound host reverberates (sound::Room).
+        if let Some(ap) = appearance.map(|a| self.child(a, &["AcousticProperties"])).transpose()?.flatten() {
+            if self.scene.acoustics.is_empty() {
+                self.scene.report.approximated(
+                    "AcousticProperties (one room reverb from Sabine's formula; no reflections are traced)",
+                );
+            }
+            self.scene.acoustics.push(crate::sound::AcousticSurface {
+                draw: self.scene.draws.len() as u32 - 1,
+                absorption: ap.field_or("absorption", 0.0f32)?,
+                diffuse: ap.field_or("diffuse", 0.0f32)?,
+                refraction: ap.field_or("refraction", 0.0f32)?,
+                specular: ap.field_or("specular", 0.0f32)?,
+            });
+        }
         if screen {
             self.node_stack.pop();
         }
@@ -1328,6 +1501,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             self.scene.report.approximated("Tangent (the normal map's frame comes from screen derivatives)");
         }
         mesh.label = g.label();
+        self.fog_coordinates(g, &mut mesh)?;
         Ok(Some(mesh))
     }
 
@@ -2007,6 +2181,58 @@ impl<'a, 'i> Loader<'a, 'i> {
             Some(c) => c.field_or("point", Vec::new()),
             None => Ok(Vec::new()),
         }
+    }
+
+    /// FogCoordinate (19775-1 24.4.2): each point's fog depth, 0 clear to 1 all fog, in place of its
+    /// distance from the eye. Depths follow the geometry's points (an ElevationGrid's grid points), so
+    /// each vertex takes the depth of the point it stands on. They ride in `texcoord[2]`, which only
+    /// 3D texture coordinates and TextureCoordinateGenerator use: with those the depths are dropped.
+    fn fog_coordinates(&mut self, g: Node<'a, 'i>, mesh: &mut Mesh) -> Result<()> {
+        let Some(fc) = self.child(g, &["FogCoordinate"])? else { return Ok(()) };
+        let depth: Vec<f32> = fc.field_or("depth", Vec::new())?;
+        if depth.is_empty() {
+            return Ok(());
+        }
+        if mesh.vertices.iter().any(|v| v.texcoord[2] != 0.0)
+            || self.child(g, TEXCOORD_NODES)?.is_some_and(|t| {
+                matches!(t.name(), "TextureCoordinate3D" | "TextureCoordinate4D" | "TextureCoordinateGenerator")
+            })
+        {
+            self.scene.report.approximated("FogCoordinate beside 3D texture coordinates (distance fog is used)");
+            return Ok(());
+        }
+        let points = if g.has_tag_name("ElevationGrid") {
+            let nx = g.field_or::<i32>("xDimension", 0)?.max(0) as usize;
+            let nz = g.field_or::<i32>("zDimension", 0)?.max(0) as usize;
+            let (dx, dz): (f32, f32) = (g.field_or("xSpacing", 1.0)?, g.field_or("zSpacing", 1.0)?);
+            let heights: Vec<f32> = g.field_or("height", Vec::new())?;
+            (0..nz.min(depth.len()))
+                .flat_map(|j| (0..nx).map(move |i| (i, j)))
+                .take(depth.len())
+                .map(|(i, j)| Vec3::new(i as f32 * dx, heights.get(i + j * nx).copied().unwrap_or(0.0), j as f32 * dz))
+                .collect()
+        } else {
+            self.points(g)?
+        };
+        // 🦀 Keyed by the exact bits: tessellation copies positions, it never recomputes them.
+        let key = |p: [f32; 3]| p.map(f32::to_bits);
+        let by_point: HashMap<[u32; 3], f32> =
+            points.iter().zip(&depth).map(|(p, &d)| (key(p.to_array()), d.clamp(0.0, 1.0))).collect();
+        let mut missed = 0usize;
+        for v in &mut mesh.vertices {
+            match by_point.get(&key(v.position)) {
+                Some(&d) => v.texcoord[2] = d,
+                None => missed += 1,
+            }
+        }
+        if missed > 0 {
+            self.scene.report.warn(format!(
+                "{}: {missed} vertices have no FogCoordinate depth (fewer depths than points); they are clear",
+                g.label()
+            ));
+        }
+        mesh.fog_coords = true;
+        Ok(())
     }
 
     /// Color (RGB) or ColorRGBA (RGBA) → RGBA.
@@ -3053,6 +3279,9 @@ impl<'a, 'i> Loader<'a, 'i> {
         if el.has_tag_name("MovieTexture") {
             return self.movie_texture(el);
         }
+        if el.has_tag_name("RenderedTexture") {
+            return self.rendered_texture(el);
+        }
         if !el.has_tag_name("ImageTexture") {
             self.scene.report.unsupported(&format!("{} (only ImageTexture and PixelTexture so far)", el.name()));
             return Ok(None);
@@ -3096,6 +3325,79 @@ impl<'a, 'i> Loader<'a, 'i> {
             inline: None,
             nearest: false,
         }))
+    }
+
+    /// RenderedTexture (X3D 4.1): a 2D picture of the scene from its `viewpoint`, drawn by the renderer
+    /// (see [`crate::scene::RenderedTexture`]). Its camera and excluded draws are settled in `finish`.
+    fn rendered_texture(&mut self, el: Node<'a, 'i>) -> Result<Option<TextureRef>> {
+        if let Some(t) = self.rendered_ids.get(&el.id()) {
+            return Ok(Some(t.clone()));
+        }
+        let dims: Vec<i32> = el.field_or("dimensions", vec![128, 128, 4, 1, 1])?;
+        let side = |i: usize| {
+            let n = dims.get(i).copied().unwrap_or(128);
+            n.clamp(1, crate::scene::RenderedTexture::MAX_SIZE as i32) as u32
+        };
+        let (width, height) = (side(0), side(1));
+        let update = crate::scene::CubeUpdate::parse(el.attribute("update").unwrap_or("NONE").trim_matches('"').trim());
+        let depth: Vec<bool> = el.field_or("depthMap", Vec::new())?;
+        if depth.iter().any(|&d| d) {
+            self.scene.report.approximated("RenderedTexture depthMap (the colour picture is drawn)");
+        }
+        let mut camera = None;
+        let mut exclude = Vec::new();
+        for c in elements(el) {
+            let field = c.attribute("containerField");
+            let c = self.resolve(c)?;
+            match field.unwrap_or(if c.name().ends_with("Viewpoint") { "viewpoint" } else { "" }) {
+                "viewpoint" if camera.is_none() => camera = Some(c),
+                "excludeNodes" => exclude.push(c.id()),
+                "scene" => self.scene.report.approximated("RenderedTexture scene (the main scene is drawn)"),
+                "background" | "fogs" | "foreground" | "navigationInfo" => self
+                    .scene
+                    .report
+                    .approximated(&format!("RenderedTexture {} (the scene's own is used)", field.unwrap_or_default())),
+                _ => {}
+            }
+        }
+        // Where the camera stands until `finish` finds the Viewpoint in the scene: its own fields.
+        let mut viewpoint = Viewpoint::default();
+        if let Some(v) = camera {
+            let d = Viewpoint::default();
+            viewpoint.position = v.field_or("position", d.position)?;
+            viewpoint.orientation = v.field_or("orientation", Quat::IDENTITY)?;
+            if v.has_tag_name("OrthoViewpoint") {
+                let f: Vec<f32> = v.field_or("fieldOfView", vec![-1.0, -1.0, 1.0, 1.0])?;
+                let get = |i: usize, d: f32| f.get(i).copied().unwrap_or(d);
+                viewpoint.ortho = Some([get(0, -1.0), get(1, -1.0), get(2, 1.0), get(3, 1.0)]);
+            } else {
+                viewpoint.field_of_view = v.field_or("fieldOfView", d.field_of_view)?;
+            }
+            viewpoint.def = v.attribute("DEF").unwrap_or_default().to_owned();
+        }
+        let id = NEXT_TARGET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.rendered_pending.push((
+            self.scene.rendered_textures.len(),
+            camera.and_then(|v| v.attribute("DEF")),
+            exclude,
+        ));
+        self.scene.rendered_textures.push(crate::scene::RenderedTexture {
+            id,
+            width,
+            height,
+            update,
+            viewpoint,
+            exclude: Vec::new(),
+        });
+        let t = TextureRef {
+            path: crate::scene::RenderedTexture::path(id),
+            repeat_s: el.field_or("repeatS", true)?,
+            repeat_t: el.field_or("repeatT", true)?,
+            inline: None,
+            nearest: false,
+        };
+        self.rendered_ids.insert(el.id(), t.clone());
+        Ok(Some(t))
     }
 
     /// MovieTexture: its frames decoded into an atlas, played by texture matrix ([`crate::movie`]).
@@ -3669,11 +3971,10 @@ impl<'a, 'i> Loader<'a, 'i> {
         if el.has_tag_name("GeneratedCubeMapTexture") {
             // 🦀 One counter for the whole process: Inlined files are parsed by their own parsers,
             // and their cubes must not be mistaken for ours.
-            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let id = *self
                 .generated_cubes
                 .entry(el.id())
-                .or_insert_with(|| NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                .or_insert_with(|| NEXT_TARGET.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
             let size: i32 = el.field_or("size", 128)?;
             let size = (size.clamp(8, 1024) as u32).next_power_of_two().min(1024);
             let update =
@@ -4591,6 +4892,10 @@ impl<'a, 'i> Loader<'a, 'i> {
                     let &(collection, body) = self.body_ids.get(&n.id())?;
                     AnimNode::Behaviour(Behaviour::RigidBody { collection, body })
                 }
+                "CollisionSensor" => {
+                    let &index = self.sensor_ids.get(&n.id())?;
+                    AnimNode::Behaviour(Behaviour::CollisionSensor { index })
+                }
                 name if crate::follow::mf_kind_of(name).is_some() => {
                     let (kind, damper) = crate::follow::mf_kind_of(name)?;
                     AnimNode::Behaviour(Behaviour::MfFollower(Box::new(self.mf_follower(n, kind, damper)?)))
@@ -4965,12 +5270,39 @@ impl<'a, 'i> Loader<'a, 'i> {
                 p.targets = targets;
             }
         }
+        // RenderedTextures: the camera where its Viewpoint stands in the scene, and the draws left out.
+        for (i, def, exclude) in std::mem::take(&mut self.rendered_pending) {
+            let placed = def.and_then(|d| self.scene.viewpoints.iter().find(|v| v.def == d)).cloned();
+            let draws: Vec<u32> =
+                exclude.iter().flat_map(|n| self.pick_draws.get(n).into_iter().flatten().copied()).collect();
+            let r = &mut self.scene.rendered_textures[i];
+            if let Some(v) = placed {
+                r.viewpoint = v;
+            }
+            r.exclude = draws;
+        }
+        // CollisionSensors: the collection whose collider each watches.
+        for (i, collider) in std::mem::take(&mut self.sensor_colliders) {
+            let collection = collider.and_then(|c| self.collision_collections.get(&c).copied());
+            if collection.is_none() {
+                self.scene.report.approximated(
+                    "CollisionSensor whose CollisionCollection is no RigidBodyCollection's collider (it reports no contacts)",
+                );
+            }
+            self.scene.collision_sensors[i].collection = collection;
+        }
         // Skins with displacers or binding coordinates start posed.
         self.scene.pose_skins();
         let s = &mut self.scene;
         for (i, a) in s.animation.nodes.iter().enumerate() {
-            if let AnimNode::Behaviour(Behaviour::RigidBody { collection, body }) = a {
-                s.physics[*collection as usize].bodies[*body as usize].anim = Some(i as u32);
+            match a {
+                AnimNode::Behaviour(Behaviour::RigidBody { collection, body }) => {
+                    s.physics[*collection as usize].bodies[*body as usize].anim = Some(i as u32);
+                }
+                AnimNode::Behaviour(Behaviour::CollisionSensor { index }) => {
+                    s.collision_sensors[*index as usize].anim = Some(i as u32);
+                }
+                _ => {}
             }
         }
         let mut stats = s.report.stats;

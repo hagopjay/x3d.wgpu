@@ -8,8 +8,8 @@ fn scene(body: &str) -> x3d_scene::Scene {
 
 #[test]
 fn unseen_children_of_an_appearance_are_counted() {
-    let s = scene("<Shape><Appearance><AcousticProperties absorption='0.5'/></Appearance><Box/></Shape>");
-    assert_eq!(s.report.unsupported.get("AcousticProperties"), Some(&1));
+    let s = scene("<Shape><Appearance><FutureProperties absorption='0.5'/></Appearance><Box/></Shape>");
+    assert_eq!(s.report.unsupported.get("FutureProperties"), Some(&1));
 }
 
 #[test]

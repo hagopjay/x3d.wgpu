@@ -44,6 +44,7 @@ pub mod points;
 pub mod post;
 pub mod projectors;
 pub mod reflect;
+pub mod rendered;
 pub mod renderer;
 pub mod scripts;
 pub mod shadows;

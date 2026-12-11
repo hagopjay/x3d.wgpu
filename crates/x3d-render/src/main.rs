@@ -769,6 +769,12 @@ fn main() -> Result<()> {
             for (i, vp) in scene.viewpoints.iter().enumerate() {
                 println!("viewpoint {i}: {:?} at {:.2}", vp.description, vp.position);
             }
+            if let Some(r) = x3d_scene::sound::Room::of(&scene) {
+                println!(
+                    "acoustic room: RT60 {:.2} s, reverb level {:.2} ({:.0} m³, {:.0} m² of AcousticProperties surfaces)",
+                    r.rt60, r.wet, r.volume, r.area
+                );
+            }
             if shapes {
                 for d in &scene.draws {
                     let m = &d.material;
