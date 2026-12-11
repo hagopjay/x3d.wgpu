@@ -133,6 +133,8 @@ var<private> draw: Draw;   // this invocation's own entry, set first in every en
 @group(2) @binding(5) var s_material: sampler;
 // A cube map texture the surface reflects (see TEX_REFLECTION); a white cube when there is none.
 @group(2) @binding(6) var t_reflection: texture_cube<f32>;
+// A 3D texture (PixelTexture3D, ComposedTexture3D, ImageTexture3D) in Appearance.texture; white 1³ when none.
+@group(2) @binding(7) var t_volume: texture_3d<f32>;
 
 // Which texture slots are really in use (the rest are bound to a 1×1 white).
 const TEX_BASE: u32 = 1u;
@@ -142,6 +144,7 @@ const TEX_OCCLUSION: u32 = 8u;
 const TEX_EMISSIVE: u32 = 16u;
 const TEX_REFLECTION: u32 = 32u;  // multiplied into the base colour…
 const TEX_REFLECT_ADD: u32 = 64u; // …or added to it
+const TEX_VOLUME: u32 = 128u;     // a 3D texture stands in for t_base, at (s, t, r)
 
 // This draw's layer, its camera's clip space (depth slice included) and its eye.
 fn layer_cam() -> LayerCam { return frame.layers[min(draw.light_mask.z, 7u)]; }
@@ -170,6 +173,7 @@ struct VsOut {
     @location(3) view_depth: f32,
     @location(4) uv: vec2f,
     @location(5) @interpolate(flat) inst: u32,
+    @location(6) uv_r: f32,           // the texture matrix's r, for 3D textures
 }
 
 @vertex
@@ -182,7 +186,9 @@ fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     out.normal = (draw.normal_matrix * vec4f(in.normal, 0.0)).xyz;
     out.color = in.color;
     out.view_depth = -(frame.view * world).z;
-    out.uv = (draw.texture_matrix * vec4f(in.texcoord, 1.0)).xy;
+    let tc = draw.texture_matrix * vec4f(in.texcoord, 1.0);
+    out.uv = tc.xy;
+    out.uv_r = tc.z;
     out.inst = inst;
     return out;
 }
@@ -740,7 +746,9 @@ fn shade(in: VsOut, front: bool) -> vec4f {
     // (every pixel of a 2×2 quad together), so do them all first, before
     // any branch that depends on per-pixel values.
     let uv = vec2f(in.uv.x, 1.0 - in.uv.y);  // X3D's t runs up the image; texel rows run down
-    let tex_base = textureSample(t_base, s_material, uv);
+    // A 3D texture's texels go bottom-up like X3D's t, so (s, t, r) samples it unflipped.
+    let tex_volume = textureSample(t_volume, s_material, vec3f(in.uv, in.uv_r));
+    let tex_base = select(textureSample(t_base, s_material, uv), tex_volume, (draw.flags.w & TEX_VOLUME) != 0u);
     let tex_normal = textureSample(t_normal, s_material, uv).rgb;
     let tex_mr = textureSample(t_metal_rough, s_material, uv);
     let tex_occlusion = textureSample(t_occlusion, s_material, uv).r;

@@ -216,6 +216,8 @@ pub mod texture_bits {
     pub const REFLECTION: u32 = 32;
     /// …or added to it.
     pub const REFLECT_ADD: u32 = 64;
+    /// A 3D texture (group 2 binding 7) stands in for the base colour texture.
+    pub const VOLUME: u32 = 128;
 }
 
 /// Bits in `light_mask[3]`.

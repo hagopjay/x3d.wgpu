@@ -50,6 +50,9 @@ pub fn fields_of(nodes: &[AnimNode], node: u32) -> &'static [(&'static str, &'st
             Target::TextureTransform { .. } => {
                 &[("translation", "SFVec2f"), ("scale", "SFVec2f"), ("center", "SFVec2f"), ("rotation", "SFFloat")]
             }
+            Target::TextureTransform3D { .. } => {
+                &[("translation", "SFVec3f"), ("scale", "SFVec3f"), ("center", "SFVec3f"), ("rotation", "SFRotation")]
+            }
             Target::Coordinate(_) => &[("point", "MFVec3f")],
             Target::Text { .. } => &[
                 ("string", "MFString"),
@@ -138,6 +141,13 @@ impl Scene {
                     "scale" => v(Value::Vec2(fields.scale)),
                     "center" => v(Value::Vec2(fields.center)),
                     "rotation" => v(Value::Float(fields.rotation)),
+                    _ => None,
+                },
+                Target::TextureTransform3D { fields, .. } => match field {
+                    "translation" => v(Value::Vec3(fields.translation)),
+                    "scale" => v(Value::Vec3(fields.scale)),
+                    "center" => v(Value::Vec3(fields.center)),
+                    "rotation" => v(Value::Rotation(fields.rotation)),
                     _ => None,
                 },
                 Target::Coordinate(m) if field == "point" => {

@@ -11,7 +11,7 @@
 //! ImageTexture3D reads NRRD (`.nrrd`, or a `.nhdr` header with a detached data file): `raw`, `ascii`
 //! and (feature `gzip`) `gzip` encodings, 8/16/32-bit integers and floats, either endianness, 3 axes or
 //! 4 with the components first. Wider values are scaled from their own min..max into 0..255
-//! (an approximation the loader reports). DDS and DICOM are not read.
+//! (an approximation the loader reports). Uncompressed DDS volumes are read by [`crate::dds`]; DICOM is not.
 
 use std::path::Path;
 

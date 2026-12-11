@@ -478,6 +478,21 @@ pub fn cone(bottom_radius: f32, height: f32, parts: Parts, segments: u32) -> Mes
     b.finish()
 }
 
+/// A copy of `mesh` whose texture coordinates are its positions mapped onto its bounding box: (0, 0, 0) at
+/// the minimum corner, (1, 1, 1) at the maximum, one axis each (a flat axis gets ½). The default for 3D
+/// textures (19775-1 33.2.2).
+pub fn box_texcoords(mesh: &Mesh) -> Mesh {
+    let (lo, hi) = (mesh.bounds.min, mesh.bounds.max);
+    let size = hi - lo;
+    let mut out = mesh.clone();
+    for v in &mut out.vertices {
+        let p = Vec3::from(v.position);
+        let t = Vec3::select(size.cmpgt(Vec3::splat(1e-12)), (p - lo) / size, Vec3::splat(0.5));
+        v.texcoord = t.into();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

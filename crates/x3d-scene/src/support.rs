@@ -75,6 +75,7 @@ const DRAWN: &[&str] = &[
     "PixelTexture",
     "TextureCoordinate",
     "TextureCoordinate3D",
+    "TextureCoordinate4D",
     "TextureTransform",
     "TextureTransform3D",
     "TextureTransformMatrix3D",
