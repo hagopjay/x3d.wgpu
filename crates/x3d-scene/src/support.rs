@@ -171,7 +171,8 @@ const DRAWN: &[&str] = &[
     "Matrix4VertexAttribute",
 ];
 
-const APPROXIMATED: &[&str] = &["MultiTextureCoordinate", "TextureCoordinateGenerator", "TwoSidedMaterial", "Tangent"];
+const APPROXIMATED: &[&str] =
+    &["MultiTextureCoordinate", "TextureCoordinateGenerator", "TwoSidedMaterial", "Tangent", "AcousticProperties"];
 
 const SILENT: &[&str] =
     &["WorldInfo", "ProtoDeclare", "ExternProtoDeclare", "IMPORT", "EXPORT", "IS", "connect", "field", "fieldValue"];

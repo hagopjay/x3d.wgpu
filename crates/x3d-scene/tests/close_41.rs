@@ -397,3 +397,59 @@ fn local_fog_and_fog_coordinate_are_drawn_in_the_support_table() {
         assert_eq!(x3d_scene::support::static_support(name), x3d_scene::support::Support::Drawn, "{name}");
     }
 }
+
+/// A 10 × 4 × 8 room of six thin walls, each with these AcousticProperties.
+fn room(props: &str) -> String {
+    let wall = |at: &str, size: &str| {
+        format!(
+            "<Transform translation='{at}'><Shape><Appearance><Material/>{props}</Appearance><Box size='{size}'/></Shape></Transform>"
+        )
+    };
+    format!(
+        "<X3D><Scene>{}{}{}{}{}{}<Shape><Box/></Shape></Scene></X3D>",
+        wall("0 0 0", "10 0.02 8"),
+        wall("0 4 0", "10 0.02 8"),
+        wall("-5 2 0", "0.02 4 8"),
+        wall("5 2 0", "0.02 4 8"),
+        wall("0 2 -4", "10 4 0.02"),
+        wall("0 2 4", "10 4 0.02"),
+    )
+}
+
+#[test]
+fn acoustic_properties_give_a_sabine_room() {
+    use x3d_scene::sound::Room;
+    let s = parse_str(&room("<AcousticProperties absorption='0.2' specular='0.6' diffuse='0.2'/>")).unwrap();
+    assert_eq!(s.acoustics.len(), 6, "the plain box at the end has none");
+    assert!(format!("{:?}", s.report.approximated).contains("AcousticProperties"));
+    let r = Room::of(&s).unwrap();
+    assert!((r.volume - 10.02 * 4.02 * 8.02).abs() < 0.5, "the box the walls span: {}", r.volume);
+    // Both faces of every wall count: about twice 2·(10·4 + 10·8 + 4·8) m².
+    assert!((r.area - 2.0 * 2.0 * (40.0 + 80.0 + 32.0)).abs() < 10.0, "{}", r.area);
+    let sabine = 0.161 * r.volume / (0.2 * r.area);
+    assert!((r.rt60 - sabine).abs() < 1e-3, "{} vs {sabine}", r.rt60);
+    assert!((r.wet - 0.64).abs() < 1e-3, "(1 − 0.2) × (0.6 + 0.2): {}", r.wet);
+    // Twice the absorption, half the time; refraction lets sound out.
+    let harder =
+        Room::of(&parse_str(&room("<AcousticProperties absorption='0.4' specular='1' refraction='0.1'/>")).unwrap())
+            .unwrap();
+    assert!((harder.rt60 * 2.0 - r.rt60).abs() < 1e-3);
+    assert!((harder.wet - 0.5).abs() < 1e-3);
+    // Nothing absorbs: the longest reverb.
+    let live = Room::of(&parse_str(&room("<AcousticProperties specular='1'/>")).unwrap()).unwrap();
+    assert_eq!(live.rt60, Room::MAX_RT60);
+    assert!(Room::json(Some(live)).starts_with("{\"rt60\":10,"));
+    assert_eq!(Room::of(&parse_str(&room("")).unwrap()), None);
+    assert_eq!(Room::json(None), "null");
+}
+
+#[test]
+fn the_acoustic_room_demo_has_a_room() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes/49_acoustic_room.x3d");
+    let s = x3d_scene::load(&path).unwrap();
+    assert_eq!(s.acoustics.len(), 6, "four stone surfaces, a stone block and a curtain");
+    assert_eq!(s.sounds.len(), 1);
+    let r = x3d_scene::sound::Room::of(&s).unwrap();
+    assert!((0.6..1.0).contains(&r.rt60) && r.wet > 0.6, "{r:?}");
+    assert!(s.report.unsupported.is_empty(), "{:?}", s.report.unsupported);
+}

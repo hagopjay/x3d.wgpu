@@ -161,6 +161,12 @@ impl Viewer {
         x3d_scene::sound::to_json(&self.scene.sounds)
     }
 
+    /// The room the scene's AcousticProperties surfaces enclose, as JSON (`{"rt60", "wet", "volume",
+    /// "area"}` or `null`; see `x3d_scene::sound::Room`), for `web/sound.mjs`'s reverb.
+    pub fn sound_room(&self) -> String {
+        x3d_scene::sound::Room::json(x3d_scene::sound::Room::of(&self.scene))
+    }
+
     /// Each sound graph's world pose now, 6 floats each (location xyz, direction xyz), in `sound_graph` order;
     /// then the listener (the camera): eye xyz, forward xyz, up xyz.
     pub fn sound_poses(&self) -> Vec<f32> {

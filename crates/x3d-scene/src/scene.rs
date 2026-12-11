@@ -961,6 +961,8 @@ pub struct Scene {
     pub physics: Vec<crate::physics::BodyCollection>,
     /// X3D 4 CollisionSensors (see [`crate::physics::CollisionSensor`]).
     pub collision_sensors: Vec<crate::physics::CollisionSensor>,
+    /// Surfaces with X3D 4 AcousticProperties (see [`crate::sound::Room`]).
+    pub acoustics: Vec<crate::sound::AcousticSurface>,
 }
 
 /// A Coordinate that a CoordinateInterpolator drives (`ROUTE CI.value_changed TO CO.set_point`). The interpolator's
@@ -1264,6 +1266,8 @@ impl Scene {
             }
         }));
         self.particles.extend(child.particles.iter().map(|p| ParticleSystem { node: p.node + o.nodes, ..p.clone() }));
+        self.acoustics
+            .extend(child.acoustics.iter().map(|a| crate::sound::AcousticSurface { draw: a.draw + o.draws, ..*a }));
         {
             let (_, rotation, _) = m.to_scale_rotation_translation();
             self.rendered_textures.extend(child.rendered_textures.iter().map(|r| RenderedTexture {

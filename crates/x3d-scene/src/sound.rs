@@ -80,6 +80,81 @@ impl SoundGraph {
     }
 }
 
+/// A surface's X3D 4 AcousticProperties (19775-1 16.4.2): how it treats sound that reaches it,
+/// each a fraction of the incoming energy.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AcousticSurface {
+    /// The draw it covers (index into `Scene::draws`).
+    pub draw: u32,
+    pub absorption: f32,
+    pub diffuse: f32,
+    pub refraction: f32,
+    pub specular: f32,
+}
+
+/// The room the acoustic surfaces enclose, for a host's reverb: no per-surface reflections are
+/// traced; instead Sabine's formula gives the reverberation time of the box the surfaces span,
+/// and their reflected energy gives how loud the reverb is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Room {
+    /// Seconds for the sound to fall by 60 dB: 0.161 V / Σ Sᵢ αᵢ, kept to 0.05…10 s.
+    pub rt60: f32,
+    /// Reverb level, 0…1: the area-weighted share of energy the surfaces reflect,
+    /// `(1 − absorption − refraction) × min(1, specular + diffuse)`.
+    pub wet: f32,
+    /// The box's volume, m³, and the surfaces' area, m².
+    pub volume: f32,
+    pub area: f32,
+}
+
+impl Room {
+    pub const MIN_RT60: f32 = 0.05;
+    pub const MAX_RT60: f32 = 10.0;
+
+    /// The room of a scene's acoustic surfaces (`None` without any, or when they enclose no volume).
+    pub fn of(scene: &crate::Scene) -> Option<Self> {
+        let mut bounds = crate::scene::Aabb::EMPTY;
+        let (mut area, mut absorbed, mut reflected) = (0.0f32, 0.0f32, 0.0f32);
+        for a in &scene.acoustics {
+            let Some(d) = scene.draws.get(a.draw as usize) else { continue };
+            bounds = bounds.union(d.world_bounds());
+            let s = surface_area(d);
+            let alpha = a.absorption.clamp(0.0, 1.0);
+            area += s;
+            absorbed += s * alpha;
+            reflected += s
+                * (1.0 - alpha - a.refraction.clamp(0.0, 1.0)).max(0.0)
+                * (a.specular.max(0.0) + a.diffuse.max(0.0)).min(1.0);
+        }
+        let size = bounds.size();
+        let volume = size.x * size.y * size.z;
+        // NaN sizes fail these too.
+        let enclosed = volume > 1e-3 && area > 0.0;
+        if bounds.is_empty() || !enclosed {
+            return None;
+        }
+        let rt60 = (0.161 * volume / absorbed.max(1e-6)).clamp(Self::MIN_RT60, Self::MAX_RT60);
+        Some(Self { rt60, wet: (reflected / area).clamp(0.0, 1.0), volume, area })
+    }
+
+    /// As JSON for `web/sound.mjs` (`null` for no room).
+    pub fn json(room: Option<Self>) -> String {
+        room.map_or_else(
+            || "null".to_owned(),
+            |r| format!("{{\"rt60\":{},\"wet\":{},\"volume\":{},\"area\":{}}}", r.rt60, r.wet, r.volume, r.area),
+        )
+    }
+}
+
+/// A triangle mesh's area in the world (lines and points have none).
+fn surface_area(d: &crate::Draw) -> f32 {
+    if d.mesh.topology != crate::Topology::Triangles {
+        return 0.0;
+    }
+    let p = |i: u32| d.transform.transform_point3(Vec3::from(d.mesh.vertices[i as usize].position));
+    d.mesh.indices.chunks_exact(3).map(|t| (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length() * 0.5).sum()
+}
+
 fn parse_vec3(s: &str) -> Option<Vec3> {
     let mut it = s.split(|c: char| c.is_whitespace() || c == ',').filter(|t| !t.is_empty()).map(str::parse::<f32>);
     match (it.next(), it.next(), it.next()) {

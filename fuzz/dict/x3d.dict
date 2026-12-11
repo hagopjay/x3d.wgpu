@@ -328,3 +328,6 @@
 "MotorJoint"
 "motor1Axis"
 "autoCalc"
+"AcousticProperties"
+"absorption"
+"refraction"

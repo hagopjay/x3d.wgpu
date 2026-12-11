@@ -268,6 +268,7 @@ fn default_container(name: &str) -> &'static str {
         "TextureProperties" => "textureProperties",
         "LineProperties" => "lineProperties",
         "FillProperties" => "fillProperties",
+        "AcousticProperties" => "acousticProperties",
         n if n.ends_with("Material") => "material",
         n if n.ends_with("Texture") || n.ends_with("Texture3D") => "texture",
         "Box" | "Sphere" | "Cone" | "Cylinder" | "Text" | "ElevationGrid" | "GeoElevationGrid" | "Extrusion"
@@ -1349,6 +1350,21 @@ impl<'a, 'i> Loader<'a, 'i> {
             mesh,
             transform: world,
         });
+        // AcousticProperties: the surface joins the room a sound host reverberates (sound::Room).
+        if let Some(ap) = appearance.map(|a| self.child(a, &["AcousticProperties"])).transpose()?.flatten() {
+            if self.scene.acoustics.is_empty() {
+                self.scene.report.approximated(
+                    "AcousticProperties (one room reverb from Sabine's formula; no reflections are traced)",
+                );
+            }
+            self.scene.acoustics.push(crate::sound::AcousticSurface {
+                draw: self.scene.draws.len() as u32 - 1,
+                absorption: ap.field_or("absorption", 0.0f32)?,
+                diffuse: ap.field_or("diffuse", 0.0f32)?,
+                refraction: ap.field_or("refraction", 0.0f32)?,
+                specular: ap.field_or("specular", 0.0f32)?,
+            });
+        }
         if screen {
             self.node_stack.pop();
         }
