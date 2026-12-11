@@ -335,6 +335,15 @@ struct Loader<'a, 'i> {
     scopes: Vec<u32>,
     /// The ClipPlanes that cut what we are inside right now ([`Scene::clip_planes`]).
     clips: Vec<u32>,
+    /// The ViewpointGroups we are inside: (description, displayed).
+    viewpoint_groups: Vec<(String, bool)>,
+    /// The Anchors we are inside ([`Scene::anchors`]), innermost last.
+    anchors: Vec<u32>,
+    /// Collision groups: (transform node, box centre, box size in its space, enabled), made into
+    /// sensors when a ROUTE reads them.
+    collisions: HashMap<NodeId, (u32, Vec3, Vec3, bool)>,
+    /// NavigationInfo `avatarSize[0]`: how near the viewer may come before it collides.
+    avatar_radius: f32,
     /// The pointing-device sensors around us, outermost first.
     sensors: Vec<SensorRef>,
 
@@ -400,6 +409,10 @@ impl<'a, 'i> Loader<'a, 'i> {
             lod: Vec::new(),
             scopes: Vec::new(),
             clips: Vec::new(),
+            viewpoint_groups: Vec::new(),
+            anchors: Vec::new(),
+            collisions: HashMap::new(),
+            avatar_radius: 0.25,
             sensors: Vec::new(),
             node_stack: vec![0],
             switch_guards: Vec::new(),
@@ -490,7 +503,10 @@ impl<'a, 'i> Loader<'a, 'i> {
                 self.anim_node_of(c, c.attribute("DEF").unwrap_or_default());
             }
         }
-        let result = elements(n).try_for_each(|c| self.visit(c, world, depth + 1));
+        // A Collision's proxy only collides (it is read by the Collision itself).
+        let result = elements(n)
+            .filter(|c| c.attribute("containerField") != Some("proxy"))
+            .try_for_each(|c| self.visit(c, world, depth + 1));
         self.sensors.truncate(outer);
         self.clips.truncate(outer_clips);
         if scoped {
@@ -540,11 +556,54 @@ impl<'a, 'i> Loader<'a, 'i> {
                 self.node_stack.pop();
                 result
             }
+            // A group whose bounds (or its proxy's) the viewer collides with; the proxy is never drawn.
+            "Collision" => {
+                let first = self.scene.draws.len();
+                let result = self.children(n, world, depth);
+                let proxy = elements(n).find(|c| c.attribute("containerField") == Some("proxy"));
+                let bounds = match proxy {
+                    Some(p) => {
+                        let mark = self.scene.draws.len();
+                        self.visit(p, world, depth + 1)?;
+                        let b = self.scene.draws[mark..]
+                            .iter()
+                            .map(Draw::world_bounds)
+                            .fold(crate::scene::Aabb::EMPTY, crate::scene::Aabb::union);
+                        self.scene.draws.truncate(mark);
+                        b
+                    }
+                    None => self.scene.draws[first..]
+                        .iter()
+                        .map(Draw::world_bounds)
+                        .fold(crate::scene::Aabb::EMPTY, crate::scene::Aabb::union),
+                };
+                if !bounds.is_empty() {
+                    let local = bounds.transformed(&world.inverse());
+                    let enabled = n.field_or("enabled", n.field_or("collide", true)?)?;
+                    self.collisions.insert(n.id(), (self.node(), local.center(), local.size(), enabled));
+                }
+                result
+            }
+            "Anchor" => {
+                let anchor = self.anchor(n)?;
+                self.anchors.push(self.scene.anchors.len() as u32);
+                self.scene.anchors.push(anchor);
+                let result = self.children(n, world, depth);
+                self.anchors.pop();
+                result
+            }
             _ if GROUPS.contains(&name) => self.children(n, world, depth),
             "InstancedShapes" => self.instanced_shapes(n, world, depth),
+            // A node of the transform tree whose turn follows the viewer (`Scene::face_billboards`).
             "Billboard" => {
-                self.scene.report.approximated("Billboard (drawn as a Group, not turned to face the camera)");
-                self.children(n, world, depth)
+                let axis = n.field_or("axisOfRotation", Vec3::Y)?;
+                let id = self.scene.nodes.len() as u32;
+                let local = Local::Billboard { axis, rotation: Quat::IDENTITY };
+                self.scene.nodes.push(TransformNode { parent: Some(self.node()), local, world });
+                self.node_stack.push(id);
+                let result = self.children(n, world, depth);
+                self.node_stack.pop();
+                result
             }
             "LOD" => {
                 // Keep every level; the renderer picks one per frame from the
@@ -599,9 +658,25 @@ impl<'a, 'i> Loader<'a, 'i> {
             "DirectionalLight" | "PointLight" | "SpotLight" => self.light(n, world),
             "EnvironmentLight" => self.environment_light(n),
             "Viewpoint" | "OrthoViewpoint" => self.viewpoint(n, world),
+            // Viewpoints in a group: listed under its description (or hidden with it); the group's
+            // `size` / `center` region, which would offer them only near it, is not kept.
+            "ViewpointGroup" => {
+                if n.field_or("size", Vec3::ZERO)? != Vec3::ZERO {
+                    self.scene.report.approximated("ViewpointGroup size (its viewpoints are offered everywhere)");
+                }
+                let description = n.attribute("description").unwrap_or_default().to_owned();
+                self.viewpoint_groups.push((description, n.field_or("displayed", true)?));
+                let result = elements(n).try_for_each(|c| self.visit(c, world, depth + 1));
+                self.viewpoint_groups.pop();
+                result
+            }
             "NavigationInfo" => {
                 if !std::mem::replace(&mut self.seen_navigation, true) {
                     self.scene.headlight = n.field_or("headlight", true)?;
+                    let avatar: Vec<f32> = n.field_or("avatarSize", Vec::new())?;
+                    if let Some(&r) = avatar.first() {
+                        self.avatar_radius = r.max(0.0);
+                    }
                 }
                 Ok(())
             }
@@ -876,6 +951,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             lod: self.lod.as_slice().into(),
             scopes: self.scopes.as_slice().into(),
             clips: self.clips.as_slice().into(),
+            anchor: self.anchors.last().copied(),
             node: self.node(),
             material: self.scene.materials[material_id as usize].clone(),
             material_id,
@@ -2050,6 +2126,52 @@ impl<'a, 'i> Loader<'a, 'i> {
         Ok(Some(CubeMap { faces }))
     }
 
+    /// An Anchor's links: `#name` (a Viewpoint here), an X3D file next to the scene (`other.x3d#name`), or
+    /// anything else, for a web browser.
+    fn anchor(&mut self, n: Node<'a, 'i>) -> Result<crate::scene::Anchor> {
+        use crate::scene::Link;
+        let urls: Vec<String> = n.field_or("url", Vec::new())?;
+        let x3d = |p: &str| {
+            let p = p.to_ascii_lowercase();
+            [".x3d", ".x3dv", ".x3dz", ".wrl", ".wrz", ".gltf", ".glb"].iter().any(|e| p.ends_with(e))
+        };
+        let links = urls
+            .iter()
+            .filter_map(|u| {
+                let u = u.trim();
+                if let Some(name) = u.strip_prefix('#') {
+                    return Some(Link::Viewpoint(name.to_owned()));
+                }
+                let (file, view) = u.split_once('#').map_or((u, None), |(f, v)| (f, Some(v.to_owned())));
+                match self.dir {
+                    Some(dir) if !u.contains("://") && x3d(file) => {
+                        Some(Link::File { path: dir.join(file), viewpoint: view })
+                    }
+                    _ if u.is_empty() => None,
+                    _ => Some(Link::Web(u.to_owned())),
+                }
+            })
+            .collect();
+        Ok(crate::scene::Anchor {
+            description: n.attribute("description").unwrap_or_default().to_owned(),
+            parameter: n.field_or("parameter", Vec::new())?,
+            links,
+        })
+    }
+
+    /// Whether a node with a `url` (a texture, an Inline, a sound…) finds one: a `data:` url, or a file next
+    /// to the scene. What a LoadSensor watches; everything is read at load here, so this is its answer.
+    fn url_loads(&self, el: Node<'a, 'i>) -> bool {
+        let urls: Vec<String> = el.field_or("url", Vec::new()).unwrap_or_default();
+        if el.has_tag_name("PixelTexture") {
+            return true;
+        }
+        urls.iter().any(|u| {
+            u.starts_with("data:")
+                || self.dir.is_some_and(|d| !u.contains("://") && d.join(u.split('#').next().unwrap_or(u)).is_file())
+        })
+    }
+
     /// `ImageCubeMapTexture`: one picture (a cross, a strip or an equirectangular panorama) cut into six
     /// faces (see [`crate::cubemap`]).
     fn image_cube_map(&mut self, el: Node<'a, 'i>) -> Result<Option<CubeMap>> {
@@ -2273,8 +2395,9 @@ impl<'a, 'i> Loader<'a, 'i> {
         };
         let scopes = self.scopes.clone();
         let clips = self.clips.clone();
+        let anchor = self.anchors.last().copied();
         let sensors = self.nearest_sensors();
-        self.scene.splice(&child, world, self.node(), (&scopes, &clips), &sensors, &name);
+        self.scene.splice(&child, world, self.node(), (&scopes, &clips, anchor), &sensors, &name);
         Ok(())
     }
 
@@ -2332,8 +2455,19 @@ impl<'a, 'i> Loader<'a, 'i> {
         let (_, rotation, _) = world.to_scale_rotation_translation();
         let index = self.scene.viewpoints.len() as u32;
         self.used_as(n, index);
+        let own = n.attribute("description").unwrap_or_default();
+        let description = self
+            .viewpoint_groups
+            .iter()
+            .map(|(d, _)| d.as_str())
+            .filter(|d| !d.is_empty())
+            .chain([own].into_iter().filter(|d| !d.is_empty()))
+            .collect::<Vec<_>>()
+            .join(" › ");
         self.scene.viewpoints.push(Viewpoint {
-            description: n.attribute("description").unwrap_or_default().to_owned(),
+            description,
+            def: n.attribute("DEF").unwrap_or_default().to_owned(),
+            displayed: self.viewpoint_groups.iter().all(|(_, shown)| *shown),
             position: world.transform_point3(n.field_or("position", d.position)?),
             orientation: rotation * n.field_or("orientation", Quat::IDENTITY)?,
             field_of_view: n.field_or("fieldOfView", d.field_of_view)?,
@@ -2810,6 +2944,12 @@ impl<'a, 'i> Loader<'a, 'i> {
                     AnimNode::Behaviour(Behaviour::Script { slot: self.scene.scripts.len() as u32 - 1 })
                 }
                 "BooleanTrigger" => AnimNode::Behaviour(Behaviour::BooleanTrigger),
+                "LoadSensor" => {
+                    let enabled = n.field_or("enabled", true).unwrap_or(true);
+                    let watched: Vec<Node<'a, 'i>> = elements(n).filter_map(|c| self.resolve(c).ok()).collect();
+                    let loaded = !watched.is_empty() && watched.iter().all(|&c| self.url_loads(c));
+                    AnimNode::Behaviour(Behaviour::LoadSensor { loaded, pending: enabled })
+                }
                 "IntegerTrigger" => {
                     AnimNode::Behaviour(Behaviour::IntegerTrigger { key: n.field_or("integerKey", -1).unwrap_or(-1) })
                 }
@@ -2861,6 +3001,17 @@ impl<'a, 'i> Loader<'a, 'i> {
                         n.field_or("center", Vec3::ZERO).unwrap_or(Vec3::ZERO),
                         n.field_or("size", Vec3::ZERO).unwrap_or(Vec3::ZERO),
                         n.field_or("enabled", true).unwrap_or(true),
+                    ))))
+                }
+                "Collision" => {
+                    let &(node, center, size, enabled) = self.collisions.get(&n.id())?;
+                    let grown = size + Vec3::splat(2.0 * self.avatar_radius);
+                    AnimNode::Behaviour(Behaviour::Env(Box::new(EnvSensor::new(
+                        EnvKind::Collision,
+                        node,
+                        center,
+                        grown,
+                        enabled,
                     ))))
                 }
                 "KeySensor" => AnimNode::Behaviour(Behaviour::Key(Box::new(KeySensor::new(
