@@ -1,0 +1,12 @@
+<X3D><Scene>
+<PickableGroup DEF='T'><Transform translation='1.2 0 0'><Shape><Box size='1 1 1'/></Shape></Transform></PickableGroup>
+<VolumePickSensor DEF='V' intersectionType='GEOMETRY'>
+  <IndexedFaceSet containerField='pickingGeometry' coordIndex='0 2 1 -1 0 1 3 -1 0 3 2 -1 1 2 3'>
+    <Coordinate point='-1 -0.5 -0.5  0.9 -0.9 -0.9  -1 0.5 -0.5  -1 -0.5 0.5'/></IndexedFaceSet>
+  <PickableGroup USE='T' containerField='pickTarget'/>
+</VolumePickSensor>
+<VolumePickSensor DEF='W'><Cone containerField='pickingGeometry'/><PickableGroup USE='T' containerField='pickTarget'/></VolumePickSensor>
+<Shape DEF='L' visible='false'><Box/></Shape>
+<ROUTE fromNode='V' fromField='isActive' toNode='L' toField='visible'/>
+<ROUTE fromNode='W' fromField='isActive' toNode='L' toField='visible'/>
+</Scene></X3D>

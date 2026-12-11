@@ -1461,14 +1461,35 @@ impl<'a, 'i> Loader<'a, 'i> {
                 PickShape::Segments(mesh.indices.chunks_exact(2).map(|s| (p(s[0]), p(s[1]))).collect())
             }
             ("PointPickSensor", "PointSet") => PickShape::Points(self.points(g).ok()?),
-            ("PrimitivePickSensor", "Box") => PickShape::Box(g.field_or("size", Vec3::splat(2.0)).ok()? * 0.5),
-            ("PrimitivePickSensor", "Sphere") => PickShape::Sphere(g.field_or("radius", 1.0).ok()?),
-            ("PrimitivePickSensor", "Cylinder") => {
+            ("PrimitivePickSensor" | "VolumePickSensor", "Box") => {
+                PickShape::Box(g.field_or("size", Vec3::splat(2.0)).ok()? * 0.5)
+            }
+            ("PrimitivePickSensor" | "VolumePickSensor", "Sphere") => {
+                PickShape::Sphere(g.field_or("radius", 1.0).ok()?)
+            }
+            ("PrimitivePickSensor" | "VolumePickSensor", "Cylinder") => {
                 PickShape::Cylinder { radius: g.field_or("radius", 1.0).ok()?, height: g.field_or("height", 2.0).ok()? }
             }
-            ("PrimitivePickSensor", "Cone") => PickShape::Cone {
+            ("PrimitivePickSensor" | "VolumePickSensor", "Cone") => PickShape::Cone {
                 radius: g.field_or("bottomRadius", 1.0).ok()?,
                 height: g.field_or("height", 2.0).ok()?,
+            },
+            // Any other closed geometry: its triangles, in the sensor's space.
+            ("VolumePickSensor", _) => match self.build_geometry(g).ok().flatten() {
+                Some(mesh) if mesh.topology == Topology::Triangles && !mesh.indices.is_empty() => {
+                    let p = |i: u32| Vec3::from(mesh.vertices[i as usize].position);
+                    let triangles: Vec<[Vec3; 3]> =
+                        mesh.indices.chunks_exact(3).map(|t| [p(t[0]), p(t[1]), p(t[2])]).collect();
+                    PickShape::Volume { triangles, bounds: mesh.bounds }
+                }
+                _ => {
+                    self.scene.report.warn(format!(
+                        "{}: its {} encloses no volume; it picks nothing",
+                        n.label(),
+                        g.name()
+                    ));
+                    PickShape::Points(Vec::new())
+                }
             },
             (sensor, other) => {
                 self.scene.report.warn(format!("{}: a {sensor} cannot pick with a {other}", n.label()));
@@ -4745,7 +4766,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                         n.field_or("axisRotation", Quat::IDENTITY).unwrap_or(Quat::IDENTITY),
                     ))))
                 }
-                "LinePickSensor" | "PointPickSensor" | "PrimitivePickSensor" => {
+                "LinePickSensor" | "PointPickSensor" | "PrimitivePickSensor" | "VolumePickSensor" => {
                     let shape = self.pick_shape(n)?;
                     let sensor = crate::picking::PickSensor::new(
                         self.node(),

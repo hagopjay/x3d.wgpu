@@ -314,3 +314,4 @@
 "Matrix3VertexAttribute"
 "Matrix4VertexAttribute"
 "numComponents"
+"VolumePickSensor"

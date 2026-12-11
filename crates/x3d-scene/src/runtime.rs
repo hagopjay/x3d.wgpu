@@ -440,7 +440,7 @@ pub enum Behaviour {
     },
     /// A ProximitySensor, VisibilitySensor or TransformSensor, run every cascade (see [`crate::envsense`]).
     Env(Box<crate::envsense::EnvSensor>),
-    /// A LinePickSensor, PointPickSensor or PrimitivePickSensor, run every cascade (see [`crate::picking`]).
+    /// A LinePickSensor, PointPickSensor, PrimitivePickSensor or VolumePickSensor, run every cascade (see [`crate::picking`]).
     Pick(Box<crate::picking::PickSensor>),
     /// A KeySensor, run by [`Scene::key`].
     Key(Box<crate::envsense::KeySensor>),

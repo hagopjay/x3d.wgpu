@@ -205,6 +205,7 @@ fn the_demo_scenes_load_losslessly() {
         "51_hanim_pose.x3d",
         "52_fill_hatching_screen_group.x3d",
         "53_vertex_attributes.x3d",
+        "54_volume_pick.x3d",
     ] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes").join(name);
         let s = x3d_scene::load(&path).unwrap();
@@ -277,4 +278,54 @@ fn a_mesh_without_attributes_is_still_welded() {
     );
     assert_eq!(s.draws[0].mesh.vertices.len(), 4);
     assert!(s.draws[0].mesh.attributes.is_empty());
+}
+
+fn pick_sensor<'s>(s: &'s x3d_scene::Scene, def: &str) -> &'s x3d_scene::picking::PickSensor {
+    use x3d_scene::runtime::{AnimNode, Behaviour};
+    match s.anim_node(def) {
+        Some(AnimNode::Behaviour(Behaviour::Pick(p))) => p,
+        other => panic!("{def}: {other:?}"),
+    }
+}
+
+#[test]
+fn volume_pick_sensor_uses_the_volume_not_its_box() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes/54_volume_pick.x3d");
+    let mut s = x3d_scene::load(&path).unwrap();
+    s.advance(0.0);
+    // In the tube: picked. In the hole (inside the ring's box, outside the ring): not. A thin wall through
+    // the tube with every corner outside it: picked, by its edges.
+    let active: Vec<bool> = ["Scan1", "Scan2", "Scan3"].iter().map(|d| pick_sensor(&s, d).active).collect();
+    assert_eq!(active, [true, false, true]);
+}
+
+#[test]
+fn volume_pick_sensor_takes_primitives_and_bounds() {
+    let body = |kind: &str, geometry: &str| {
+        format!(
+            "<PickableGroup DEF='T'><Transform translation='1.2 0 0'><Shape><Box size='1 1 1'/></Shape></Transform></PickableGroup>
+             <VolumePickSensor DEF='V' intersectionType='{kind}'>{geometry}<PickableGroup USE='T' containerField='pickTarget'/></VolumePickSensor>"
+        )
+    };
+    // A Sphere of radius 0.8 reaches x = 0.8 > 0.7, the box's near face.
+    let mut s = scene(&body("GEOMETRY", "<Sphere containerField='pickingGeometry' radius='0.8'/>"));
+    assert!(s.report.unsupported.is_empty(), "{}", s.report);
+    s.advance(0.0);
+    assert!(pick_sensor(&s, "V").active);
+    // A tetrahedron leaning away from the box: its bounds overlap the box, its volume does not.
+    let tetra = "<IndexedFaceSet containerField='pickingGeometry' coordIndex='0 2 1 -1 0 1 3 -1 0 3 2 -1 1 2 3'>
+                   <Coordinate point='-1 -0.5 -0.5  0.9 -0.9 -0.9  -1 0.5 -0.5  -1 -0.5 0.5'/></IndexedFaceSet>";
+    for (kind, picked) in [("BOUNDS", true), ("GEOMETRY", false)] {
+        let mut s = scene(&body(kind, tetra));
+        s.advance(0.0);
+        assert_eq!(pick_sensor(&s, "V").active, picked, "{kind}");
+    }
+    // An open line set has no volume: warned, picks nothing.
+    let mut s = scene(&body(
+        "BOUNDS",
+        "<LineSet containerField='pickingGeometry' vertexCount='2'><Coordinate point='0 0 0 2 0 0'/></LineSet>",
+    ));
+    s.advance(0.0);
+    assert!(!pick_sensor(&s, "V").active);
+    assert!(s.report.warnings.iter().any(|w| w.contains("encloses no volume")), "{}", s.report);
 }
