@@ -49,6 +49,7 @@ struct Frame {
     layers: array<LayerCam, 8>,   // X3D layers; a draw's light_mask.z says which
     projectors: array<ProjectorGpu, 4>, // TextureProjector(Parallel); a draw's light_mask.w bits 0–3 say which reach it
     projector_count: vec4u,     // x = how many are in use
+    local_fogs: array<vec4f, 8>, // LocalFogs, two rows each: (type as `fog`, visibilityRange) and colour
 }
 
 // A TextureProjector or TextureProjectorParallel, placed in the world (projectors.rs).
@@ -78,13 +79,13 @@ struct Draw {
     emissive: vec4f,            // rgb, w = material ambientIntensity
     specular: vec4f,            // rgb, w = shininess (0..1); PhysicalMaterial: specularColor, specularFactor
     pbr: vec4f,                 // metallic, roughness, occlusionStrength, normalScale
-    flags: vec4u,               // x = unlit, y = vertex colours, z = 1 for PhysicalMaterial, w = texture bits
+    flags: vec4u,               // x = unlit, y = 1 vertex colours | 2 FogCoordinate depths, z = 1 for PhysicalMaterial, w = texture bits
     light_mask: vec4u,          // x: bit i = scene light i reaches this draw (X3D light scoping)
                                 // y: bit i = clip plane i cuts it
                                 // z: its X3D layer (0 outside a LayerSet)
                                 // w: bits 0–3 = TextureProjector i reaches it
     line: vec4f,                // x: line width / point size in pixels
-    khr: vec4f,                 // PhysicalMaterial: ior, clearcoat, clearcoat roughness, 0
+    khr: vec4f,                 // PhysicalMaterial: ior, clearcoat, clearcoat roughness; w: LocalFog + 1 (0 = none)
     sheen: vec4f,               // KHR_materials_sheen: colour, roughness
 }
 
@@ -174,6 +175,7 @@ struct VsOut {
     @location(4) uv: vec2f,
     @location(5) @interpolate(flat) inst: u32,
     @location(6) uv_r: f32,           // the texture matrix's r, for 3D textures
+    @location(7) fog_depth: f32,      // a FogCoordinate depth (texcoord r before the texture matrix)
 }
 
 @vertex
@@ -189,6 +191,7 @@ fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     let tc = draw.texture_matrix * vec4f(in.texcoord, 1.0);
     out.uv = tc.xy;
     out.uv_r = tc.z;
+    out.fog_depth = in.texcoord.z;
     out.inst = inst;
     return out;
 }
@@ -764,7 +767,7 @@ fn shade(in: VsOut, front: bool) -> vec4f {
 
     let linear_mode = frame.params.z == 1u;
     let unlit = draw.flags.x == 1u;
-    let vertex_colors = draw.flags.y == 1u;
+    let vertex_colors = (draw.flags.y & 1u) == 1u;
     let physical = draw.flags.z == 1u;
     let bits = draw.flags.w;
 
@@ -885,13 +888,21 @@ fn shade(in: VsOut, front: bool) -> vec4f {
     }
 
     // Fog (19775-1 24.2.1): toward the fog colour with the distance from the eye.
-    // Each layer has its own (layer 0's is the scene's).
-    let fog = layer_cam().fog;
+    // Each layer has its own (layer 0's is the scene's); a LocalFog replaces it for what it holds.
+    var fog = layer_cam().fog;
+    var fog_color = layer_cam().fog_color.rgb;
+    let local_fog = u32(draw.khr.w + 0.5);
+    if local_fog > 0u && local_fog <= 4u {
+        fog = frame.local_fogs[2u * local_fog - 2u];
+        fog_color = frame.local_fogs[2u * local_fog - 1u].rgb;
+    }
     if fog.x > 0.5 {
         let d = length(in.world_pos - eye_pos());
         var f = clamp((fog.y - d) / fog.y, 0.0, 1.0);
         if fog.x > 1.5 { f = select(exp(-d / (fog.y - d)), 0.0, d >= fog.y); }
-        rgb = mix(layer_cam().fog_color.rgb, rgb, f);
+        // FogCoordinate: the vertex's own depth (0 clear … 1 all fog) in place of the distance.
+        if (draw.flags.y & 2u) != 0u { f = clamp(1.0 - in.fog_depth, 0.0, 1.0); }
+        rgb = mix(fog_color, rgb, f);
     }
 
     switch frame.params.y {

@@ -107,6 +107,8 @@ const DRAWN: &[&str] = &[
     "NavigationInfo",
     "Background",
     "Fog",
+    "LocalFog",
+    "FogCoordinate",
     "TimeSensor",
     "ScalarInterpolator",
     "PositionInterpolator",

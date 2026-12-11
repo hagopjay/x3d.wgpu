@@ -25,6 +25,8 @@ pub const MAX_CLIP_PLANES: usize = 8;
 pub const MAX_LAYERS: usize = 8;
 /// TextureProjectors a frame shows (more are left out, and reported).
 pub const MAX_PROJECTORS: usize = 4;
+/// LocalFogs the frame holds (a draw names one in `khr[3]`; past these, a draw keeps the scene's Fog).
+pub const MAX_LOCAL_FOGS: usize = 4;
 
 /// One TextureProjector or TextureProjectorParallel, placed in the world (see `projectors.rs`).
 /// A draw's `light_mask[3]` bit *i* says projector *i* reaches it.
@@ -160,6 +162,8 @@ pub struct FrameUniform {
     pub projectors: [GpuProjector; MAX_PROJECTORS],
     /// x: how many of `projectors` are in use.
     pub projector_count: [u32; 4],
+    /// LocalFogs, two rows each: (type as `fog`, visibilityRange, 0, 0) and the colour.
+    pub local_fogs: [[f32; 4]; 2 * MAX_LOCAL_FOGS],
 }
 const _: () = assert!(
     size_of::<FrameUniform>()
@@ -178,6 +182,7 @@ const _: () = assert!(
             + 144 * MAX_LAYERS
             + 128 * MAX_PROJECTORS
             + 16
+            + 32 * MAX_LOCAL_FOGS
 );
 
 /// Per-draw data: matrices + material. Bound at group 1 with a dynamic offset.
@@ -196,7 +201,8 @@ pub struct DrawUniform {
     pub light_mask: [u32; 4],
     /// x: line width / point size in pixels.
     pub line: [f32; 4],
-    /// PhysicalMaterial glTF extensions: ior, clearcoat, clearcoat roughness, 0.
+    /// PhysicalMaterial glTF extensions: ior, clearcoat, clearcoat roughness; then the LocalFog this
+    /// draw is in, + 1 (0 = the scene's Fog).
     pub khr: [f32; 4],
     /// KHR_materials_sheen: colour, roughness.
     pub sheen: [f32; 4],

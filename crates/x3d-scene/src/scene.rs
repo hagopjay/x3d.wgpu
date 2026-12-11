@@ -110,6 +110,9 @@ pub struct Mesh {
     /// Its colours came from a ColorRGBA node: X_ITE then draws the shape
     /// blended (as transparent), whatever the material says.
     pub rgba_colors: bool,
+    /// A FogCoordinate gave each vertex its fog depth (0 clear … 1 all fog), held in `texcoord[2]`
+    /// in place of a distance from the eye.
+    pub fog_coords: bool,
     pub bounds: Aabb,
     /// For logs: the X3D node name and DEF, e.g. `IndexedFaceSet "Hull"`.
     pub label: String,
@@ -137,6 +140,7 @@ impl Mesh {
             solid: true,
             has_colors: false,
             rgba_colors: false,
+            fog_coords: false,
             bounds,
             label: String::new(),
             attributes: Vec::new(),
@@ -565,6 +569,8 @@ pub struct Draw {
     pub label: u32,
     /// The pointing-device sensors that sense this draw, nearest first (see [`crate::pointer`]).
     pub sensors: Arc<[crate::pointer::SensorRef]>,
+    /// The LocalFog it is inside ([`Scene::local_fogs`]): it replaces the scene's Fog here.
+    pub fog: Option<u32>,
 }
 
 /// A named thing a viewer can see (S7 perception): the nearest DEF above (or on) the Shape or
@@ -878,6 +884,9 @@ pub struct Scene {
     pub background: Background,
     /// The first `Fog` with a visibilityRange above 0.
     pub fog: Option<Fog>,
+    /// LocalFogs (X3D 4.1 Environmental effects): each fogs only what is beside it in its group
+    /// and below (see [`Draw::fog`]).
+    pub local_fogs: Vec<Fog>,
     /// The first `EnvironmentLight` (image-based lighting), if any.
     pub environment: Option<Environment>,
     /// NavigationInfo `headlight` (true unless a scene turns it off).
@@ -1189,6 +1198,8 @@ impl Scene {
         }));
         let label_offset = self.labels.len() as u32;
         self.labels.extend(child.labels.iter().cloned());
+        let fog_offset = self.local_fogs.len() as u32;
+        self.local_fogs.extend(child.local_fogs.iter().copied());
         self.draws.extend(child.draws.iter().map(|d| {
             Draw {
                 label: d.label + label_offset,
@@ -1207,6 +1218,7 @@ impl Scene {
                 scopes: scopes.iter().copied().chain(d.scopes.iter().map(|s| s + scope_offset)).collect(),
                 clips: clips.iter().copied().chain(d.clips.iter().map(|c| c + clip_offset)).collect(),
                 anchor: d.anchor.map(|a| a + anchor_offset).or(anchor),
+                fog: d.fog.map(|f| f + fog_offset),
                 layer,
                 sensors: d
                     .sensors

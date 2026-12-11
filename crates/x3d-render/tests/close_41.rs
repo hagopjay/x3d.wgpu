@@ -104,3 +104,54 @@ fn an_ortho_rendered_texture_sees_a_box_of_the_world() {
     assert_eq!(middle, [0, 0, 0], "nothing between them but the Background");
     x3d_render::validation::assert_clean("ortho rendered texture");
 }
+
+#[test]
+fn a_local_fog_fogs_only_its_own_group_in_place_of_the_fog() {
+    let Some(gpu) = gpu() else { return };
+    // Two white cards 5 m away under a blue Fog; the right one sits in a Group with a red LocalFog.
+    // LINEAR over 10 m at 5 m: half way to the fog colour.
+    let x3d = "<X3D><Scene><NavigationInfo headlight='false'/><Viewpoint position='0 0 5'/>
+         <Fog color='0 0 1' visibilityRange='10'/>
+         <Transform translation='-1 0 0'><Shape><Appearance><UnlitMaterial/></Appearance>
+           <Box size='1.5 1.5 0.01'/></Shape></Transform>
+         <Group>
+           <LocalFog color='1 0 0' visibilityRange='10'/>
+           <Transform translation='1 0 0'><Shape><Appearance><UnlitMaterial/></Appearance>
+             <Box size='1.5 1.5 0.01'/></Shape></Transform>
+         </Group>
+         <Group>
+           <LocalFog color='0 1 0' visibilityRange='10' enabled='false'/>
+           <Transform translation='0 -1.6 0'><Shape><Appearance><UnlitMaterial/></Appearance>
+             <Box size='1.5 1 0.01'/></Shape></Transform>
+         </Group>
+       </Scene></X3D>";
+    let img = render(&gpu, x3d);
+    let (left, right, below) = (px(&img, 25, 40), px(&img, 71, 40), px(&img, 48, 85));
+    let near = |a: u8, b: u8| a.abs_diff(b) <= 12;
+    assert!(near(left[0], 128) && near(left[1], 128) && left[2] > 240, "the Fog tints the left card blue: {left:?}");
+    assert!(right[0] > 240 && near(right[1], 128) && near(right[2], 128), "the LocalFog tints its card red: {right:?}");
+    assert!(near(below[0], 128) && below[2] > 240, "a disabled LocalFog leaves the Fog: {below:?}");
+    x3d_render::validation::assert_clean("local fog");
+}
+
+#[test]
+fn fog_coordinates_replace_the_distance() {
+    let Some(gpu) = gpu() else { return };
+    // A white quad whose left edge has fog depth 0 and right edge 1, under a black Fog too far away to show.
+    let x3d = "<X3D><Scene><NavigationInfo headlight='false'/><Viewpoint position='0 0 5'/>
+         <Fog color='0 0 0' visibilityRange='10000'/>
+         <Shape><Appearance><UnlitMaterial/></Appearance>
+           <IndexedFaceSet coordIndex='0 1 2 3 -1' solid='false'>
+             <Coordinate point='-2 -1 0 2 -1 0 2 1 0 -2 1 0'/>
+             <FogCoordinate depth='0 1 1 0'/>
+           </IndexedFaceSet></Shape>
+       </Scene></X3D>";
+    let s = x3d_scene::parse_str(x3d).unwrap();
+    assert!(s.draws[0].mesh.fog_coords);
+    let img = render(&gpu, x3d);
+    let (left, middle, right) = (px(&img, 6, 48)[0], px(&img, 48, 48)[0], px(&img, 89, 48)[0]);
+    assert!(left > 230, "depth 0 is clear: {left}");
+    assert!((110..=145).contains(&middle), "half way is half fogged: {middle}");
+    assert!(right < 25, "depth 1 is all fog: {right}");
+    x3d_render::validation::assert_clean("fog coordinates");
+}

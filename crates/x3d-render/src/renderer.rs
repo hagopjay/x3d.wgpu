@@ -422,6 +422,8 @@ pub struct Renderer {
     env: Option<crate::environment::Prepared>,
     /// Fog as the shader reads it: [type, range, 0, 0] and its colour.
     fog: ([f32; 4], [f32; 4]),
+    /// The scene's LocalFogs as the frame holds them.
+    local_fogs: [[f32; 4]; 2 * crate::uniforms::MAX_LOCAL_FOGS],
     /// The scene's world bounds: what the sun's shadow map has to cover.
     bounds: Aabb,
     /// What this GPU can afford (from `Gpu::budget`).
@@ -672,6 +674,7 @@ impl Renderer {
             env_sampler,
             env: None,
             fog: ([0.0; 4], [0.0; 4]),
+            local_fogs: [[0.0; 4]; 2 * crate::uniforms::MAX_LOCAL_FOGS],
             bounds: Aabb::EMPTY,
             budget,
             cache,
@@ -1035,6 +1038,18 @@ impl Renderer {
         self.fog = scene.fog.map_or(([0.0; 4], [0.0; 4]), |f| {
             ([if f.exponential { 2.0 } else { 1.0 }, f.visibility_range, 0.0, 0.0], f.color.extend(1.0).to_array())
         });
+        self.local_fogs = [[0.0; 4]; 2 * crate::uniforms::MAX_LOCAL_FOGS];
+        for (i, f) in scene.local_fogs.iter().take(crate::uniforms::MAX_LOCAL_FOGS).enumerate() {
+            self.local_fogs[2 * i] = [if f.exponential { 2.0 } else { 1.0 }, f.visibility_range, 0.0, 0.0];
+            self.local_fogs[2 * i + 1] = f.color.extend(1.0).to_array();
+        }
+        if scene.local_fogs.len() > crate::uniforms::MAX_LOCAL_FOGS {
+            log::warn!(
+                "{} LocalFogs: the first {} are drawn, shapes in the others keep the scene's Fog",
+                scene.local_fogs.len(),
+                crate::uniforms::MAX_LOCAL_FOGS
+            );
+        }
         self.scene_headlight = scene.headlight;
         log::info!(
             "uploaded {} meshes, {} draws, {} materials ({} KiB of vertices, {} KiB of textures)",
@@ -1154,6 +1169,12 @@ impl Renderer {
             // Projector bits; the FillProperties bits above them come from the material.
             uniform.light_mask[3] = (uniform.light_mask[3] & !crate::uniforms::draw_bits::PROJECTORS)
                 | (item.projector_mask & crate::uniforms::draw_bits::PROJECTORS);
+            uniform.khr[3] =
+                draw.fog.filter(|&f| (f as usize) < crate::uniforms::MAX_LOCAL_FOGS).map_or(0.0, |f| (f + 1) as f32);
+            // FogCoordinate depths ride in texcoord r, which a 3D texture's bounding-box coordinates replace.
+            if draw.mesh.fog_coords && draw.material.textures.volume.is_none() {
+                uniform.flags[1] |= 2;
+            }
             bytes[at..at + size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&uniform));
             // X_ITE's rule: blended if the material is transparent, the base
             // texture has alpha, or the colours come from a ColorRGBA node.
@@ -1495,6 +1516,7 @@ impl Renderer {
             layers: self.gpu_layers(camera, proj, view, aspect, jitter),
             projectors,
             projector_count: [projector_count, 0, 0, 0],
+            local_fogs: self.local_fogs,
         };
         for (slot, light) in frame.lights.iter_mut().zip(&lights) {
             *slot = *light;

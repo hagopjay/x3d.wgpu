@@ -319,3 +319,6 @@
 "excludeNodes"
 "depthMap"
 "dimensions"
+"LocalFog"
+"FogCoordinate"
+"fogCoord"

@@ -391,6 +391,8 @@ struct Loader<'a, 'i> {
     scopes: Vec<u32>,
     /// The ClipPlanes that cut what we are inside right now ([`Scene::clip_planes`]).
     clips: Vec<u32>,
+    /// The LocalFogs around what we are inside right now (the innermost wins).
+    local_fogs: Vec<u32>,
     /// Each GeneratedCubeMapTexture node's [`crate::scene::GeneratedCube::id`].
     generated_cubes: HashMap<roxmltree::NodeId, u32>,
     /// Each RenderedTexture node's [`crate::scene::RenderedTexture::id`] and texture.
@@ -509,6 +511,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             lod: Vec::new(),
             scopes: Vec::new(),
             clips: Vec::new(),
+            local_fogs: Vec::new(),
             generated_cubes: HashMap::new(),
             rendered_ids: HashMap::new(),
             rendered_pending: Vec::new(),
@@ -614,6 +617,7 @@ impl<'a, 'i> Loader<'a, 'i> {
         // ClipPlanes cut them.
         let outer = self.sensors.len();
         let outer_clips = self.clips.len();
+        let outer_fogs = self.local_fogs.len();
         let found: Vec<_> = elements(n).filter_map(|c| self.resolve(c).ok()).collect();
         for c in found {
             if c.has_tag_name("ClipPlane") {
@@ -626,6 +630,18 @@ impl<'a, 'i> Loader<'a, 'i> {
                     self.clips.push(self.scene.clip_planes.len() as u32);
                 }
                 self.scene.clip_planes.push(plane);
+            } else if c.has_tag_name("LocalFog") {
+                // 19775-1 24.4.3: it fogs its siblings and what is below them, in place of the Fog.
+                let range: f32 = c.field_or("visibilityRange", 0.0)?;
+                if c.field_or("enabled", true)? && range > 0.0 {
+                    let kind = c.attribute("fogType").unwrap_or("LINEAR").trim().trim_matches('"').to_ascii_uppercase();
+                    self.local_fogs.push(self.scene.local_fogs.len() as u32);
+                    self.scene.local_fogs.push(Fog {
+                        color: c.field_or("color", Vec3::ONE)?,
+                        exponential: kind.starts_with("EXPONENTIAL"),
+                        visibility_range: range,
+                    });
+                }
             } else if POINTER_SENSORS.contains(&c.name()) {
                 if let Some(id) = self.anim_node_of(c, c.attribute("DEF").unwrap_or_default()) {
                     self.sensors.push(SensorRef { id, level: depth as u32 });
@@ -646,6 +662,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             .try_for_each(|c| self.visit(c, world, depth + 1));
         self.sensors.truncate(outer);
         self.clips.truncate(outer_clips);
+        self.local_fogs.truncate(outer_fogs);
         if scoped {
             self.scopes.pop();
         }
@@ -906,7 +923,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             "Background" | "TextureBackground" => self.background(n),
             "Fog" => self.fog(n),
             // Read by its parent group (`children`), which hands it to its siblings.
-            "ClipPlane" => Ok(()),
+            "ClipPlane" | "LocalFog" => Ok(()),
             "Inline" => self.inline(n, world),
             "RigidBodyCollection" => self.rigid_body_collection(n, world),
             // A collidable placed in the scene graph draws its shape where it sits (static).
@@ -1202,6 +1219,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             material_id,
             switches: self.switch_guards.as_slice().into(),
             sensors: self.nearest_sensors().into(),
+            fog: self.local_fogs.last().copied(),
             mesh,
             transform: world,
         });
@@ -1341,6 +1359,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             self.scene.report.approximated("Tangent (the normal map's frame comes from screen derivatives)");
         }
         mesh.label = g.label();
+        self.fog_coordinates(g, &mut mesh)?;
         Ok(Some(mesh))
     }
 
@@ -2020,6 +2039,58 @@ impl<'a, 'i> Loader<'a, 'i> {
             Some(c) => c.field_or("point", Vec::new()),
             None => Ok(Vec::new()),
         }
+    }
+
+    /// FogCoordinate (19775-1 24.4.2): each point's fog depth, 0 clear to 1 all fog, in place of its
+    /// distance from the eye. Depths follow the geometry's points (an ElevationGrid's grid points), so
+    /// each vertex takes the depth of the point it stands on. They ride in `texcoord[2]`, which only
+    /// 3D texture coordinates and TextureCoordinateGenerator use: with those the depths are dropped.
+    fn fog_coordinates(&mut self, g: Node<'a, 'i>, mesh: &mut Mesh) -> Result<()> {
+        let Some(fc) = self.child(g, &["FogCoordinate"])? else { return Ok(()) };
+        let depth: Vec<f32> = fc.field_or("depth", Vec::new())?;
+        if depth.is_empty() {
+            return Ok(());
+        }
+        if mesh.vertices.iter().any(|v| v.texcoord[2] != 0.0)
+            || self.child(g, TEXCOORD_NODES)?.is_some_and(|t| {
+                matches!(t.name(), "TextureCoordinate3D" | "TextureCoordinate4D" | "TextureCoordinateGenerator")
+            })
+        {
+            self.scene.report.approximated("FogCoordinate beside 3D texture coordinates (distance fog is used)");
+            return Ok(());
+        }
+        let points = if g.has_tag_name("ElevationGrid") {
+            let nx = g.field_or::<i32>("xDimension", 0)?.max(0) as usize;
+            let nz = g.field_or::<i32>("zDimension", 0)?.max(0) as usize;
+            let (dx, dz): (f32, f32) = (g.field_or("xSpacing", 1.0)?, g.field_or("zSpacing", 1.0)?);
+            let heights: Vec<f32> = g.field_or("height", Vec::new())?;
+            (0..nz.min(depth.len()))
+                .flat_map(|j| (0..nx).map(move |i| (i, j)))
+                .take(depth.len())
+                .map(|(i, j)| Vec3::new(i as f32 * dx, heights.get(i + j * nx).copied().unwrap_or(0.0), j as f32 * dz))
+                .collect()
+        } else {
+            self.points(g)?
+        };
+        // 🦀 Keyed by the exact bits: tessellation copies positions, it never recomputes them.
+        let key = |p: [f32; 3]| p.map(f32::to_bits);
+        let by_point: HashMap<[u32; 3], f32> =
+            points.iter().zip(&depth).map(|(p, &d)| (key(p.to_array()), d.clamp(0.0, 1.0))).collect();
+        let mut missed = 0usize;
+        for v in &mut mesh.vertices {
+            match by_point.get(&key(v.position)) {
+                Some(&d) => v.texcoord[2] = d,
+                None => missed += 1,
+            }
+        }
+        if missed > 0 {
+            self.scene.report.warn(format!(
+                "{}: {missed} vertices have no FogCoordinate depth (fewer depths than points); they are clear",
+                g.label()
+            ));
+        }
+        mesh.fog_coords = true;
+        Ok(())
     }
 
     /// Color (RGB) or ColorRGBA (RGBA) → RGBA.
