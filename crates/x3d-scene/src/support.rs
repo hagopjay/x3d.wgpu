@@ -161,6 +161,11 @@ const DRAWN: &[&str] = &[
     // X3D 4.1.
     "FontLibrary",
     "InlineGeometry",
+    "ScreenGroup",
+    "FillProperties",
+    "FloatVertexAttribute",
+    "Matrix3VertexAttribute",
+    "Matrix4VertexAttribute",
 ];
 
 const APPROXIMATED: &[&str] = &["MultiTextureCoordinate", "TextureCoordinateGenerator", "TwoSidedMaterial", "Tangent"];

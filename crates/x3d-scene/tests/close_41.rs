@@ -200,9 +200,81 @@ fn tangents_are_read_past_and_said_so() {
 
 #[test]
 fn the_demo_scenes_load_losslessly() {
-    for name in ["50_inline_geometry_fonts.x3d", "51_hanim_pose.x3d"] {
+    for name in [
+        "50_inline_geometry_fonts.x3d",
+        "51_hanim_pose.x3d",
+        "52_fill_hatching_screen_group.x3d",
+        "53_vertex_attributes.x3d",
+    ] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes").join(name);
         let s = x3d_scene::load(&path).unwrap();
         assert!(s.report.is_lossless(), "{name}: {}", s.report);
     }
+}
+
+#[test]
+fn fill_properties_reach_polygons_only() {
+    let s = scene(
+        "<Shape><Appearance><Material/><FillProperties filled='false' hatchStyle='6' hatchColor='1 0 0'/></Appearance>
+           <Box/></Shape>
+         <Shape><Appearance><Material/><FillProperties/></Appearance><Sphere/></Shape>
+         <Shape><Appearance><Material/><FillProperties hatchStyle='9'/></Appearance><Box/></Shape>
+         <Shape><Appearance><FillProperties/></Appearance><LineSet vertexCount='2'><Coordinate point='0 0 0 1 0 0'/></LineSet></Shape>",
+    );
+    let fill = |i: usize| s.draws[i].material.fill;
+    let f = fill(0).unwrap();
+    assert!(!f.filled && f.hatched && f.hatch_style == 6 && f.hatch_color == glam::Vec3::X, "{f:?}");
+    let f = fill(1).unwrap();
+    assert!(f.filled && f.hatched && f.hatch_style == 1 && f.hatch_color == glam::Vec3::ONE, "{f:?}");
+    assert_eq!(fill(2).unwrap().hatch_style, 9);
+    assert!(fill(3).is_none());
+    // Style 9 is not one of the six: said so, once.
+    assert_eq!(s.report.approximated.len(), 1, "{}", s.report);
+    assert!(s.report.unsupported.is_empty(), "{}", s.report);
+}
+
+#[test]
+fn screen_group_children_are_sized_in_pixels() {
+    let s = scene(
+        "<Transform translation='0 0 -5'><ScreenGroup><Shape><Rectangle2D size='20 10'/></Shape></ScreenGroup></Transform>",
+    );
+    assert!(s.report.is_lossless(), "{}", s.report);
+    assert!(s.nodes.iter().any(|n| matches!(n.local, x3d_scene::runtime::Local::Screen { .. })));
+}
+
+#[test]
+fn vertex_attributes_follow_the_coordinates() {
+    let s = scene(
+        "<Shape><IndexedFaceSet coordIndex='0 1 2 -1 2 1 3'>
+           <Coordinate point='0 0 0  1 0 0  0 1 0  1 1 0'/>
+           <FloatVertexAttribute name='heat' numComponents='1' value='0 10 20 30'/>
+           <FloatVertexAttribute name='pair' numComponents='2' value='1 2  3 4'/>
+           <Matrix3VertexAttribute name='frame' value='1 0 0 0 1 0 0 0 1'/>
+         </IndexedFaceSet></Shape>",
+    );
+    let mesh = &s.draws[0].mesh;
+    assert_eq!(mesh.vertices.len(), 6, "one vertex per corner");
+    let attr = |n: &str| mesh.attributes.iter().find(|a| a.name == n).unwrap();
+    assert_eq!(attr("heat").values, [0.0, 10.0, 20.0, 20.0, 10.0, 30.0]);
+    assert_eq!(attr("pair").components, 2);
+    // Points 2 and 3 have no pair: zeros, and a warning.
+    assert_eq!(attr("pair").values, [1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0, 3.0, 4.0, 0.0, 0.0]);
+    assert_eq!(attr("frame").components, 9);
+    assert_eq!(attr("frame").values.len(), 54);
+    assert_eq!(&attr("frame").values[..9], [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+    assert!(attr("frame").values[9..].iter().all(|&v| v == 0.0));
+    assert!(s.report.unsupported.is_empty(), "{}", s.report);
+    for (i, v) in mesh.vertices.iter().enumerate() {
+        let expected = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]][i];
+        assert_eq!([v.position[0], v.position[1]], expected);
+    }
+}
+
+#[test]
+fn a_mesh_without_attributes_is_still_welded() {
+    let s = scene(
+        "<Shape><IndexedFaceSet coordIndex='0 1 2 -1 2 1 3'><Coordinate point='0 0 0 1 0 0 0 1 0 1 1 0'/></IndexedFaceSet></Shape>",
+    );
+    assert_eq!(s.draws[0].mesh.vertices.len(), 4);
+    assert!(s.draws[0].mesh.attributes.is_empty());
 }

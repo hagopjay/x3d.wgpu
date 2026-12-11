@@ -737,6 +737,18 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
             "Layer" | "LayoutLayer" => self.layer_contents(n, world, depth),
             "LayoutGroup" => self.layout_group(n, world, depth),
+            // X3D 4 Layout component: children in pixels, facing the screen (the same node ScreenFontStyle
+            // text uses, one unit = one pixel), kept up to date by `Scene::set_viewport` / `set_viewer`.
+            "ScreenGroup" => {
+                let points = 1.0 / crate::layering::PIXELS_PER_POINT;
+                let id = self.scene.nodes.len() as u32;
+                let local = Local::Screen { points, layer: self.layer, matrix: Mat4::IDENTITY };
+                self.scene.nodes.push(TransformNode { parent: Some(self.node()), local, world });
+                self.node_stack.push(id);
+                let result = self.children(n, world, depth);
+                self.node_stack.pop();
+                result
+            }
             // Read by its Layer or LayoutGroup.
             "Viewport" | "Layout" => Ok(()),
             "PickableGroup" => {
@@ -1241,7 +1253,10 @@ impl<'a, 'i> Loader<'a, 'i> {
                 parts(g.field_or("side", true)?, false, g.field_or("bottom", true)?),
                 segments,
             ),
-            "IndexedFaceSet" => self.indexed_face_set(g)?.tessellate(),
+            "IndexedFaceSet" => {
+                let polys = self.indexed_face_set(g)?;
+                self.polygon_mesh(g, &polys)?
+            }
             "TriangleSet"
             | "IndexedTriangleSet"
             | "TriangleFanSet"
@@ -1249,8 +1264,14 @@ impl<'a, 'i> Loader<'a, 'i> {
             | "TriangleStripSet"
             | "IndexedTriangleStripSet"
             | "QuadSet"
-            | "IndexedQuadSet" => self.triangle_family(g)?.tessellate(),
-            "ElevationGrid" => self.elevation_grid(g)?.tessellate(),
+            | "IndexedQuadSet" => {
+                let polys = self.triangle_family(g)?;
+                self.polygon_mesh(g, &polys)?
+            }
+            "ElevationGrid" => {
+                let polys = self.elevation_grid(g)?;
+                self.polygon_mesh(g, &polys)?
+            }
             "GeoElevationGrid" => self.geo_elevation_grid(g)?.tessellate(),
             "Extrusion" => self.extrusion(g)?.tessellate(),
             "IndexedLineSet" | "LineSet" => self.lines(g)?,
@@ -1308,6 +1329,65 @@ impl<'a, 'i> Loader<'a, 'i> {
         }
         mesh.label = g.label();
         Ok(Some(mesh))
+    }
+
+    /// Polygons → a mesh. With `attrib` children (FloatVertexAttribute, Matrix3VertexAttribute,
+    /// Matrix4VertexAttribute) the mesh keeps one vertex per face corner, so each vertex knows its coordinate and
+    /// takes that coordinate's attribute values (indexed like the points, as X3D says).
+    fn polygon_mesh(&mut self, g: Node<'a, 'i>, polys: &Polygons) -> Result<Mesh> {
+        let mut attribs = Vec::new();
+        for c in elements(g) {
+            let c = self.resolve(c)?;
+            let (per_point, default) = match c.name() {
+                "FloatVertexAttribute" => (0, 4),
+                "Matrix3VertexAttribute" => (9, 9),
+                "Matrix4VertexAttribute" => (16, 16),
+                _ => continue,
+            };
+            let components = if per_point == 0 {
+                let n: i32 = c.field_or("numComponents", default)?;
+                if !(1..=4).contains(&n) {
+                    self.scene.report.warn(format!("{}: numComponents {n} is not 1 to 4; clamped", c.label()));
+                }
+                n.clamp(1, 4) as u32
+            } else {
+                per_point
+            };
+            let name = c.attribute("name").unwrap_or_default().trim().to_owned();
+            if name.is_empty() {
+                self.scene.report.warn(format!("{}: no name, so no shader can read it", c.label()));
+                continue;
+            }
+            let values: Vec<f32> = c.field_or("value", Vec::new())?;
+            attribs.push((name, components, values));
+        }
+        if attribs.is_empty() {
+            return Ok(polys.tessellate());
+        }
+        let mut mesh = polys.tessellate_unwelded();
+        let corners: Vec<u32> = polys.faces.iter().filter(|f| f.len() >= 3).flatten().copied().collect();
+        debug_assert_eq!(corners.len(), mesh.vertices.len());
+        for (name, components, values) in attribs {
+            let k = components as usize;
+            let points = values.len() / k;
+            if points < polys.points.len() {
+                self.scene.report.warn(format!(
+                    "{}: attribute `{name}` has {points} values for {} coordinates; the missing ones are 0",
+                    g.label(),
+                    polys.points.len()
+                ));
+            }
+            let mut out = Vec::with_capacity(corners.len() * k);
+            for &c in &corners {
+                let at = c as usize * k;
+                match values.get(at..at + k) {
+                    Some(v) => out.extend_from_slice(v),
+                    None => out.extend(std::iter::repeat_n(0.0, k)),
+                }
+            }
+            mesh.attributes.push(crate::scene::VertexAttribute { name, components, values: out });
+        }
+        Ok(mesh)
     }
 
     /// InlineGeometry (X3D 4.1): a mesh file (STL, PLY or OBJ; [`crate::meshfile`]) as this shape's geometry.
@@ -2632,6 +2712,25 @@ impl<'a, 'i> Loader<'a, 'i> {
         if out.shader.is_none() {
             for s in skipped {
                 self.scene.report.unsupported(&s);
+            }
+        }
+        // FillProperties: polygons only (lines and points ignore it, as X3D says).
+        if let Some(f) = self.child(app, &["FillProperties"])? {
+            if !lines_or_points {
+                let style = crate::scene::FillStyle {
+                    filled: f.field_or("filled", true)?,
+                    hatched: f.field_or("hatched", true)?,
+                    hatch_color: f.field_or("hatchColor", Vec3::ONE)?,
+                    hatch_style: f.field_or("hatchStyle", 1i32)?.clamp(0, 255) as u8,
+                };
+                if style.hatched && !(1..=6).contains(&style.hatch_style) {
+                    self.scene.report.approximated(&format!(
+                        "FillProperties hatchStyle {} (only the ISO 9973 styles 1 to 6; none drawn)",
+                        style.hatch_style
+                    ));
+                }
+                // The X3D defaults (filled, hatched with style 1) are worth keeping: they draw hatching.
+                out.fill = Some(style);
             }
         }
         // Line width / point size (X3D: a multiple of the 1 px nominal size).
@@ -4789,6 +4888,8 @@ impl<'a, 'i> Loader<'a, 'i> {
         // creaseAngle, recomputed from the new points each time).
         let mut stable = polys.tessellate_unwelded();
         (stable.solid, stable.rgba_colors, stable.label) = (old.solid, old.rgba_colors, old.label.clone());
+        // Attributes were already per corner (a mesh with them is never welded).
+        stable.attributes.clone_from(&old.attributes);
         let mesh = Arc::new(stable);
         for d in &mut self.scene.draws {
             if Arc::ptr_eq(&d.mesh, &old) {

@@ -79,7 +79,7 @@ pub use scene::{
     Aabb, Anchor, Background, ClipPlane, CubeMap, CubeUpdate, Draw, EmitterShape, Environment, Fog, GeneratedCube,
     Light, LightKind, Link, LodTag, Material, Mesh, ParticleGeometry, ParticleSystem, Pbr, PointStyle, Reflection,
     Scene, ScriptBind, ScriptDecl, ScriptField, ShaderSource, SplatCloud, SwitchGuard, TextureRef, Textures, Topology,
-    Vertex, Viewpoint, Volume3D,
+    Vertex, VertexAttribute, Viewpoint, Volume3D,
 };
 pub use texture3d::Texture3D;
 pub use volume::Volume;

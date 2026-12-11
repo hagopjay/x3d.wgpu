@@ -114,8 +114,45 @@ fn compile_wgsl(src: &ShaderSource, sprites: bool) -> Result<Compiled, String> {
         b => b,
     };
     let uniforms = block.members.iter().map(|m| (format!("{:?}", m.kind), m.name.clone())).collect();
-    let translated = glsl::Translated { vertex: src.vertex.clone(), fragment: src.fragment.clone(), uniforms };
+    let attributes = wgsl_attributes(&vertex, &entries.0)?;
+    let translated =
+        glsl::Translated { vertex: src.vertex.clone(), fragment: src.fragment.clone(), uniforms, attributes };
     Ok(Compiled { vertex, fragment, block, translated, entries })
+}
+
+/// A WGSL vertex entry point's own inputs: `@location(4)` and up, each an f32 or a vecN<f32> (WGSL has no matrix
+/// inputs, so a matrix comes as its columns), named after the argument or struct member.
+fn wgsl_attributes(module: &naga::Module, entry: &str) -> Result<Vec<glsl::Attribute>, String> {
+    use naga::{Binding, ScalarKind, TypeInner};
+    let Some(ep) = module.entry_points.iter().find(|e| e.name == entry) else { return Ok(Vec::new()) };
+    let mut inputs: Vec<(Option<String>, naga::Handle<naga::Type>, Option<Binding>)> = Vec::new();
+    for arg in &ep.function.arguments {
+        match &module.types[arg.ty].inner {
+            TypeInner::Struct { members, .. } => {
+                inputs.extend(members.iter().map(|m| (m.name.clone(), m.ty, m.binding.clone())));
+            }
+            _ => inputs.push((arg.name.clone(), arg.ty, arg.binding.clone())),
+        }
+    }
+    let mut out = Vec::new();
+    for (name, ty, binding) in inputs {
+        let Some(Binding::Location { location, .. }) = binding else { continue };
+        if location < glsl::FIRST_EXTRA_LOCATION {
+            continue;
+        }
+        let name = name.unwrap_or_default();
+        let rows = match module.types[ty].inner {
+            TypeInner::Scalar(s) if s.kind == ScalarKind::Float && s.width == 4 => 1,
+            TypeInner::Vector { size, scalar } if scalar.kind == ScalarKind::Float && scalar.width == 4 => size as u8,
+            _ => return Err(format!("vertex input `{name}` at location {location}: only f32 and vecN<f32> are fed")),
+        };
+        if location >= glsl::MAX_LOCATIONS {
+            return Err(format!("vertex input `{name}` at location {location}: 15 is the last"));
+        }
+        out.push(glsl::Attribute { name, location, columns: 1, rows });
+    }
+    out.sort_by_key(|a| a.location);
+    Ok(out)
 }
 
 fn parse(stage: naga::ShaderStage, code: &str) -> Result<naga::Module, String> {
@@ -287,6 +324,8 @@ pub struct Program {
     layout: wgpu::PipelineLayout,
     bind_layout: wgpu::BindGroupLayout,
     pipelines: HashMap<(Primitive, bool, wgpu::TextureFormat), wgpu::RenderPipeline>,
+    /// The shader's own vertex inputs, read from vertex buffer 1 ([`attribute_data`]).
+    pub attributes: Vec<glsl::Attribute>,
     /// One block per draw, `stride` bytes apart.
     pub buffer: wgpu::Buffer,
     pub bind_group: wgpu::BindGroup,
@@ -304,6 +343,7 @@ impl Program {
                 source: wgpu::ShaderSource::Naga(Cow::Owned(m)),
             })
         };
+        let attributes = compiled.translated.attributes.clone();
         let vertex = module(compiled.vertex, "vertex");
         let fragment = module(compiled.fragment, "fragment");
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -338,6 +378,7 @@ impl Program {
             layout,
             bind_layout,
             pipelines: HashMap::new(),
+            attributes,
             buffer,
             bind_group,
             stride,
@@ -408,6 +449,28 @@ impl Program {
                 0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x3
             ],
         };
+        // The shader's own inputs: one buffer, each vertex's values packed in location order.
+        let formats = [
+            wgpu::VertexFormat::Float32,
+            wgpu::VertexFormat::Float32x2,
+            wgpu::VertexFormat::Float32x3,
+            wgpu::VertexFormat::Float32x4,
+        ];
+        let mut extra = Vec::new();
+        let mut offset = 0u64;
+        for a in &self.attributes {
+            for c in 0..u32::from(a.columns) {
+                extra.push(wgpu::VertexAttribute {
+                    format: formats[usize::from(a.rows.clamp(1, 4)) - 1],
+                    offset,
+                    shader_location: a.location + c,
+                });
+                offset += u64::from(a.rows) * 4;
+            }
+        }
+        let extra_layout = wgpu::VertexBufferLayout { array_stride: offset, step_mode, attributes: &extra };
+        let buffers = [Some(vertex_layout), Some(extra_layout)];
+        let buffers = if self.attributes.is_empty() { &buffers[..1] } else { &buffers[..] };
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(&format!("{} {primitive:?}", self.label)),
             layout: Some(&self.layout),
@@ -415,7 +478,7 @@ impl Program {
                 module: &self.vertex,
                 entry_point: Some(&self.entries.0),
                 compilation_options: Default::default(),
-                buffers: &[Some(vertex_layout)],
+                buffers,
             },
             primitive: wgpu::PrimitiveState {
                 topology,
@@ -476,7 +539,72 @@ fn uniform_buffer(
     (buffer, bind_group)
 }
 
+/// Vertex buffer 1 for drawing `mesh` with a program whose own inputs are `attributes`: for each vertex, every
+/// attribute's floats in order (`rows × columns` each). An input reads the mesh attribute of its name; failing
+/// that, `name_N` reads column N of attribute `name` (how a WGSL shader takes a matrix). Missing values are 0.
+/// Never empty: a mesh with no vertices still gets one vertex's worth, so the buffer can be bound.
+pub fn attribute_data(attributes: &[glsl::Attribute], mesh: &x3d_scene::Mesh) -> Vec<f32> {
+    let width: usize = attributes.iter().map(|a| usize::from(a.columns) * usize::from(a.rows)).sum();
+    let count = mesh.vertices.len().max(1);
+    let mut out = vec![0.0f32; width * count];
+    let mut at = 0;
+    for a in attributes {
+        let w = usize::from(a.columns) * usize::from(a.rows);
+        let source = mesh.attributes.iter().find(|m| m.name == a.name).map(|m| (m, 0)).or_else(|| {
+            let (base, column) = a.name.rsplit_once('_')?;
+            let column: usize = column.parse().ok()?;
+            mesh.attributes.iter().find(|m| m.name == base).map(|m| (m, column * w))
+        });
+        if let Some((m, skip)) = source {
+            let k = m.components as usize;
+            for (v, chunk) in m.values.chunks_exact(k.max(1)).take(count).enumerate() {
+                let from = chunk.get(skip..).unwrap_or(&[]);
+                for (slot, x) in out[v * width + at..v * width + at + w].iter_mut().zip(from) {
+                    *slot = *x;
+                }
+            }
+        }
+        at += w;
+    }
+    out
+}
+
 /// Field values for one shader, looked up from the scene.
 pub fn field_values(shader: &ShaderSource, values: &[Value]) -> Vec<(String, Value)> {
     shader.fields.iter().map(|(n, i)| (n.clone(), values[*i as usize])).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use x3d_scene::{Mesh, Topology, Vertex, VertexAttribute};
+
+    fn attr(name: &str, location: u32, columns: u8, rows: u8) -> glsl::Attribute {
+        glsl::Attribute { name: name.into(), location, columns, rows }
+    }
+
+    #[test]
+    fn attribute_data_packs_by_input_and_reads_matrix_columns() {
+        let v = Vertex { position: [0.0; 3], normal: [0.0; 3], color: [1.0; 4], texcoord: [0.0; 3] };
+        let mut mesh = Mesh::new(Topology::Triangles, vec![v; 2], vec![0, 1, 1]);
+        mesh.attributes = vec![
+            VertexAttribute { name: "heat".into(), components: 1, values: vec![5.0, 6.0] },
+            VertexAttribute { name: "m".into(), components: 4, values: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] },
+        ];
+        // heat (float), m_1 (column 1 of a mat2 given as 4 floats), missing (vec2 of zeros).
+        let inputs = [attr("heat", 4, 1, 1), attr("m_1", 5, 1, 2), attr("missing", 6, 1, 2)];
+        let data = attribute_data(&inputs, &mesh);
+        assert_eq!(data, [5.0, 3.0, 4.0, 0.0, 0.0, 6.0, 7.0, 8.0, 0.0, 0.0]);
+        // A vec4 read from a 1-component attribute: the rest are 0.
+        assert_eq!(attribute_data(&[attr("heat", 4, 1, 4)], &mesh), [5.0, 0.0, 0.0, 0.0, 6.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn wgsl_inputs_past_the_built_ins_are_attributes() {
+        let src = "@vertex fn vs(@location(0) p: vec3f, @location(5) b: vec2f, @location(4) a: f32) \
+                   -> @builtin(position) vec4f { return vec4f(p, a + b.x); }";
+        let m = naga::front::wgsl::parse_str(src).unwrap();
+        let got = wgsl_attributes(&m, "vs").unwrap();
+        assert_eq!(got, [attr("a", 4, 1, 1), attr("b", 5, 1, 2)]);
+    }
 }
