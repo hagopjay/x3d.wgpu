@@ -104,6 +104,49 @@ enum Command {
         #[command(flatten)]
         common: Common,
     },
+    /// A/B test renderer features: for each scene and feature, time the same orbit with the feature
+    /// off (A) and on (B) in alternating rounds, diff a still of each, and write a self-contained
+    /// HTML report (plus JSON samples and a Chrome trace if asked). `--list` names the features.
+    Abtest {
+        /// Scenes to test (one or more).
+        #[arg(required_unless_present = "list")]
+        files: Vec<PathBuf>,
+        /// Features to switch, comma-separated (default: all of `--list`).
+        #[arg(long, value_delimiter = ',')]
+        feature: Vec<String>,
+        /// Your own A side, e.g. "cull=off,msaa=1" (needs --b; replaces --feature).
+        #[arg(long, requires = "b")]
+        a: Option<String>,
+        /// Your own B side, e.g. "cull=gpu".
+        #[arg(long, requires = "a")]
+        b: Option<String>,
+        /// Frames per side, split over the rounds.
+        #[arg(long, default_value_t = 120)]
+        frames: usize,
+        /// Alternating rounds (A B, B A, …); each builds a fresh renderer.
+        #[arg(long, default_value_t = 4)]
+        rounds: usize,
+        #[arg(long, default_value = "abtest.html")]
+        report: PathBuf,
+        /// Also write every sample as JSON.
+        #[arg(long)]
+        json: Option<PathBuf>,
+        /// Also write a Chrome trace (Perfetto, chrome://tracing).
+        #[arg(long)]
+        trace: Option<PathBuf>,
+        /// Time only; skip the stills and their diff.
+        #[arg(long)]
+        no_images: bool,
+        /// List the built-in features and exit.
+        #[arg(long)]
+        list: bool,
+        #[arg(long)]
+        viewpoint: Option<usize>,
+        #[arg(long, default_value_t = 0.0)]
+        time: f64,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Render conformance/expected.json and write a receipt (every number
     /// names its source: the measurement, the validator, the adapter).
     Conform {
@@ -370,6 +413,79 @@ fn main() -> Result<()> {
             }
             if !r.passed() {
                 bail!("conformance failed");
+            }
+            Ok(())
+        }
+        Command::Abtest {
+            files,
+            feature,
+            a,
+            b,
+            frames,
+            rounds,
+            report,
+            json,
+            trace,
+            no_images,
+            list,
+            viewpoint,
+            time,
+            common,
+        } => {
+            use x3d_render::abtest;
+            if list {
+                for (name, about, a, b) in abtest::PRESETS {
+                    println!("{name:<9} {about}\n          A: {a}   B: {b}");
+                }
+                return Ok(());
+            }
+            let base = Shot {
+                size: (common.size.0, common.size.1),
+                msaa: common.msaa,
+                settings: common.settings(),
+                viewpoint,
+            };
+            let features: Vec<abtest::Feature> = match (&a, &b) {
+                (Some(a), Some(b)) => vec![abtest::custom(&base, a, b).map_err(anyhow::Error::msg)?],
+                _ if feature.is_empty() => abtest::PRESETS
+                    .iter()
+                    .map(|p| abtest::preset(p.0, &base))
+                    .collect::<Result<_, _>>()
+                    .map_err(anyhow::Error::msg)?,
+                _ => feature
+                    .iter()
+                    .map(|f| abtest::preset(f, &base))
+                    .collect::<Result<_, _>>()
+                    .map_err(anyhow::Error::msg)?,
+            };
+            let gpu = Gpu::headless_with(common.backend, common.profile)?;
+            let mut out = abtest::AbReport::new(&gpu, base.size, frames, rounds);
+            for file in &files {
+                let mut scene = x3d_scene::load_with(file, &common.load_options())
+                    .with_context(|| format!("loading {}", file.display()))?;
+                scene.advance(0.0);
+                if let Some(i) = viewpoint {
+                    scene.bind_viewpoint(i);
+                    scene.advance(0.0);
+                }
+                scene.advance_to(time);
+                let name =
+                    file.file_stem().map_or_else(|| file.display().to_string(), |s| s.to_string_lossy().into_owned());
+                for f in &features {
+                    eprintln!("{name}: {} ({} against {})", f.name, f.a.label, f.b.label);
+                    out.cases.push(abtest::run_case(&gpu, &scene, &name, f, frames, rounds, !no_images)?);
+                }
+            }
+            print!("{out}");
+            std::fs::write(&report, abtest::html(&out)).with_context(|| format!("writing {}", report.display()))?;
+            println!("report: {}", report.display());
+            if let Some(path) = json {
+                std::fs::write(&path, serde_json::to_string_pretty(&abtest::json(&out))?)?;
+                println!("samples: {}", path.display());
+            }
+            if let Some(path) = trace {
+                std::fs::write(&path, serde_json::to_string(&abtest::trace(&out))?)?;
+                println!("trace: {} (open in https://ui.perfetto.dev)", path.display());
             }
             Ok(())
         }
