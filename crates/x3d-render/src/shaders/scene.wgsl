@@ -79,7 +79,7 @@ struct Draw {
     emissive: vec4f,            // rgb, w = material ambientIntensity
     specular: vec4f,            // rgb, w = shininess (0..1); PhysicalMaterial: specularColor, specularFactor
     pbr: vec4f,                 // metallic, roughness, occlusionStrength, normalScale
-    flags: vec4u,               // x = unlit, y = 1 vertex colours | 2 FogCoordinate depths, z = 1 for PhysicalMaterial, w = texture bits
+    flags: vec4u,               // x = unlit, y = 1 vertex colours | 2 FogCoordinate depths, z = 1 for PhysicalMaterial (2: TwoSidedMaterial with its own back), w = texture bits
     light_mask: vec4u,          // x: bit i = scene light i reaches this draw (X3D light scoping)
                                 // y: bit i = clip plane i cuts it
                                 // z: its X3D layer (0 outside a LayerSet)
@@ -136,6 +136,16 @@ var<private> draw: Draw;   // this invocation's own entry, set first in every en
 @group(2) @binding(6) var t_reflection: texture_cube<f32>;
 // A 3D texture (PixelTexture3D, ComposedTexture3D, ImageTexture3D) in Appearance.texture; white 1³ when none.
 @group(2) @binding(7) var t_volume: texture_3d<f32>;
+// MultiTexture (19775-1 18.4.3): the stages' pictures, one layer each, and how each combines.
+@group(2) @binding(8) var t_multi: texture_2d_array<f32>;
+struct Stages {
+    factor: vec4f,
+    count: vec4u,
+    info: array<vec4u, 8>,      // colour mode, alpha mode, flags, –
+    matrix: array<mat4x4f, 8>,  // the stage's texture transform
+}
+@group(2) @binding(9) var<uniform> stages: Stages;
+const TEX_MULTI: u32 = 256u;
 
 // Which texture slots are really in use (the rest are bound to a 1×1 white).
 const TEX_BASE: u32 = 1u;
@@ -176,10 +186,111 @@ struct VsOut {
     @location(5) @interpolate(flat) inst: u32,
     @location(6) uv_r: f32,           // the texture matrix's r, for 3D textures
     @location(7) fog_depth: f32,      // a FogCoordinate depth (texcoord r before the texture matrix)
+    @location(8) tangent: vec4f,      // world-space X3D 4.1 Tangent (w = handedness); zero when none
+    @location(9) uv1: vec3f,          // MultiTextureCoordinate sets 2–4, before any texture matrix
+    @location(10) uv2: vec3f,
+    @location(11) uv3: vec3f,
+}
+
+// The second vertex stream (vertex buffer 1), for meshes that carry it.
+struct ExtraIn {
+    @location(4) tangent: vec4f,
+    @location(5) set1: vec3f,
+    @location(6) set2: vec3f,
+    @location(7) set3: vec3f,
+}
+
+// --- TextureCoordinateGenerator (19775-1 18.4.8) ----------------------------------------------------------
+// Each vertex's texture coordinate from its position and normal, before the texture matrix. Parameters ride in
+// pbr.xyz and khr.xyz (flags.y bit 8: they are absent, use the defaults).
+
+fn fade3(t: vec3f) -> vec3f { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
+
+fn hash3(p: vec3i) -> u32 {
+    var h = u32(p.x) * 73856093u ^ u32(p.y) * 19349663u ^ u32(p.z) * 83492791u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return h ^ (h >> 16u);
+}
+
+fn grad3(h: u32, d: vec3f) -> f32 {
+    // Perlin's twelve edge gradients.
+    switch h % 12u {
+        case 0u: { return d.x + d.y; }    case 1u: { return -d.x + d.y; }
+        case 2u: { return d.x - d.y; }    case 3u: { return -d.x - d.y; }
+        case 4u: { return d.x + d.z; }    case 5u: { return -d.x + d.z; }
+        case 6u: { return d.x - d.z; }    case 7u: { return -d.x - d.z; }
+        case 8u: { return d.y + d.z; }    case 9u: { return -d.y + d.z; }
+        case 10u: { return d.y - d.z; }   default: { return -d.y - d.z; }
+    }
+}
+
+// Perlin gradient noise, about −1..1.
+fn perlin(p: vec3f) -> f32 {
+    let i = vec3i(floor(p));
+    let f = p - floor(p);
+    let u = fade3(f);
+    var n: array<f32, 8>;
+    for (var c = 0u; c < 8u; c++) {
+        let o = vec3i(i32(c & 1u), i32((c >> 1u) & 1u), i32(c >> 2u));
+        n[c] = grad3(hash3(i + o), f - vec3f(o));
+    }
+    let x0 = mix(mix(n[0], n[1], u.x), mix(n[2], n[3], u.x), u.y);
+    let x1 = mix(mix(n[4], n[5], u.x), mix(n[6], n[7], u.x), u.y);
+    return mix(x0, x1, u.z);
+}
+
+fn texgen(mode: u32, local: vec3f, local_normal: vec3f, world: vec3f) -> vec3f {
+    let defaults = (draw.flags.y & 256u) != 0u;
+    let eye = (frame.view * vec4f(world, 1.0)).xyz;
+    let world_n = (draw.normal_matrix * vec4f(local_normal, 0.0)).xyz;
+    var n_eye = (frame.view * vec4f(world_n, 0.0)).xyz;
+    n_eye = select(vec3f(0.0, 0.0, 1.0), normalize(n_eye), dot(n_eye, n_eye) > 1e-12);
+    let n_local = select(vec3f(0.0, 0.0, 1.0), normalize(local_normal), dot(local_normal, local_normal) > 1e-12);
+    let scale = select(draw.pbr.xyz, vec3f(1.0), defaults);
+    let shift = select(draw.khr.xyz, vec3f(0.0), defaults);
+    let eta = select(draw.pbr.x, 1.0, defaults);
+    switch mode {
+        case 1u: { return vec3f(n_eye.xy * 0.5 + 0.5, 0.0); }
+        case 2u: { return n_eye; }
+        case 3u, 7u: { return eye; }
+        case 4u: { return reflect(normalize(eye), n_eye); }
+        case 5u: { return vec3f(n_local.xy * 0.5 + 0.5, 0.0); }
+        case 8u, 9u: {
+            let p = select(local, eye, mode == 9u) * scale + shift;
+            return vec3f(perlin(p), perlin(p + vec3f(31.4, 17.3, 5.9)), perlin(p + vec3f(7.7, 43.1, 23.3))) * 0.5 + 0.5;
+        }
+        case 10u: { return refract(normalize(eye), n_eye, eta); }
+        case 11u: {
+            let origin = select(vec3f(draw.pbr.yz, draw.khr.x), vec3f(0.0, 0.0, 10.0), defaults);
+            return refract(normalize(local - origin), n_local, eta);
+        }
+        default: { return local; }
+    }
 }
 
 @vertex
 fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
+    return vertex_common(in, inst);
+}
+
+@vertex
+fn vs_extra(in: VsIn, x: ExtraIn, @builtin(instance_index) inst: u32) -> VsOut {
+    var out = vertex_common(in, inst);
+    out.tangent = vec4f((draw.model * vec4f(x.tangent.xyz, 0.0)).xyz, x.tangent.w);
+    let world = (draw.model * vec4f(in.position, 1.0)).xyz;
+    let sets = array(x.set1, x.set2, x.set3);
+    var made: array<vec3f, 3>;
+    for (var i = 0u; i < 3u; i++) {
+        let mode = (draw.flags.y >> (12u + 4u * i)) & 15u;
+        made[i] = select(sets[i], texgen(mode, in.position, in.normal, world), mode != 0u);
+    }
+    out.uv1 = made[0];
+    out.uv2 = made[1];
+    out.uv3 = made[2];
+    return out;
+}
+
+fn vertex_common(in: VsIn, inst: u32) -> VsOut {
     draw = draws[inst];
     let world = draw.model * vec4f(in.position, 1.0);
     var out: VsOut;
@@ -188,7 +299,10 @@ fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     out.normal = (draw.normal_matrix * vec4f(in.normal, 0.0)).xyz;
     out.color = in.color;
     out.view_depth = -(frame.view * world).z;
-    let tc = draw.texture_matrix * vec4f(in.texcoord, 1.0);
+    var coord = vec4f(in.texcoord, 1.0);
+    let gen = (draw.flags.y >> 4u) & 15u;
+    if gen != 0u { coord = vec4f(texgen(gen, in.position, in.normal, world.xyz), 1.0); }
+    let tc = draw.texture_matrix * coord;
     out.uv = tc.xy;
     out.uv_r = tc.z;
     out.fog_depth = in.texcoord.z;
@@ -694,6 +808,72 @@ fn environment(s: Surface, ao: f32) -> vec3f {
 // frame per pixel from how position and uv change across the screen
 // (screen-space derivatives). Christian Schüler, "Normal Mapping Without
 // Precomputed Tangents" (2013).
+// One MultiTexture stage's arithmetic (Mode order as in multitex.rs): a1 its texture, a2 what came before.
+fn combine(mode: u32, a1: vec4f, a2: vec4f, factor: vec4f, diffuse_alpha: f32) -> vec4f {
+    switch mode {
+        case 0u: { return a1 * a2; }                       // MODULATE
+        case 1u: { return a1 * a2 * 2.0; }                 // MODULATE2X
+        case 2u: { return a1 * a2 * 4.0; }                 // MODULATE4X
+        case 3u: { return a1; }                            // REPLACE, SELECTARG1
+        case 4u: { return a2; }                            // SELECTARG2
+        case 5u: { return a1 + a2; }                       // ADD
+        case 6u: { return a1 + a2 - 0.5; }                 // ADDSIGNED
+        case 7u: { return (a1 + a2 - 0.5) * 2.0; }         // ADDSIGNED2X
+        case 8u: { return a1 + a2 - a1 * a2; }             // ADDSMOOTH
+        case 9u: { return a1 - a2; }                       // SUBTRACT
+        case 10u: { return mix(a2, a1, diffuse_alpha); }   // BLENDDIFFUSEALPHA
+        case 11u: { return mix(a2, a1, a1.a); }            // BLENDTEXTUREALPHA
+        case 12u: { return mix(a2, a1, factor.a); }        // BLENDFACTORALPHA
+        case 13u: { return mix(a2, a1, a2.a); }            // BLENDCURRENTALPHA
+        case 14u: { return a1 + a2 * a1.a; }               // MODULATEALPHA_ADDCOLOR
+        case 15u: { return a1 + a2 * (1.0 - a1.a); }       // MODULATEINVALPHA_ADDCOLOR
+        case 16u: { return (1.0 - a1) * a2 + a1.a; }       // MODULATEINVCOLOR_ADDALPHA
+        case 17u: {                                        // DOTPRODUCT3
+            return vec4f(dot((a1.rgb - 0.5) * 2.0, (a2.rgb - 0.5) * 2.0));
+        }
+        default: { return a2; }                            // OFF
+    }
+}
+
+// The MultiTexture's stages in order, each sampled through its own coordinate set and transform. `diffuse` is
+// the material's colour (with vertex colours), Arg2 of the first stage; the result takes its place.
+// Gradients come from the caller (uniform control flow), so the samples may sit in this loop.
+fn multi_texture(sets: array<vec3f, 4>, dsx: array<vec3f, 4>, dsy: array<vec3f, 4>, set_count: u32,
+                 diffuse: vec4f, specular: vec3f) -> vec4f {
+    var current = diffuse;
+    let factor = stages.factor;
+    for (var i = 0u; i < min(stages.count.x, 8u); i++) {
+        let info = stages.info[i];
+        if info.x == 18u { continue; }  // OFF
+        let k = min(i, set_count - 1u);
+        let m = stages.matrix[i];
+        var st = (m * vec4f(sets[k], 1.0)).xy;
+        let gx = (m * vec4f(dsx[k], 0.0)).xy;
+        let gy = (m * vec4f(dsy[k], 0.0)).xy;
+        if (info.z & 32u) == 0u { st.x = clamp(st.x, 0.0, 1.0); }
+        if (info.z & 64u) == 0u { st.y = clamp(st.y, 0.0, 1.0); }
+        if (info.z & 128u) != 0u {
+            // Sharp texels: sample each texel's centre (the stages share one smooth sampler).
+            let size = vec2f(textureDimensions(t_multi));
+            st = (floor(st * size) + 0.5) / size;
+        }
+        // X3D's t runs up the image.
+        var a1 = textureSampleGrad(t_multi, s_material, vec2f(st.x, 1.0 - st.y), i32(i),
+                                   vec2f(gx.x, -gx.y), vec2f(gy.x, -gy.y));
+        if (info.z & 4u) != 0u { a1 = vec4f(a1.a); }
+        if (info.z & 2u) != 0u { a1 = vec4f(1.0 - a1.rgb, a1.a); }
+        var a2 = current;
+        if (info.z & 1u) != 0u { a2 = factor; }
+        if (info.z & 8u) != 0u { a2 = diffuse; }
+        if (info.z & 16u) != 0u { a2 = vec4f(specular, 1.0); }
+        let rgb = combine(info.x, a1, a2, factor, diffuse.a);
+        var alpha = combine(info.y, a1, a2, factor, diffuse.a).a;
+        if info.x == 17u { alpha = a2.a; }
+        current = clamp(vec4f(rgb.rgb, alpha), vec4f(0.0), vec4f(1.0));
+    }
+    return current;
+}
+
 fn perturb_normal(n: vec3f, dp_dx: vec3f, dp_dy: vec3f, duv_dx: vec2f, duv_dy: vec2f, sampled: vec3f, scale: f32) -> vec3f {
     let dp2perp = cross(dp_dy, n);
     let dp1perp = cross(n, dp_dx);
@@ -743,8 +923,26 @@ fn fs_oit(in: VsOut, @builtin(front_facing) front: bool) -> OitOut {
 }
 
 // Everything a fragment of a shape shows: textures, lighting, projectors, clipping, fog, debug views.
+// Two values in 0..1 packed by DrawUniform::new as q(a) + 1024·q(b), q(x) = round(1023·x).
+fn unpack10(v: f32) -> vec2f {
+    let q = u32(v + 0.5);
+    return vec2f(f32(q & 1023u), f32(q >> 10u)) / 1023.0;
+}
+
 fn shade(in: VsOut, front: bool) -> vec4f {
     draw = draws[in.inst];
+    // TwoSidedMaterial with separateBackColor: a face seen from behind is lit with the back fields.
+    if draw.flags.z == 2u && !front {
+        let d0 = unpack10(draw.sheen.x);
+        let d1 = unpack10(draw.sheen.y);
+        let e0 = unpack10(draw.sheen.z);
+        let e1 = unpack10(draw.sheen.w);
+        let s0 = unpack10(draw.line.z);
+        let s1 = unpack10(draw.line.w);
+        draw.diffuse = vec4f(d0, d1.x, d1.y);
+        draw.emissive = vec4f(e0, e1.x, e1.y);
+        draw.specular = vec4f(s0, s1.x, s1.y);
+    }
     // Texture sampling and derivatives must happen in *uniform control flow*
     // (every pixel of a 2×2 quad together), so do them all first, before
     // any branch that depends on per-pixel values.
@@ -760,6 +958,11 @@ fn shade(in: VsOut, front: bool) -> vec4f {
     let dp_dy = dpdy(in.world_pos);
     let duv_dx = dpdx(in.uv);
     let duv_dy = dpdy(in.uv);
+    // MultiTexture: every coordinate set and its screen gradients (taken here, in uniform control flow).
+    let sets = array(vec3f(in.uv, in.uv_r), in.uv1, in.uv2, in.uv3);
+    let dsx = array(dpdx(sets[0]), dpdx(in.uv1), dpdx(in.uv2), dpdx(in.uv3));
+    let dsy = array(dpdy(sets[0]), dpdy(in.uv1), dpdy(in.uv2), dpdy(in.uv3));
+    let set_count = ((draw.flags.y >> 24u) & 3u) + 1u;
     // The cube map along the view ray bounced off the surface (the geometric normal, facing the eye).
     let n_geo = select(vec3f(0.0, 0.0, 1.0), normalize(in.normal), dot(in.normal, in.normal) > 1e-12);
     let r_dir = reflect(normalize(in.world_pos - eye_pos()), select(-n_geo, n_geo, front));
@@ -778,7 +981,16 @@ fn shade(in: VsOut, front: bool) -> vec4f {
     if !front { n = -n; }
     if (bits & TEX_NORMAL) != 0u && !unlit {
         let scale = select(1.0, draw.pbr.w, physical);
-        n = perturb_normal(n, dp_dx, dp_dy, duv_dx, duv_dy, tex_normal, scale);
+        let t = in.tangent.xyz - n * dot(n, in.tangent.xyz);
+        if dot(t, t) > 1e-12 {
+            // X3D 4.1 Tangent: the frame the normal map was made in (b = n × t, signed by w).
+            let tn = normalize(t);
+            let b = cross(n, tn) * select(1.0, -1.0, in.tangent.w < 0.0) * select(-1.0, 1.0, front);
+            let m = (tex_normal * 2.0 - 1.0) * vec3f(scale, scale, 1.0);
+            n = normalize(mat3x3f(tn, b, n) * m);
+        } else {
+            n = perturb_normal(n, dp_dx, dp_dy, duv_dx, duv_dy, tex_normal, scale);
+        }
     }
 
     var alpha = draw.diffuse.a;
@@ -790,6 +1002,12 @@ fn shade(in: VsOut, front: bool) -> vec4f {
         var base = draw.diffuse.rgb;
         if vertex_colors { base *= in.color.rgb; alpha *= in.color.a; }
         if (bits & TEX_BASE) != 0u { base *= srgb_to_linear(tex_base.rgb); alpha *= tex_base.a; }
+        if (bits & TEX_MULTI) != 0u {
+            let r = multi_texture(sets, dsx, dsy, set_count, vec4f(linear_to_srgb(base), alpha),
+                                  linear_to_srgb(draw.specular.rgb));
+            base = srgb_to_linear(r.rgb);
+            alpha = r.a;
+        }
         if (bits & TEX_REFLECTION) != 0u {
             let r = srgb_to_linear(tex_reflect);
             base = select(base * r, base + r, (bits & TEX_REFLECT_ADD) != 0u);
@@ -817,6 +1035,13 @@ fn shade(in: VsOut, front: bool) -> vec4f {
             base *= tex_base.rgb;
             if unlit { emissive *= tex_base.rgb; }
             alpha *= tex_base.a;
+        }
+        if (bits & TEX_MULTI) != 0u {
+            let r = multi_texture(sets, dsx, dsy, set_count, vec4f(select(base, emissive, unlit), alpha),
+                                  draw.specular.rgb);
+            base = r.rgb;
+            if unlit { emissive = r.rgb; }
+            alpha = r.a;
         }
         if (bits & TEX_REFLECTION) != 0u {
             let add = (bits & TEX_REFLECT_ADD) != 0u;

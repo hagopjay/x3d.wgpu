@@ -11,9 +11,12 @@
 // ChannelSplitter, ChannelSelector. MicrophoneSource and StreamAudioSource stay silent (they need
 // a media stream this page does not ask for); StreamAudioDestination plays to the speakers.
 //
-// AcousticProperties: Viewer.sound_room() gives the room its surfaces enclose (Sabine's RT60 and
-// how much they reflect); setRoom() sends everything through a convolution reverb with a decaying
-// noise impulse of that length, mixed in at that level. No reflections are traced per surface.
+// AcousticProperties: Viewer.sound_paths() traces each source's first reflections off the surfaces
+// (image sources: an echo is the source's mirror image, delayed by the longer path and scaled by the
+// surface's specular share) and how much of the direct sound gets through them (refraction);
+// update() feeds each echo through a delay and a panner standing at the image. Viewer.sound_room()
+// gives the late reverb: Sabine's RT60 for the room the surfaces enclose and how much they reflect;
+// setRoom() mixes in a convolution reverb with a decaying noise impulse of that length.
 
 const num = (f, k, d) => (f[k] === undefined ? d : Number(String(f[k]).trim().split(/[\s,]+/)[0]));
 const nums = (f, k) => (f[k] === undefined ? [] : String(f[k]).trim().split(/[\s,]+/).filter(Boolean).map(Number));
@@ -21,6 +24,7 @@ const bool = (f, k, d) => (f[k] === undefined ? d : String(f[k]).trim() === "tru
 const str = (f, k, d) => (f[k] === undefined ? d : String(f[k]).trim().replace(/^"|"$/g, ""));
 const urls = (f) => [...String(f.url ?? "").matchAll(/"([^"]*)"/g)].map((m) => m[1]);
 const enumLower = (f, k, d) => str(f, k, d).toLowerCase();
+const ECHOES = 6; // x3d_scene::sound::MAX_ECHOES
 const DISTANCE = { LINEAR: "linear", INVERSE: "inverse", EXPONENTIAL: "exponential" };
 
 export class X3DSound {
@@ -29,6 +33,7 @@ export class X3DSound {
     this.out = new GainNode(ctx, { gain: 1 });
     this.out.connect(ctx.destination);
     this.panners = []; // index = graph order; null for graphs without a position
+    this.spatial = []; // index = graph order: { feed, direct, options, taps } for graphs with a panner
     this.sources = [];
     this.listener = null; // a ListenerPointSource that does not track the view
     this.notes = [];
@@ -67,12 +72,15 @@ export class X3DSound {
     if (this.reverb) { this.reverb.disconnect(); this.reverb = null; }
     this.out = new GainNode(this.ctx, { gain: 1 });
     this.out.connect(this.ctx.destination);
-    this.panners = []; this.sources = []; this.listener = null; this.notes = []; this.byDef = new Map();
+    this.panners = []; this.spatial = []; this.sources = []; this.listener = null; this.notes = []; this.byDef = new Map();
   }
 
-  /** poses = Viewer.sound_poses(): 6 floats per graph, then the camera's eye, forward and up. */
-  update(poses) {
+  /** poses = Viewer.sound_poses(): 6 floats per graph, then the camera's eye, forward and up.
+   *  paths = Viewer.sound_paths() (optional): per graph, the direct path's transmission, then
+   *  MAX_ECHOES × (delay, gain, image x, y, z). */
+  update(poses, paths) {
     const t = this.ctx.currentTime, L = this.ctx.listener;
+    if (paths && paths.length) this.echo(paths, t);
     this.panners.forEach((p, i) => {
       if (!p) return;
       const o = i * 6;
@@ -87,6 +95,34 @@ export class X3DSound {
       L.forwardX.value = fx; L.forwardY.value = fy; L.forwardZ.value = fz;
       L.upX.value = ux; L.upY.value = uy; L.upZ.value = uz;
     } else { L.setPosition(ex, ey, ez); L.setOrientation(fx, fy, fz, ux, uy, uz); }
+  }
+
+  /** Move each graph's echo taps to its image sources and set the direct path's transmission. */
+  echo(paths, t) {
+    const per = 1 + 5 * ECHOES;
+    this.spatial.forEach((s, i) => {
+      if (!s) return;
+      const o = i * per;
+      if (o + per > paths.length) return;
+      s.direct.gain.setTargetAtTime(paths[o], t, 0.02);
+      if (!s.taps) {
+        s.taps = [];
+        for (let k = 0; k < ECHOES; k++) {
+          const delay = new DelayNode(this.ctx, { maxDelayTime: 2 }), gain = new GainNode(this.ctx, { gain: 0 });
+          const panner = new PannerNode(this.ctx, s.options);
+          s.feed.connect(delay).connect(gain).connect(panner).connect(this.out);
+          s.taps.push({ delay, gain, panner });
+        }
+      }
+      s.taps.forEach((tap, k) => {
+        const e = o + 1 + 5 * k;
+        tap.delay.delayTime.setTargetAtTime(Math.min(2, paths[e]), t, 0.02);
+        tap.gain.gain.setTargetAtTime(paths[e + 1], t, 0.02);
+        tap.panner.positionX.setTargetAtTime(paths[e + 2], t, 0.02);
+        tap.panner.positionY.setTargetAtTime(paths[e + 3], t, 0.02);
+        tap.panner.positionZ.setTargetAtTime(paths[e + 4], t, 0.02);
+      });
+    });
   }
 
   async root(n, base) {
@@ -106,7 +142,7 @@ export class X3DSound {
     if (n.kind === "SpatialSound" || n.kind === "Sound") {
       const legacy = n.kind === "Sound";
       const deg = (r) => (r * 180) / Math.PI;
-      panner = new PannerNode(c, {
+      const options = {
         panningModel: bool(f, "enableHRTF", false) ? "HRTF" : "equalpower",
         distanceModel: legacy ? "inverse" : DISTANCE[str(f, "distanceModel", "INVERSE")] ?? "inverse",
         refDistance: legacy ? Math.max(1e-3, num(f, "minFront", 1)) : num(f, "referenceDistance", 1),
@@ -115,9 +151,13 @@ export class X3DSound {
         coneInnerAngle: legacy ? 360 : Math.min(360, deg(num(f, "coneInnerAngle", 2 * Math.PI))),
         coneOuterAngle: legacy ? 360 : Math.min(360, deg(num(f, "coneOuterAngle", 2 * Math.PI))),
         coneOuterGain: num(f, "coneOuterGain", 0),
-      });
-      gain.connect(panner).connect(this.out);
+      };
+      panner = new PannerNode(c, options);
+      // Echoes come from mirror images, so they leave the cone out (an image faces another way).
+      const direct = new GainNode(c, { gain: 1 });
+      gain.connect(panner).connect(direct).connect(this.out);
       if (bool(f, "spatialize", true) === false) { panner.disconnect(); gain.connect(this.out); }
+      else this.spatial[this.panners.length] = { feed: gain, direct, options: { ...options, coneInnerAngle: 360, coneOuterAngle: 360 }, taps: null };
     } else {
       gain.connect(this.out); // AudioDestination, StreamAudioDestination
     }

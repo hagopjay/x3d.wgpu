@@ -169,10 +169,18 @@ const DRAWN: &[&str] = &[
     "FloatVertexAttribute",
     "Matrix3VertexAttribute",
     "Matrix4VertexAttribute",
+    // Made exact: back faces lit with the back fields; every generator mode on the GPU; every coordinate set
+    // and transform per MultiTexture stage; per-vertex tangents for normal maps; traced first reflections.
+    "TwoSidedMaterial",
+    "TextureCoordinateGenerator",
+    "MultiTextureCoordinate",
+    "MultiTextureTransform",
+    "Tangent",
+    "AcousticProperties",
 ];
 
-const APPROXIMATED: &[&str] =
-    &["MultiTextureCoordinate", "TextureCoordinateGenerator", "TwoSidedMaterial", "Tangent", "AcousticProperties"];
+/// Nothing is approximated whatever the scene says. (Some fields still are, and the report names them.)
+const APPROXIMATED: &[&str] = &[];
 
 const SILENT: &[&str] =
     &["WorldInfo", "ProtoDeclare", "ExternProtoDeclare", "IMPORT", "EXPORT", "IS", "connect", "field", "fieldValue"];
@@ -180,12 +188,7 @@ const SILENT: &[&str] =
 /// Conditional: BooleanToggle and PositionInterpolator2D need a ROUTE;
 /// the pointing-device sensors (Touch, Plane, Cylinder, Sphere), the environmental sensors
 /// (Proximity, Visibility, Transform) and the keyboard sensors (Key, String) need a ROUTE from them;
-/// a Script runs when its code is ECMAScript (feature `ecmascript`), Wasm or WGSL and a host runs it;
-/// and these three
-/// are approximated only in some cases, so the report says so only then:
-/// MultiTextureCoordinate (when there is a second set), TextureCoordinateGenerator
-/// (when the mode is not COORD), TwoSidedMaterial (when the back colours differ), MultiTextureTransform
-/// (when it holds more than one transform).
+/// a Script runs when its code is ECMAScript (feature `ecmascript`), Wasm or WGSL and a host runs it.
 const CONDITIONAL: &[&str] = &[
     "BooleanToggle",
     "TouchSensor",
@@ -199,10 +202,6 @@ const CONDITIONAL: &[&str] = &[
     "StringSensor",
     "Script",
     "PositionInterpolator2D",
-    "MultiTextureCoordinate",
-    "TextureCoordinateGenerator",
-    "TwoSidedMaterial",
-    "MultiTextureTransform",
 ];
 
 pub fn static_support(name: &str) -> Support {
@@ -254,7 +253,16 @@ mod tests {
         for handled in ["ProtoInstance", "CoordinateDouble", "TextureProperties"] {
             assert_eq!(static_support(handled), Support::Drawn, "{handled}");
         }
-        assert_eq!(static_support("MultiTextureTransform"), Support::Conditional);
+        for exact in [
+            "TwoSidedMaterial",
+            "TextureCoordinateGenerator",
+            "MultiTextureCoordinate",
+            "MultiTextureTransform",
+            "Tangent",
+            "AcousticProperties",
+        ] {
+            assert_eq!(static_support(exact), Support::Drawn, "{exact}");
+        }
         assert_eq!(static_support("EspduTransform"), Support::Drawn);
         assert_eq!(static_support("SignalPdu"), Support::Conditional);
     }

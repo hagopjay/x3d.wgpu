@@ -92,9 +92,9 @@ pub struct AcousticSurface {
     pub specular: f32,
 }
 
-/// The room the acoustic surfaces enclose, for a host's reverb: no per-surface reflections are
-/// traced; instead Sabine's formula gives the reverberation time of the box the surfaces span,
-/// and their reflected energy gives how loud the reverb is.
+/// The room the acoustic surfaces enclose, for a host's late reverb: Sabine's formula gives the
+/// reverberation time of the box the surfaces span, and their reflected energy how loud it is. The
+/// first reflections are traced per surface ([`paths`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Room {
     /// Seconds for the sound to fall by 60 dB: 0.161 V / Σ Sᵢ αᵢ, kept to 0.05…10 s.
@@ -144,6 +144,146 @@ impl Room {
             |r| format!("{{\"rt60\":{},\"wet\":{},\"volume\":{},\"area\":{}}}", r.rt60, r.wet, r.volume, r.area),
         )
     }
+}
+
+/// Sound's speed in air, m/s.
+pub const SPEED_OF_SOUND: f32 = 343.0;
+/// Echoes kept per source (the loudest), so a host can keep a fixed set of taps.
+pub const MAX_ECHOES: usize = 6;
+/// Acoustic triangles looked at per source and frame, at most.
+pub const MAX_ACOUSTIC_TRIANGLES: usize = 65_536;
+
+/// One first-order specular reflection: the sound as if from the source's mirror image in a surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Echo {
+    /// Seconds after the direct sound: (|image − listener| − |source − listener|) / c.
+    pub delay: f32,
+    /// Amplitude relative to the source's, before distance: √(specular energy fraction) times the
+    /// transmission along the reflected path; the host's panner at `image` applies the distance.
+    pub gain: f32,
+    pub image: Vec3,
+}
+
+/// How a source reaches the listener through the acoustic surfaces: the direct path's transmission
+/// (√ of each crossed surface's `refraction`, 0 for an opaque one) and the loudest echoes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Paths {
+    pub transmission: f32,
+    pub echoes: Vec<Echo>,
+}
+
+/// The surfaces' triangles in the world, with their AcousticProperties.
+fn acoustic_triangles(scene: &crate::Scene) -> Vec<([Vec3; 3], AcousticSurface)> {
+    let mut out = Vec::new();
+    for a in &scene.acoustics {
+        let Some(d) = scene.draws.get(a.draw as usize) else { continue };
+        if d.mesh.topology != crate::Topology::Triangles {
+            continue;
+        }
+        let p = |i: u32| d.transform.transform_point3(Vec3::from(d.mesh.vertices[i as usize].position));
+        for t in d.mesh.indices.chunks_exact(3) {
+            if out.len() >= MAX_ACOUSTIC_TRIANGLES {
+                return out;
+            }
+            out.push(([p(t[0]), p(t[1]), p(t[2])], *a));
+        }
+    }
+    out
+}
+
+/// Where the segment a → b crosses triangle `t` (Möller–Trumbore), as a fraction of the way, ends excluded.
+fn crossing(a: Vec3, b: Vec3, t: &[Vec3; 3]) -> Option<f32> {
+    let dir = b - a;
+    let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
+    let p = dir.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = a - t[0];
+    let u = s.dot(p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(e1);
+    let v = dir.dot(q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let f = e2.dot(q) * inv;
+    (f > 1e-4 && f < 1.0 - 1e-4).then_some(f)
+}
+
+/// Amplitude through the surfaces the segment crosses, skipping triangle `skip`: the product of
+/// √refraction (each a fraction of energy).
+fn through(tris: &[([Vec3; 3], AcousticSurface)], a: Vec3, b: Vec3, skip: Option<usize>) -> f32 {
+    let mut g = 1.0f32;
+    for (i, (t, s)) in tris.iter().enumerate() {
+        if Some(i) != skip && crossing(a, b, t).is_some() {
+            g *= s.refraction.clamp(0.0, 1.0).sqrt();
+            if g == 0.0 {
+                break;
+            }
+        }
+    }
+    g
+}
+
+/// Image-source acoustics (first order) for a source at `source` heard at `listener`: each surface
+/// mirrors the source; where the line from the image to the listener passes through that surface's
+/// triangle, the sound reflects there, `specular` of it (19775-1 16.4.2). The diffuse share and the
+/// higher orders are the late reverb ([`Room`]). Refraction lets sound through surfaces; absorption
+/// takes it away.
+pub fn paths(scene: &crate::Scene, source: Vec3, listener: Vec3) -> Paths {
+    let tris = acoustic_triangles(scene);
+    let direct = source.distance(listener);
+    let mut echoes = Vec::new();
+    for (i, (t, s)) in tris.iter().enumerate() {
+        let n = (t[1] - t[0]).cross(t[2] - t[0]);
+        let Some(n) = n.try_normalize() else { continue };
+        let side = (source - t[0]).dot(n);
+        // Source and listener on opposite sides (or on the surface): no bounce here.
+        if side * (listener - t[0]).dot(n) <= 0.0 {
+            continue;
+        }
+        let image = source - 2.0 * side * n;
+        if crossing(image, listener, t).is_none() {
+            continue;
+        }
+        let energy = (s.specular.max(0.0)).min((1.0 - s.absorption - s.refraction).max(0.0));
+        if energy <= 0.0 {
+            continue;
+        }
+        // The bounce point, and what the two legs pass through on the way.
+        let f = crossing(image, listener, t).unwrap_or(0.5);
+        let hit = image + (listener - image) * f;
+        let gain = energy.sqrt() * through(&tris, source, hit, Some(i)) * through(&tris, hit, listener, Some(i));
+        if gain > 1e-4 {
+            echoes.push(Echo { delay: (image.distance(listener) - direct).max(0.0) / SPEED_OF_SOUND, gain, image });
+        }
+    }
+    // The loudest as heard: gain over the path length.
+    echoes.sort_by(|a, b| {
+        let loud = |e: &Echo| e.gain / e.image.distance(listener).max(1.0);
+        loud(b).total_cmp(&loud(a))
+    });
+    echoes.truncate(MAX_ECHOES);
+    Paths { transmission: through(&tris, source, listener, None), echoes }
+}
+
+/// Where the scene's listener is: a ListenerPointSource that does not track the view, or else the camera.
+pub fn listener(scene: &crate::Scene, camera: Vec3) -> Vec3 {
+    scene
+        .sounds
+        .iter()
+        .find(|g| {
+            g.root.kind == "ListenerPointSource"
+                && g.root.fields.get("trackCurrentView").is_none_or(|v| v.trim() != "true")
+        })
+        .map_or(camera, |g| {
+            g.root.fields.get("position").and_then(|s| parse_vec3(s)).unwrap_or(Vec3::new(0.0, 0.0, 10.0))
+        })
 }
 
 /// A triangle mesh's area in the world (lines and points have none).

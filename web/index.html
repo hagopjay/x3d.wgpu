@@ -147,7 +147,7 @@ function report(notes) {
 
 function loop(now) {
   if (viewer) {
-    try { viewer.frame((now - t0) / 1000); if (sound) sound.update(viewer.sound_poses()); } catch (e) { err = String(e); }
+    try { viewer.frame((now - t0) / 1000); if (sound) sound.update(viewer.sound_poses(), viewer.sound_paths()); } catch (e) { err = String(e); }
     frames++;
     if (now - fpsT > 500) { fps = frames * 1000 / (now - fpsT); frames = 0; fpsT = now; }
     $("hud").textContent = `${fps.toFixed(0)} fps · ${canvas.width}×${canvas.height} · ${sceneLine}${err ? " · " + err : ""}`;

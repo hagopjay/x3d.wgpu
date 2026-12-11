@@ -37,6 +37,13 @@ pub fn fields_of(nodes: &[AnimNode], node: u32) -> &'static [(&'static str, &'st
                 ("ambientIntensity", "SFFloat"),
                 ("metallic", "SFFloat"),
                 ("roughness", "SFFloat"),
+                ("separateBackColor", "SFBool"),
+                ("backDiffuseColor", "SFColor"),
+                ("backEmissiveColor", "SFColor"),
+                ("backSpecularColor", "SFColor"),
+                ("backShininess", "SFFloat"),
+                ("backAmbientIntensity", "SFFloat"),
+                ("backTransparency", "SFFloat"),
             ],
             Target::Light(_) => &[
                 ("color", "SFColor"),
@@ -121,6 +128,13 @@ impl Scene {
                         "ambientIntensity" => v(Value::Float(m.ambient_intensity)),
                         "metallic" => v(Value::Float(m.pbr.as_ref()?.metallic)),
                         "roughness" => v(Value::Float(m.pbr.as_ref()?.roughness)),
+                        "separateBackColor" => v(Value::Bool(m.back?.separate)),
+                        "backDiffuseColor" => v(Value::Vec3(m.back?.diffuse)),
+                        "backEmissiveColor" => v(Value::Vec3(m.back?.emissive)),
+                        "backSpecularColor" => v(Value::Vec3(m.back?.specular)),
+                        "backShininess" => v(Value::Float(m.back?.shininess)),
+                        "backAmbientIntensity" => v(Value::Float(m.back?.ambient_intensity)),
+                        "backTransparency" => v(Value::Float(m.back?.transparency)),
                         _ => None,
                     }
                 }

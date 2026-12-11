@@ -268,6 +268,8 @@ enum GpuMesh {
         indices: wgpu::Buffer,
         index_count: u32,
         solid: bool,
+        /// Tangents and texture coordinate sets past the first (vertex buffer 1), when the mesh has them.
+        extra: Option<wgpu::Buffer>,
     },
     Wide {
         segments: wgpu::Buffer,
@@ -282,6 +284,10 @@ enum GpuMesh {
 }
 
 impl GpuMesh {
+    fn has_extra(&self) -> bool {
+        matches!(self, Self::Triangles { extra: Some(_), .. })
+    }
+
     fn topology(&self) -> Topology {
         match self {
             Self::Triangles { .. } => Topology::Triangles,
@@ -363,6 +369,8 @@ struct PipelineKey {
     hdr: bool,
     /// What the pass draws into.
     target: PassTarget,
+    /// The mesh has a second vertex stream ([`x3d_scene::scene::ExtraVertex`]): drawn with `vs_extra`.
+    extra: bool,
 }
 
 /// A draw and the pipeline it is drawn with.
@@ -1175,6 +1183,10 @@ impl Renderer {
             if draw.mesh.fog_coords && draw.material.textures.volume.is_none() {
                 uniform.flags[1] |= 2;
             }
+            if let Some(g) = draw.mesh.texgen {
+                crate::uniforms::set_texgen(&mut uniform, &g, draw.material.pbr.is_some());
+            }
+            crate::uniforms::set_texcoord_sets(&mut uniform, &draw.mesh);
             bytes[at..at + size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&uniform));
             // X_ITE's rule: blended if the material is transparent, the base
             // texture has alpha, or the colours come from a ColorRGBA node.
@@ -1215,6 +1227,7 @@ impl Renderer {
             program: None,
             hdr: false,
             target: PassTarget::Main,
+            extra: false,
         };
         let probe = self.create_pipeline(&module, key);
         if let Some(err) = pollster::block_on(scope.pop()) {
@@ -1250,14 +1263,28 @@ impl Renderer {
             }
         };
         let topology = wgpu::PrimitiveTopology::TriangleList;
+        // Tangents and texture coordinate sets 2–4 → @location(4) … (7).
+        let extra_layout = wgpu::VertexBufferLayout {
+            array_stride: size_of::<x3d_scene::scene::ExtraVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x3, 6 => Float32x3, 7 => Float32x3],
+        };
+        let extra = key.extra && !wide;
+        let buffers = if extra { vec![Some(vertex_layout), Some(extra_layout)] } else { vec![Some(vertex_layout)] };
         self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(&format!("{key:?}")),
             layout: Some(&self.pipeline_layout),
             vertex: wgpu::VertexState {
                 module: shader,
-                entry_point: Some(if wide { "vs_wide" } else { "vs_main" }),
+                entry_point: Some(if wide {
+                    "vs_wide"
+                } else if extra {
+                    "vs_extra"
+                } else {
+                    "vs_main"
+                }),
                 compilation_options: Default::default(),
-                buffers: &[Some(vertex_layout)],
+                buffers: &buffers,
             },
             primitive: wgpu::PrimitiveState {
                 topology,
@@ -1537,6 +1564,7 @@ impl Renderer {
                 program: d.custom.map(|(p, _)| p),
                 hdr,
                 target: PassTarget::Main,
+                extra: m.has_extra() && d.custom.is_none(),
             }
         };
         let planes = cull::frustum_planes(camera.projection(aspect) * view);
@@ -2065,6 +2093,7 @@ impl Renderer {
                     program: None,
                     hdr: false,
                     target,
+                    extra: m.has_extra(),
                 };
                 (d, key)
             })
@@ -2361,8 +2390,11 @@ impl Renderer {
             pass.set_bind_group(1, &self.draw_bind_group, &[item.offset]);
             pass.set_bind_group(2, &self.materials[item.material].bind_group, &[]);
             match &self.meshes[item.mesh] {
-                GpuMesh::Triangles { vertices, indices, index_count, .. } => {
+                GpuMesh::Triangles { vertices, indices, index_count, extra, .. } => {
                     pass.set_vertex_buffer(0, vertices.slice(..));
+                    if let (Some(extra), true) = (extra, key.extra) {
+                        pass.set_vertex_buffer(1, extra.slice(..));
+                    }
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                     // 🎨 GPU-driven: the cull pass decided this draw's instance count. (Batch members past
                     // the first would need first-instance in indirect args, which WebGPU makes optional.)
@@ -2511,6 +2543,11 @@ fn same_mesh(a: &Mesh, b: &Mesh) -> bool {
         && a.indices == b.indices
         && bytemuck::cast_slice::<_, u8>(&a.vertices) == bytemuck::cast_slice::<_, u8>(&b.vertices)
         && a.attributes == b.attributes
+        && a.fog_coords == b.fog_coords
+        && a.texgen == b.texgen
+        && a.texcoord_sets == b.texcoord_sets
+        && a.set_texgen == b.set_texgen
+        && bytemuck::cast_slice::<_, u8>(&a.extra) == bytemuck::cast_slice::<_, u8>(&b.extra)
 }
 
 fn upload(device: &wgpu::Device, mesh: &Mesh) -> GpuMesh {
@@ -2531,6 +2568,8 @@ fn upload(device: &wgpu::Device, mesh: &Mesh) -> GpuMesh {
             indices: buffer(bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
             index_count: mesh.indices.len() as u32,
             solid: mesh.solid,
+            extra: (mesh.extra.len() == mesh.vertices.len() && !mesh.extra.is_empty())
+                .then(|| buffer(bytemuck::cast_slice(&mesh.extra), wgpu::BufferUsages::VERTEX)),
         },
         topology => {
             let segments: Vec<Segment> = match topology {

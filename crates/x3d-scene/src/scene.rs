@@ -40,6 +40,22 @@ pub struct Vertex {
 // until the GPU vertex layout is updated too.
 const _: () = assert!(std::mem::size_of::<Vertex>() == 52);
 
+/// A second, optional vertex stream: what only some meshes carry. One per vertex of [`Mesh::vertices`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct ExtraVertex {
+    /// X3D 4.1 `Tangent` (xyz, w = ±1 handedness); all zero when the geometry has none.
+    pub tangent: [f32; 4],
+    /// MultiTextureCoordinate's second, third and fourth sets (the first is `Vertex::texcoord`).
+    pub sets: [[f32; 3]; 3],
+}
+
+const _: () = assert!(std::mem::size_of::<ExtraVertex>() == 52);
+
+/// How many texture coordinate sets a mesh carries at most (`Vertex::texcoord` and three in [`ExtraVertex`]).
+pub const MAX_TEXCOORD_SETS: usize = 4;
+
 /// What kind of primitives a mesh's indices describe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Topology {
@@ -113,12 +129,72 @@ pub struct Mesh {
     /// A FogCoordinate gave each vertex its fog depth (0 clear … 1 all fog), held in `texcoord[2]`
     /// in place of a distance from the eye.
     pub fog_coords: bool,
+    /// TextureCoordinateGenerator modes other than COORD (which is baked into `texcoord`): the vertex shader
+    /// makes each vertex's texture coordinate from its position and normal.
+    pub texgen: Option<TexGen>,
+    /// Per-vertex tangents and texture coordinate sets past the first; empty when the geometry has neither.
+    pub extra: Vec<ExtraVertex>,
+    /// How many texture coordinate sets the geometry gave (1 to [`MAX_TEXCOORD_SETS`]; MultiTexture stage
+    /// *i* reads set min(i, sets − 1)), and the generator modes of sets 2 to 4, if any.
+    pub texcoord_sets: u8,
+    pub set_texgen: [Option<TexGenMode>; 3],
+    /// Tangents are in `extra`.
+    pub has_tangents: bool,
     pub bounds: Aabb,
     /// For logs: the X3D node name and DEF, e.g. `IndexedFaceSet "Hull"`.
     pub label: String,
     /// Named per-vertex data for ComposedShaders: the geometry's FloatVertexAttribute,
     /// Matrix3VertexAttribute and Matrix4VertexAttribute, one entry per vertex of `vertices`.
     pub attributes: Vec<VertexAttribute>,
+}
+
+/// A `TextureCoordinateGenerator` mode the GPU evaluates per vertex (19775-1 18.4.8, Table 18.6), with its
+/// `parameter` values. Eye-space modes use the camera's view; the texture matrix applies after, as to any
+/// texture coordinate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TexGen {
+    pub mode: TexGenMode,
+    pub parameter: [f32; 6],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum TexGenMode {
+    /// Sphere map from the eye-space normal: (n.x, n.y) / 2 + 0.5.
+    Sphere = 1,
+    CameraSpaceNormal = 2,
+    CameraSpacePosition = 3,
+    CameraSpaceReflectionVector = 4,
+    /// Sphere map from the local normal.
+    SphereLocal = 5,
+    CoordEye = 7,
+    /// Perlin noise of the local position × parameter[0..3] + parameter[3..6].
+    Noise = 8,
+    /// The same on the eye-space position.
+    NoiseEye = 9,
+    /// The eye ray refracted through the eye-space normal, index parameter[0].
+    SphereReflect = 10,
+    /// The ray from parameter[1..4] (a local point) refracted through the local normal, index parameter[0].
+    SphereReflectLocal = 11,
+}
+
+impl TexGenMode {
+    /// X3D's mode names; `COORD` is not here, being baked into the vertices.
+    pub fn parse(mode: &str) -> Option<Self> {
+        Some(match mode {
+            "SPHERE" => Self::Sphere,
+            "CAMERASPACENORMAL" => Self::CameraSpaceNormal,
+            "CAMERASPACEPOSITION" => Self::CameraSpacePosition,
+            "CAMERASPACEREFLECTIONVECTOR" => Self::CameraSpaceReflectionVector,
+            "SPHERE-LOCAL" => Self::SphereLocal,
+            "COORD-EYE" => Self::CoordEye,
+            "NOISE" => Self::Noise,
+            "NOISE-EYE" => Self::NoiseEye,
+            "SPHERE-REFLECT" => Self::SphereReflect,
+            "SPHERE-REFLECT-LOCAL" => Self::SphereReflectLocal,
+            _ => return None,
+        })
+    }
 }
 
 /// One named per-vertex input (X3D's `attrib` field): `components` floats for each vertex, so `values` is
@@ -141,6 +217,11 @@ impl Mesh {
             has_colors: false,
             rgba_colors: false,
             fog_coords: false,
+            texgen: None,
+            extra: Vec::new(),
+            texcoord_sets: 1,
+            set_texgen: [None; 3],
+            has_tangents: false,
             bounds,
             label: String::new(),
             attributes: Vec::new(),
@@ -253,6 +334,44 @@ pub struct Textures {
     /// A 3D texture (PixelTexture3D, ComposedTexture3D, ImageTexture3D) in Appearance.texture: it takes the
     /// base slot's place, sampled at (s, t, r) after the texture matrix.
     pub volume: Option<Volume3D>,
+    /// A MultiTexture whose stages the shader combines (19775-1 18.4.3), each through its own coordinates and
+    /// transform; `base` is then empty.
+    pub multi: Option<Multi>,
+}
+
+/// One MultiTexture stage as drawn: its texture, how it combines, and its texture transform.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiStage {
+    pub texture: TextureRef,
+    pub stage: crate::multitex::Stage,
+    pub matrix: Mat4,
+}
+
+/// A MultiTexture's stages and its `color` and `alpha` (the FACTOR). Shared by pointer, like [`Volume3D`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiTextures {
+    pub stages: Vec<MultiStage>,
+    pub factor: glam::Vec4,
+}
+
+/// How many MultiTexture stages the shader combines.
+pub const MAX_STAGES: usize = 8;
+
+#[derive(Debug, Clone)]
+pub struct Multi(pub Arc<MultiTextures>);
+
+impl PartialEq for Multi {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Multi {}
+
+impl std::hash::Hash for Multi {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        Arc::as_ptr(&self.0).hash(h);
+    }
 }
 
 /// A 3D texture a surface shows, shared by every material that uses it (DEF/USE). Two are equal when they are
@@ -365,6 +484,7 @@ impl Textures {
         reflection: None,
         reflect_add: false,
         volume: None,
+        multi: None,
     };
 
     /// The slots in a fixed order (matches the renderer's bind group).
@@ -448,6 +568,35 @@ pub struct Material {
     pub point: Option<PointStyle>,
     /// FillProperties (polygons only): hatching over the fill, or instead of it.
     pub fill: Option<FillStyle>,
+    /// TwoSidedMaterial: what back faces are lit with (used when `separate` is set).
+    pub back: Option<BackMaterial>,
+}
+
+/// X3D `TwoSidedMaterial`'s back fields (19775-1 12.4.9). With `separate` (`separateBackColor`), faces seen
+/// from behind are lit with these; without it, with the front fields, as a plain Material.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BackMaterial {
+    pub separate: bool,
+    pub diffuse: Vec3,
+    pub emissive: Vec3,
+    pub specular: Vec3,
+    pub shininess: f32,
+    pub ambient_intensity: f32,
+    pub transparency: f32,
+}
+
+impl Default for BackMaterial {
+    fn default() -> Self {
+        Self {
+            separate: false,
+            diffuse: Vec3::splat(0.8),
+            emissive: Vec3::ZERO,
+            specular: Vec3::ZERO,
+            shininess: 0.2,
+            ambient_intensity: 0.2,
+            transparency: 0.0,
+        }
+    }
 }
 
 /// X3D `FillProperties` (19775-1 12.4.3): `filled` draws the surface as usual, `hatched` draws lines of
@@ -512,6 +661,7 @@ impl Default for Material {
             shader: None,
             point: None,
             fill: None,
+            back: None,
         }
     }
 }
@@ -533,10 +683,11 @@ impl Material {
         shader: None,
         point: None,
         fill: None,
+        back: None,
     };
 
     pub fn is_transparent(&self) -> bool {
-        self.transparency > 0.0
+        self.transparency > 0.0 || self.back.is_some_and(|b| b.separate && b.transparency > 0.0)
     }
 }
 

@@ -16,6 +16,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use bytemuck::Zeroable;
+use wgpu::util::DeviceExt;
+
 use x3d_scene::{Background, Reflection, Textures};
 
 use crate::uniforms::texture_bits;
@@ -61,6 +64,63 @@ pub struct RenderedTarget {
 /// non-sRGB target and as the Background cube holds it.
 pub const GENERATED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+/// A MultiTexture as the shader reads it (group 2, binding 9): the FACTOR, the stage count, each stage's
+/// modes and flags, and its texture transform.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct MultiUniform {
+    pub factor: [f32; 4],
+    /// x: how many stages.
+    pub count: [u32; 4],
+    /// Per stage: colour mode, alpha mode, flags (see [`stage_flags`]), unused.
+    pub info: [[u32; 4]; x3d_scene::scene::MAX_STAGES],
+    pub matrix: [[[f32; 4]; 4]; x3d_scene::scene::MAX_STAGES],
+}
+
+/// Bits in [`MultiUniform::info`]`[i][2]`.
+pub mod stage_flags {
+    pub const FACTOR: u32 = 1;
+    pub const COMPLEMENT: u32 = 2;
+    pub const ALPHA_REPLICATE: u32 = 4;
+    pub const DIFFUSE: u32 = 8;
+    pub const SPECULAR: u32 = 16;
+    pub const REPEAT_S: u32 = 32;
+    pub const REPEAT_T: u32 = 64;
+    /// Sharp texels when magnified (a PixelTexture, or TextureProperties NEAREST_PIXEL).
+    pub const NEAREST: u32 = 128;
+}
+
+impl MultiUniform {
+    pub fn new(m: &x3d_scene::scene::MultiTextures) -> Self {
+        use x3d_scene::multitex::Mode;
+        let mut u = Self::zeroed();
+        u.factor = m.factor.to_array();
+        u.count[0] = m.stages.len().min(x3d_scene::scene::MAX_STAGES) as u32;
+        let mode = |m: Mode| m as u32;
+        for (i, s) in m.stages.iter().take(x3d_scene::scene::MAX_STAGES).enumerate() {
+            let st = &s.stage;
+            let mut f = 0;
+            for (on, bit) in [
+                (st.factor_source, stage_flags::FACTOR),
+                (st.complement, stage_flags::COMPLEMENT),
+                (st.alpha_replicate, stage_flags::ALPHA_REPLICATE),
+                (st.diffuse_source, stage_flags::DIFFUSE),
+                (st.specular_source, stage_flags::SPECULAR),
+                (s.texture.repeat_s, stage_flags::REPEAT_S),
+                (s.texture.repeat_t, stage_flags::REPEAT_T),
+                (s.texture.nearest, stage_flags::NEAREST),
+            ] {
+                if on {
+                    f |= bit;
+                }
+            }
+            u.info[i] = [mode(st.rgb), mode(st.alpha), f, 0];
+            u.matrix[i] = s.matrix.to_cols_array_2d();
+        }
+        u
+    }
+}
+
 /// One material's textures, ready to bind at group 2.
 #[derive(Debug)]
 pub struct MaterialTextures {
@@ -79,6 +139,8 @@ pub struct TextureCache {
     white: Arc<GpuTexture>,
     /// The same for the reflection cube.
     white_cube: Arc<GpuTexture>,
+    white_layers: Arc<GpuTexture>,
+    no_stages: wgpu::Buffer,
     /// The same for the 3D texture slot.
     white_3d: Arc<GpuTexture>,
     /// 3D textures on surfaces (`None`: past this GPU's limit, warned once).
@@ -139,6 +201,27 @@ impl TextureCache {
             },
             count: None,
         });
+        // MultiTexture: the stages' pictures as layers of one array, and how each combines.
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 8,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        });
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 9,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: wgpu::BufferSize::new(size_of::<MultiUniform>() as u64),
+            },
+            count: None,
+        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("material textures layout"),
             entries: &entries,
@@ -157,10 +240,23 @@ impl TextureCache {
                 label: "white 3D".into(),
             },
         ));
+        let white_layers = Arc::new(upload_layers(
+            device,
+            queue,
+            vec![image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]))],
+            "white layers",
+        ));
+        let no_stages = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("no MultiTexture"),
+            contents: bytemuck::bytes_of(&MultiUniform::zeroed()),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
         Self {
             device: device.clone(),
             queue: queue.clone(),
             layout,
+            white_layers,
+            no_stages,
             white,
             white_cube,
             white_3d,
@@ -437,6 +533,34 @@ impl TextureCache {
         entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&sampler) });
         entries.push(wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&cube.view) });
         entries.push(wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&volume.view) });
+        // MultiTexture: every stage's picture, resized to the largest, as one layer each.
+        let (layers, stages) = match &textures.multi {
+            Some(m) => {
+                let images: Vec<image::RgbaImage> = m
+                    .0
+                    .stages
+                    .iter()
+                    .take(x3d_scene::scene::MAX_STAGES)
+                    .map(|s| {
+                        decode(&s.texture).unwrap_or_else(|| image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
+                    })
+                    .collect();
+                has_alpha |= images.iter().any(|i| i.pixels().any(|p| p.0[3] < 250));
+                bits |= texture_bits::MULTI;
+                let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("MultiTexture stages"),
+                    contents: bytemuck::bytes_of(&MultiUniform::new(&m.0)),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+                (Arc::new(upload_layers(&self.device, &self.queue, images, "MultiTexture")), Some(buffer))
+            }
+            None => (Arc::clone(&self.white_layers), None),
+        };
+        entries.push(wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&layers.view) });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 9,
+            resource: stages.as_ref().unwrap_or(&self.no_stages).as_entire_binding(),
+        });
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("material textures"),
             layout: &self.layout,
@@ -538,6 +662,78 @@ fn upload_3d(device: &wgpu::Device, queue: &wgpu::Queue, t: &x3d_scene::Texture3
     );
     let has_alpha = t.data.chunks_exact(4).any(|p| p[3] < 250);
     GpuTexture { view: texture.create_view(&Default::default()), has_alpha, bytes: t.data.len() as u64 }
+}
+
+/// A texture's picture, from its `data:` bytes or its file.
+fn decode(t: &x3d_scene::TextureRef) -> Option<image::RgbaImage> {
+    let decoded = match &t.inline {
+        Some(bytes) => image::load_from_memory(bytes),
+        None => image::open(&t.path),
+    };
+    match decoded {
+        Ok(img) => Some(img.to_rgba8()),
+        Err(e) => {
+            log::warn!("texture {}: {e}", t.path.display());
+            None
+        }
+    }
+}
+
+/// Upload pictures as the layers of one 2D array with a full mip chain, each resized to the largest (at most
+/// 4096 on a side).
+fn upload_layers(device: &wgpu::Device, queue: &wgpu::Queue, images: Vec<image::RgbaImage>, label: &str) -> GpuTexture {
+    let (w, h) = images
+        .iter()
+        .map(image::ImageBuffer::dimensions)
+        .max_by_key(|&(w, h)| u64::from(w) * u64::from(h))
+        .unwrap_or((1, 1));
+    let (w, h) = (w.clamp(1, 4096), h.clamp(1, 4096));
+    let levels = w.max(h).ilog2() + 1;
+    let n = images.len().max(1) as u32;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: n },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut bytes = 0u64;
+    let mut has_alpha = false;
+    for (layer, img) in images.into_iter().enumerate() {
+        has_alpha |= img.pixels().any(|p| p.0[3] < 250);
+        let mut level_img = if img.dimensions() == (w, h) {
+            img
+        } else {
+            image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle)
+        };
+        for level in 0..levels {
+            let (lw, lh) = level_img.dimensions();
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &level_img,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * lw), rows_per_image: Some(lh) },
+                wgpu::Extent3d { width: lw, height: lh, depth_or_array_layers: 1 },
+            );
+            bytes += u64::from(4 * lw * lh);
+            if level + 1 < levels {
+                let (nw, nh) = ((lw / 2).max(1), (lh / 2).max(1));
+                level_img = image::imageops::resize(&level_img, nw, nh, image::imageops::FilterType::Triangle);
+            }
+        }
+    }
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    GpuTexture { view, has_alpha, bytes }
 }
 
 /// Upload an image with a full mip chain.

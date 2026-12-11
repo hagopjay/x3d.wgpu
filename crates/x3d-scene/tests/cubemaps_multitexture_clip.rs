@@ -34,15 +34,15 @@ fn a_generated_cube_map_is_drawn_live() {
 }
 
 #[test]
-fn a_multi_texture_is_baked_into_one_image() {
+fn a_multi_texture_keeps_its_stages_for_the_shader() {
+    use x3d_scene::multitex::Mode;
     let s = demo();
-    let base = s.draws[2].material.textures.base.as_ref().expect("a base texture");
-    assert!(base.path.to_string_lossy().starts_with("multi:"), "{}", base.path.display());
-    let img = image::load_from_memory(base.inline.as_ref().unwrap()).unwrap().to_rgba8();
-    assert_eq!(img.dimensions(), (64, 64));
-    // Checker × glow × 2: the centre of a light square is brighter than its corner.
-    let (c, k) = (img.get_pixel(32, 32).0, img.get_pixel(0, 0).0);
-    assert!(u32::from(c[0]) > u32::from(k[0]), "{c:?} vs {k:?}");
+    let t = &s.draws[2].material.textures;
+    assert!(t.base.is_none());
+    let m = t.multi.as_ref().expect("the stages");
+    let modes: Vec<Mode> = m.0.stages.iter().map(|s| s.stage.rgb).collect();
+    assert_eq!(modes, [Mode::Modulate, Mode::Modulate2x]);
+    assert!(m.0.stages[1].texture.path.ends_with("textures/glow.png"));
 }
 
 #[test]

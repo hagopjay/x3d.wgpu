@@ -224,6 +224,8 @@ pub mod texture_bits {
     pub const REFLECT_ADD: u32 = 64;
     /// A 3D texture (group 2 binding 7) stands in for the base colour texture.
     pub const VOLUME: u32 = 128;
+    /// A MultiTexture (group 2 bindings 8 and 9): the shader combines its stages in place of the base texture.
+    pub const MULTI: u32 = 256;
 }
 
 /// Bits in `light_mask[3]`.
@@ -263,6 +265,24 @@ impl DrawUniform {
             let unfilled = if f.filled { 0 } else { draw_bits::UNFILLED };
             style << draw_bits::HATCH_SHIFT | unfilled | rgb << draw_bits::HATCH_COLOR_SHIFT
         });
+        // TwoSidedMaterial's back, when it differs: two 10-bit values per spare float (exact integers below
+        // 2^20), in `sheen` and `line.zw`, which only PhysicalMaterial and line widths use. flags.z = 2.
+        let mut sheen = sheen;
+        let mut line = [material.line_width, 0.0, 0.0, 0.0];
+        let mut kind = u32::from(material.pbr.is_some());
+        if let (None, Some(b)) = (&material.pbr, material.back.filter(|b| b.separate)) {
+            let q = |x: f32| (x.clamp(0.0, 1.0) * 1023.0).round();
+            let two = |a: f32, b: f32| q(a) + q(b) * 1024.0;
+            sheen = [
+                two(b.diffuse.x, b.diffuse.y),
+                two(b.diffuse.z, 1.0 - b.transparency),
+                two(b.emissive.x, b.emissive.y),
+                two(b.emissive.z, b.ambient_intensity),
+            ];
+            line[2] = two(b.specular.x, b.specular.y);
+            line[3] = two(b.specular.z, b.shininess);
+            kind = 2;
+        }
         Self {
             model: model.to_cols_array_2d(),
             normal_matrix: normal_matrix.to_cols_array_2d(),
@@ -271,13 +291,45 @@ impl DrawUniform {
             emissive: material.emissive.extend(material.ambient_intensity).into(),
             specular,
             pbr,
-            flags: [u32::from(material.unlit), u32::from(vertex_colors), u32::from(material.pbr.is_some()), textures],
+            flags: [u32::from(material.unlit), u32::from(vertex_colors), kind, textures],
             light_mask: [light_mask, 0, 0, fill_bits],
-            line: [material.line_width, 0.0, 0.0, 0.0],
+            line,
             khr,
             sheen,
         }
     }
+}
+
+/// TextureCoordinateGenerator: the mode in `flags.y` bits 4–7, its parameters in lanes only PhysicalMaterial
+/// reads (`pbr.xyz`, `khr.xyz`). Under a PhysicalMaterial bit 8 says the parameters are its defaults.
+pub fn set_texgen(u: &mut DrawUniform, g: &x3d_scene::scene::TexGen, physical: bool) {
+    u.flags[1] |= (g.mode as u32) << 4;
+    if physical {
+        u.flags[1] |= 1 << 8;
+    } else {
+        let p = g.parameter;
+        u.pbr[0] = p[0];
+        u.pbr[1] = p[1];
+        u.pbr[2] = p[2];
+        u.khr[0] = p[3];
+        u.khr[1] = p[4];
+        u.khr[2] = p[5];
+    }
+}
+
+/// MultiTextureCoordinate: sets 2–4's generator modes in `flags.y` bits 12–23 (4 bits each, 0 = the
+/// coordinates as given) and the number of sets − 1 in bits 24–25. Their parameters are set 1's (see
+/// [`set_texgen`]), or the defaults.
+pub fn set_texcoord_sets(u: &mut DrawUniform, mesh: &x3d_scene::Mesh) {
+    for (i, m) in mesh.set_texgen.iter().enumerate() {
+        if let Some(m) = m {
+            u.flags[1] |= (*m as u32) << (12 + 4 * i);
+        }
+    }
+    if mesh.texgen.is_none() && mesh.set_texgen.iter().any(Option::is_some) {
+        u.flags[1] |= 1 << 8; // no parameters were given for set 1: the defaults
+    }
+    u.flags[1] |= u32::from(mesh.texcoord_sets.clamp(1, 4) - 1) << 24;
 }
 
 #[cfg(test)]
