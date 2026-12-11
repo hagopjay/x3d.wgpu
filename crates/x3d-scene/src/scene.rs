@@ -369,6 +369,27 @@ pub struct Material {
     pub line_width: f32,
     /// A ComposedShader replacing the built-in shading: index into [`Scene::shaders`].
     pub shader: Option<u32>,
+    /// PointProperties in full (the GPU point-cloud path reads it; see `x3d-render`'s `points.rs`).
+    pub point: Option<PointStyle>,
+}
+
+/// X3D `PointProperties`: a point's size in pixels is
+/// `clamp(scale / (a0 + a1·d + a2·d²), min, max)` at distance `d`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointStyle {
+    pub scale: f32,
+    pub min: f32,
+    pub max: f32,
+    pub attenuation: Vec3,
+}
+
+impl PointStyle {
+    /// Size in pixels at `distance`.
+    pub fn size(&self, distance: f32) -> f32 {
+        let a = self.attenuation;
+        let k = (a.x + a.y * distance + a.z * distance * distance).max(1e-6);
+        (self.scale / k).clamp(self.min.min(self.max), self.max.max(self.min))
+    }
 }
 
 /// A ComposedShader (GLSL), as written in the file. The renderer translates it.
@@ -398,6 +419,7 @@ impl Default for Material {
             texture_matrix: Mat4::IDENTITY,
             line_width: 1.0,
             shader: None,
+            point: None,
         }
     }
 }
@@ -417,6 +439,7 @@ impl Material {
         texture_matrix: Mat4::IDENTITY,
         line_width: 1.0,
         shader: None,
+        point: None,
     };
 
     pub fn is_transparent(&self) -> bool {

@@ -40,6 +40,7 @@ pub mod pathtrace;
 pub mod perception;
 pub mod pipeline_cache;
 pub mod pm;
+pub mod points;
 pub mod post;
 pub mod projectors;
 pub mod reflect;

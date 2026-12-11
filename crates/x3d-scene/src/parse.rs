@@ -2297,6 +2297,14 @@ impl<'a, 'i> Loader<'a, 'i> {
             if applied {
                 out.line_width = p.field_or(field, 1.0f32)?.max(1.0);
             }
+            if p.name() == "PointProperties" {
+                out.point = Some(crate::scene::PointStyle {
+                    scale: p.field_or("pointSizeScaleFactor", 1.0f32)?,
+                    min: p.field_or("pointSizeMinValue", 1.0f32)?,
+                    max: p.field_or("pointSizeMaxValue", 1.0f32)?,
+                    attenuation: p.field_or("attenuation", Vec3::X)?,
+                });
+            }
         }
 
         if lines_or_points {

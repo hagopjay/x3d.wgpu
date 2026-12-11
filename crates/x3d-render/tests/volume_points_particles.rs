@@ -124,3 +124,56 @@ fn an_iso_surface_is_drawn_where_the_intensity_crosses_its_value() {
     assert!(is_bg(iso("2")), "no crossing, no surface");
     x3d_render::validation::assert_clean("iso surface");
 }
+
+/// A PointSet of `n × n` points on a square of side `side` at z = 0, red, `size` px.
+fn grid_cloud(n: usize, side: f32, size: f32) -> String {
+    let mut pts = String::new();
+    for i in 0..n {
+        for j in 0..n {
+            let (x, y) = ((i as f32 / (n - 1) as f32 - 0.5) * side, (j as f32 / (n - 1) as f32 - 0.5) * side);
+            pts.push_str(&format!("{x:.4} {y:.4} 0 "));
+        }
+    }
+    format!(
+        "<Shape><Appearance><Material emissiveColor='1 0 0'/>
+           <PointProperties pointSizeScaleFactor='{size}' pointSizeMinValue='{size}' pointSizeMaxValue='{size}'/></Appearance>
+           <PointSet><Coordinate point='{pts}'/></PointSet></Shape>"
+    )
+}
+
+fn red_share(i: &image::RgbaImage) -> f32 {
+    i.pixels().filter(|p| p[0] > 150 && p[1] < 60).count() as f32 / (i.width() * i.height()) as f32
+}
+
+#[test]
+fn a_large_point_set_is_drawn_by_the_gpu_cloud_and_hidden_by_shapes_in_front() {
+    let Some(gpu) = gpu() else { return };
+    assert!(130 * 130 >= x3d_render::points::MIN_POINTS);
+    let body = format!(
+        "{}<Transform translation='0 0 1'><Shape><Appearance><UnlitMaterial emissiveColor='0 1 0'/></Appearance>
+           <Box size='0.6 0.6 0.1'/></Shape></Transform>",
+        grid_cloud(130, 4.0, 4.0)
+    );
+    let img = render(&gpu, &scene(6.0, &body));
+    let (c, side) = (px(&img, 48, 48), px(&img, 48, 28));
+    assert!(c[1] > 200 && c[0] < 30, "the green card in front: {c:?}");
+    assert!(side[0] > 150 && side[1] < 60, "red points around it: {side:?}");
+    assert!(is_bg(px(&img, 1, 1)), "background outside the square");
+    x3d_render::validation::assert_clean("gpu point cloud");
+}
+
+#[test]
+fn far_away_the_cloud_keeps_fewer_points_but_the_same_look() {
+    let Some(gpu) = gpu() else { return };
+    // 40 000 points 1 px each, seen from far: they crowd far under a pixel.
+    let x3d = scene(40.0, &grid_cloud(200, 4.0, 1.0));
+    let s = x3d_scene::parse_str(&x3d).unwrap();
+    let shot = |lod: bool| {
+        let settings = RenderSettings { point_lod: lod, ..Default::default() };
+        render_scene(&gpu, &s, &Shot { size: SIZE, msaa: 1, settings, viewpoint: None }).unwrap()
+    };
+    let (all, thinned) = (red_share(&shot(false)), red_share(&shot(true)));
+    assert!(all > 0.01, "the square shows: {all}");
+    assert!((thinned / all - 1.0).abs() < 0.3, "the thinned cloud covers about as much: {all} vs {thinned}");
+    x3d_render::validation::assert_clean("point lod");
+}
