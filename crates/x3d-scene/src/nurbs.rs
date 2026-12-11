@@ -52,6 +52,30 @@ pub fn segments(tessellation: i32, dim: usize) -> usize {
     n.clamp(1, 4096)
 }
 
+/// Most vertices one tessellated surface may have (512 × 512). A tessellation hint is untrusted input:
+/// two 4096s would ask for 16.8 million vertices, gigabytes of mesh.
+pub const MAX_GRID: usize = 1 << 18;
+
+/// `u` × `v` segments, scaled down together (keeping their ratio) until the grid fits [`MAX_GRID`].
+pub fn fit_grid(u: usize, v: usize) -> (usize, usize) {
+    let (u, v) = (u.max(1), v.max(1));
+    if (u + 1) * (v + 1) <= MAX_GRID {
+        return (u, v);
+    }
+    let s = (MAX_GRID as f64 / ((u + 1) * (v + 1)) as f64).sqrt();
+    (((u as f64 * s) as usize).max(1), ((v as f64 * s) as usize).max(1))
+}
+
+/// `keep` points spread evenly over `points`, both ends kept (all of them when there are fewer).
+pub fn thin<T: Copy>(points: &[T], keep: usize) -> Vec<T> {
+    let keep = keep.max(2);
+    if points.len() <= keep {
+        return points.to_vec();
+    }
+    let last = points.len() - 1;
+    (0..keep).map(|i| points[i * last / (keep - 1)]).collect()
+}
+
 /// A knot vector for `n` control points of `order`: the given one if it fits, else a uniform one.
 fn knot_vector(given: &[f32], n: usize, order: usize, periodic: bool) -> Vec<f32> {
     let fits = given.len() == n + order && given.windows(2).all(|w| w[0] <= w[1]) && given[0] < given[n + order - 1];
@@ -506,6 +530,18 @@ pub fn swung(profile: &[Vec2], trajectory: &[Vec2]) -> Vec<Vec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn huge_tessellation_hints_are_scaled_to_a_bounded_grid() {
+        let (u, v) = fit_grid(segments(4096, 2), segments(4096, 2));
+        assert!((u + 1) * (v + 1) <= MAX_GRID && u == v && u > 400);
+        let (u, v) = fit_grid(4096, 16);
+        assert!((u + 1) * (v + 1) <= MAX_GRID && u > 8 * v);
+        assert_eq!(fit_grid(32, 16), (32, 16));
+        let t = thin(&(0..=100).collect::<Vec<_>>(), 5);
+        assert_eq!(t, vec![0, 25, 50, 75, 100]);
+        assert_eq!(thin(&[1, 2, 3], 5), vec![1, 2, 3]);
+    }
 
     /// A quarter circle as a rational quadratic: weight √½ on the corner.
     #[test]

@@ -1260,14 +1260,11 @@ impl<'a, 'i> Loader<'a, 'i> {
                         trim.push(ring);
                     }
                 }
-                let patch = Patch {
-                    surface,
-                    tex,
-                    u_segments: segments(g.field_or("uTessellation", 0)?, du),
-                    v_segments: segments(g.field_or("vTessellation", 0)?, dv),
-                    ccw: g.field_or("ccw", true)?,
-                    trim,
-                };
+                let (u_segments, v_segments) = crate::nurbs::fit_grid(
+                    segments(g.field_or("uTessellation", 0)?, du),
+                    segments(g.field_or("vTessellation", 0)?, dv),
+                );
+                let patch = Patch { surface, tex, u_segments, v_segments, ccw: g.field_or("ccw", true)?, trim };
                 Ok(Some(patch.mesh()))
             }
             "NurbsSweptSurface" | "NurbsSwungSurface" => {
@@ -1293,10 +1290,12 @@ impl<'a, 'i> Loader<'a, 'i> {
                     let Some(curve) = self.nurbs_curve(path)? else {
                         return warn(self, "its trajectoryCurve has too few points");
                     };
-                    let spine = curve.sample(segments(path.field_or("tessellation", 0)?, self.points(path)?.len()));
                     if cross.len() < 2 {
                         return warn(self, "its crossSectionCurve has too few points");
                     }
+                    let cross = crate::nurbs::thin(&cross, crate::nurbs::MAX_GRID / 2);
+                    let along = segments(path.field_or("tessellation", 0)?, self.points(path)?.len());
+                    let spine = curve.sample(along.min(crate::nurbs::MAX_GRID / cross.len() - 1).max(1));
                     let (points, ..) = extrude(&cross, &spine, &[Vec2::ONE], &[Quat::IDENTITY]);
                     (spine.len(), cross.len(), points)
                 } else {
@@ -1307,6 +1306,8 @@ impl<'a, 'i> Loader<'a, 'i> {
                     if profile.len() < 2 || path.len() < 2 {
                         return warn(self, "its curves have too few points");
                     }
+                    let (rows, cols) = crate::nurbs::fit_grid(path.len() - 1, profile.len() - 1);
+                    let (profile, path) = (crate::nurbs::thin(&profile, cols + 1), crate::nurbs::thin(&path, rows + 1));
                     (path.len(), profile.len(), crate::nurbs::swung(&profile, &path))
                 };
                 let id = |i: usize, j: usize| (i * cols + j) as u32;
