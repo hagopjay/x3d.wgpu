@@ -18,7 +18,7 @@
 //! |---|---|
 //! | Grouping | Transform, Group, StaticGroup, Switch, Collision, Anchor, CAD*, (Billboard, LOD approximated) |
 //! | Geometry | Box, Sphere, Cylinder, Cone, IndexedFaceSet, (Indexed)TriangleSet/FanSet/StripSet, (Indexed)QuadSet, ElevationGrid, IndexedLineSet, LineSet, PointSet |
-//! | Appearance | Material, UnlitMaterial, TwoSidedMaterial (front), PhysicalMaterial (approximated) |
+//! | Appearance | Material, UnlitMaterial, TwoSidedMaterial, PhysicalMaterial |
 //! | Per-vertex | Coordinate, Color, ColorRGBA, Normal, creaseAngle, ccw, solid |
 //! | Environment | DirectionalLight, PointLight, SpotLight, Viewpoint, NavigationInfo.headlight, Background (zenith), Fog |
 //! | Reuse | DEF / USE (shared geometry is built once) |

@@ -167,6 +167,30 @@ impl Viewer {
         x3d_scene::sound::Room::json(x3d_scene::sound::Room::of(&self.scene))
     }
 
+    /// How each sound graph reaches the listener through the AcousticProperties surfaces, in `sound_graph`
+    /// order: 1 + 5 × [`x3d_scene::sound::MAX_ECHOES`] floats each, the direct path's transmission, then per
+    /// echo its delay (s), gain and image position xyz (unused echoes are 0). Empty without acoustic surfaces.
+    pub fn sound_paths(&self) -> Vec<f32> {
+        use x3d_scene::sound::{MAX_ECHOES, listener, paths};
+        if self.scene.acoustics.is_empty() {
+            return Vec::new();
+        }
+        let ear = listener(&self.scene, self.camera.eye());
+        let mut out = Vec::with_capacity(self.scene.sounds.len() * (1 + 5 * MAX_ECHOES));
+        for g in &self.scene.sounds {
+            let (p, _) = g.pose(self.scene.nodes[g.node as usize].world);
+            let at = paths(&self.scene, p, ear);
+            out.push(at.transmission);
+            for i in 0..MAX_ECHOES {
+                match at.echoes.get(i) {
+                    Some(e) => out.extend_from_slice(&[e.delay, e.gain, e.image.x, e.image.y, e.image.z]),
+                    None => out.extend_from_slice(&[0.0; 5]),
+                }
+            }
+        }
+        out
+    }
+
     /// Each sound graph's world pose now, 6 floats each (location xyz, direction xyz), in `sound_graph` order;
     /// then the listener (the camera): eye xyz, forward xyz, up xyz.
     pub fn sound_poses(&self) -> Vec<f32> {

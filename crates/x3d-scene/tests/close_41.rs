@@ -191,13 +191,18 @@ fn hanim_pose_transition_runs_over_its_duration() {
 }
 
 #[test]
-fn tangents_are_read_past_and_said_so() {
+fn tangents_ride_with_each_vertex() {
     let s = scene(
         "<Shape><IndexedFaceSet coordIndex='0 1 2'><Coordinate point='0 0 0 1 0 0 0 1 0'/>
-           <Tangent vector='1 0 0 1  1 0 0 1  1 0 0 1'/></IndexedFaceSet></Shape>",
+           <Tangent vector='1 0 0 1  0 1 0 -1  1 0 0 1'/></IndexedFaceSet></Shape>",
     );
-    assert_eq!(s.report.approximated.len(), 1, "{}", s.report);
-    assert!(s.report.unsupported.is_empty(), "{}", s.report);
+    assert!(s.report.is_lossless(), "{}", s.report);
+    let m = &s.draws[0].mesh;
+    assert!(m.has_tangents && m.extra.len() == m.vertices.len());
+    // Each vertex takes its coordinate's tangent, w the handedness.
+    let at = |p: [f32; 3]| m.extra[m.vertices.iter().position(|v| v.position == p).unwrap()].tangent;
+    assert_eq!(at([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0, -1.0]);
+    assert_eq!(at([0.0, 0.0, 0.0]), [1.0, 0.0, 0.0, 1.0]);
 }
 
 #[test]
@@ -421,7 +426,7 @@ fn acoustic_properties_give_a_sabine_room() {
     use x3d_scene::sound::Room;
     let s = parse_str(&room("<AcousticProperties absorption='0.2' specular='0.6' diffuse='0.2'/>")).unwrap();
     assert_eq!(s.acoustics.len(), 6, "the plain box at the end has none");
-    assert!(format!("{:?}", s.report.approximated).contains("AcousticProperties"));
+    assert!(s.report.approximated.is_empty(), "echoes are traced now: {}", s.report);
     let r = Room::of(&s).unwrap();
     assert!((r.volume - 10.02 * 4.02 * 8.02).abs() < 0.5, "the box the walls span: {}", r.volume);
     // Both faces of every wall count: about twice 2·(10·4 + 10·8 + 4·8) m².

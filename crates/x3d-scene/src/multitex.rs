@@ -7,9 +7,9 @@
 //! reading of Castle Game Engine's write-up (REPLACE = Arg1, SUBTRACT = Arg1 − Arg2, ADDSIGNED = Arg1 + Arg2 − ½).
 //! A mode string may name the colour and the alpha modes apart: `"MODULATE / REPLACE"`.
 //!
-//! Every stage here shares the first texture coordinates and transform, so the stages can be blended once,
-//! on the CPU, into one picture the shader samples like any other. The material colour (Arg2 of the first
-//! stage) is white here: the shader multiplies the result by it, as it does for a single texture.
+//! The renderer combines the stages per pixel, each through its own texture coordinates and transform (see
+//! `scene.wgsl`, `multi_texture`), with the material's diffuse colour as the first stage's Arg2. [`composite`]
+//! is the same arithmetic on the CPU, kept as the reference the shader is tested against.
 
 use glam::Vec4;
 use image::RgbaImage;
@@ -85,6 +85,9 @@ pub struct Stage {
     pub rgb: Mode,
     pub alpha: Mode,
     pub factor_source: bool,
+    /// `source` DIFFUSE or SPECULAR: Arg2 is the material's diffuse (or specular) colour, not what came before.
+    pub diffuse_source: bool,
+    pub specular_source: bool,
     pub complement: bool,
     pub alpha_replicate: bool,
 }
@@ -106,6 +109,8 @@ impl Stage {
             rgb,
             alpha,
             factor_source: source.contains("FACTOR"),
+            diffuse_source: source.contains("DIFFUSE"),
+            specular_source: source.contains("SPECULAR"),
             complement: function.contains("COMPLEMENT"),
             alpha_replicate: function.contains("ALPHAREPLICATE"),
         })

@@ -382,6 +382,9 @@ struct Loader<'a, 'i> {
     dir: Option<&'a Path>,
     inline: &'a mut InlineState,
     scene: Scene,
+    /// MultiTextureCoordinate's sets past the first, bound to the faces by `finish_polygons` and taken by
+    /// `polygon_mesh` (with each set's generator mode).
+    pending_sets: Vec<(geometry::Binding<Vec3>, Option<crate::scene::TexGenMode>)>,
     /// Geometry node → its mesh, so `USE`d geometry is built once.
     /// `None` = unsupported geometry (remembered so we report it once).
     meshes: HashMap<NodeId, Option<Arc<Mesh>>>,
@@ -565,6 +568,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             pose_ids: HashMap::new(),
             fonts: None,
             font_libraries: doc.descendants().filter(|n| n.has_tag_name("FontLibrary")).collect(),
+            pending_sets: Vec::new(),
             pick_targets: doc
                 .descendants()
                 // RenderedTexture excludeNodes are found the same way.
@@ -1367,13 +1371,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             mesh,
             transform: world,
         });
-        // AcousticProperties: the surface joins the room a sound host reverberates (sound::Room).
+        // AcousticProperties: the surface reflects, lets through and absorbs sound (sound::paths), and joins the
+        // room a sound host reverberates (sound::Room).
         if let Some(ap) = appearance.map(|a| self.child(a, &["AcousticProperties"])).transpose()?.flatten() {
-            if self.scene.acoustics.is_empty() {
-                self.scene.report.approximated(
-                    "AcousticProperties (one room reverb from Sabine's formula; no reflections are traced)",
-                );
-            }
             self.scene.acoustics.push(crate::sound::AcousticSurface {
                 draw: self.scene.draws.len() as u32 - 1,
                 absorption: ap.field_or("absorption", 0.0f32)?,
@@ -1512,13 +1512,14 @@ impl<'a, 'i> Loader<'a, 'i> {
             mesh.solid = g.field_or("solid", !two_d)?;
         }
         mesh.rgba_colors = self.child(g, &["ColorRGBA"])?.is_some();
-        if self.child(g, &["Tangent"])?.is_some() {
-            // Normal maps turn by a tangent frame the shader builds from screen-space derivatives (no vertex
-            // tangents needed), so the given tangents are read past.
-            self.scene.report.approximated("Tangent (the normal map's frame comes from screen derivatives)");
+        if self.child(g, &["Tangent"])?.is_some() && !mesh.has_tangents {
+            // Tangents follow the coordinates of polygon geometry (IndexedFaceSet, the triangle sets,
+            // ElevationGrid); on others the normal map's frame comes from screen-space derivatives.
+            self.scene.report.ignored(&format!("Tangent on {} (only polygon geometry carries tangents)", g.name()));
         }
         mesh.label = g.label();
         self.fog_coordinates(g, &mut mesh)?;
+        self.texgen(g, &mut mesh)?;
         Ok(Some(mesh))
     }
 
@@ -1552,12 +1553,43 @@ impl<'a, 'i> Loader<'a, 'i> {
             let values: Vec<f32> = c.field_or("value", Vec::new())?;
             attribs.push((name, components, values));
         }
-        if attribs.is_empty() {
+        let sets = std::mem::take(&mut self.pending_sets);
+        let tangents = self.tangents(g, polys.points.len())?;
+        if attribs.is_empty() && sets.is_empty() && tangents.is_none() {
             return Ok(polys.tessellate());
         }
         let mut mesh = polys.tessellate_unwelded();
         let corners: Vec<u32> = polys.faces.iter().filter(|f| f.len() >= 3).flatten().copied().collect();
         debug_assert_eq!(corners.len(), mesh.vertices.len());
+        if !sets.is_empty() || tangents.is_some() {
+            mesh.extra = vec![crate::scene::ExtraVertex::default(); mesh.vertices.len()];
+            if let Some(t) = &tangents {
+                for (e, &c) in mesh.extra.iter_mut().zip(&corners) {
+                    e.tangent = t.get(c as usize).copied().unwrap_or_default();
+                }
+                mesh.has_tangents = true;
+            }
+            // (face, corner) of each unwelded vertex, in the same order as `corners`.
+            let at: Vec<(usize, usize)> = polys
+                .faces
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.len() >= 3)
+                .flat_map(|(fi, f)| (0..f.len()).map(move |k| (fi, k)))
+                .collect();
+            for (s, (binding, mode)) in sets.iter().enumerate() {
+                for (e, &(fi, k)) in mesh.extra.iter_mut().zip(&at) {
+                    let v = match binding {
+                        geometry::Binding::PerCorner(v) => v[fi][k],
+                        geometry::Binding::PerFace(v) => v[fi],
+                        geometry::Binding::None => Vec3::ZERO,
+                    };
+                    e.sets[s] = v.to_array();
+                }
+                mesh.set_texgen[s] = *mode;
+            }
+            mesh.texcoord_sets = 1 + sets.len() as u8;
+        }
         for (name, components, values) in attribs {
             let k = components as usize;
             let points = values.len() / k;
@@ -2252,6 +2284,87 @@ impl<'a, 'i> Loader<'a, 'i> {
         Ok(())
     }
 
+    /// MultiTextureCoordinate's second to fourth sets, each with its generator mode (other than COORD).
+    fn extra_texcoord_sets(
+        &mut self,
+        g: Node<'a, 'i>,
+        points: &[Vec3],
+    ) -> Result<Vec<(Vec<Vec3>, Option<crate::scene::TexGenMode>)>> {
+        let Some(tc) = self.child(g, TEXCOORD_NODES)? else { return Ok(Vec::new()) };
+        if !tc.has_tag_name("MultiTextureCoordinate") {
+            return Ok(Vec::new());
+        }
+        let sets: Vec<_> = elements(tc).collect();
+        if sets.len() > crate::scene::MAX_TEXCOORD_SETS {
+            self.scene.report.warn(format!(
+                "{}: {} texture coordinate sets; stages past the fourth read the fourth",
+                tc.label(),
+                sets.len()
+            ));
+        }
+        let mut out = Vec::new();
+        for s in sets.into_iter().skip(1).take(crate::scene::MAX_TEXCOORD_SETS - 1) {
+            let s = self.resolve(s)?;
+            let mode = if s.has_tag_name("TextureCoordinateGenerator") {
+                crate::scene::TexGenMode::parse(s.attribute("mode").unwrap_or("SPHERE"))
+            } else {
+                None
+            };
+            out.push((self.texcoord_values(s, points)?.unwrap_or_default(), mode));
+        }
+        Ok(out)
+    }
+
+    /// X3D 4.1 `Tangent`: one (x, y, z, w) per coordinate, w the bitangent's sign (±1, as glTF). Three
+    /// values per tangent are read with w = 1.
+    fn tangents(&mut self, g: Node<'a, 'i>, points: usize) -> Result<Option<Vec<[f32; 4]>>> {
+        let Some(t) = self.child(g, &["Tangent"])? else { return Ok(None) };
+        let v: Vec<f32> = t.field_or("vector", Vec::new())?;
+        let four = v.len() == points * 4 || (v.len() % 4 == 0 && v.len() % 3 != 0);
+        let out: Vec<[f32; 4]> = if four {
+            v.chunks_exact(4).map(|c| [c[0], c[1], c[2], if c[3] < 0.0 { -1.0 } else { 1.0 }]).collect()
+        } else {
+            v.chunks_exact(3).map(|c| [c[0], c[1], c[2], 1.0]).collect()
+        };
+        if out.len() < points {
+            self.scene.report.warn(format!(
+                "{}: {} tangents for {points} coordinates; the rest use the derived frame",
+                t.label(),
+                out.len()
+            ));
+        }
+        Ok(Some(out))
+    }
+
+    /// A TextureCoordinateGenerator's mode, other than COORD, for the vertex shader. In a
+    /// MultiTextureCoordinate, the first set's.
+    fn texgen(&mut self, g: Node<'a, 'i>, mesh: &mut Mesh) -> Result<()> {
+        let Some(mut tc) = self.child(g, TEXCOORD_NODES)? else { return Ok(()) };
+        if tc.has_tag_name("MultiTextureCoordinate") {
+            match elements(tc).next() {
+                Some(first) => tc = self.resolve(first)?,
+                None => return Ok(()),
+            }
+        }
+        if !tc.has_tag_name("TextureCoordinateGenerator") {
+            return Ok(());
+        }
+        let Some(mode) = crate::scene::TexGenMode::parse(tc.attribute("mode").unwrap_or("SPHERE")) else {
+            return Ok(());
+        };
+        use crate::scene::TexGenMode as M;
+        let given: Vec<f32> = tc.field_or("parameter", Vec::new())?;
+        let at = |i: usize, d: f32| given.get(i).copied().filter(|x| x.is_finite()).unwrap_or(d);
+        let parameter = match mode {
+            M::Noise | M::NoiseEye => [at(0, 1.0), at(1, 1.0), at(2, 1.0), at(3, 0.0), at(4, 0.0), at(5, 0.0)],
+            M::SphereReflect => [at(0, 1.0), 0.0, 0.0, 0.0, 0.0, 0.0],
+            M::SphereReflectLocal => [at(0, 1.0), at(1, 0.0), at(2, 0.0), at(3, 10.0), 0.0, 0.0],
+            _ => [0.0; 6],
+        };
+        mesh.texgen = Some(crate::scene::TexGen { mode, parameter });
+        Ok(())
+    }
+
     /// Color (RGB) or ColorRGBA (RGBA) → RGBA.
     fn colors(&self, g: Node<'a, 'i>) -> Result<Option<Vec<Vec4>>> {
         Ok(match self.child(g, &["Color", "ColorRGBA"])? {
@@ -2271,14 +2384,16 @@ impl<'a, 'i> Loader<'a, 'i> {
             return Ok(None);
         };
         if tc.has_tag_name("MultiTextureCoordinate") {
-            if elements(tc).count() > 1 {
-                self.scene.report.approximated("MultiTextureCoordinate (first set only)");
-            }
             match elements(tc).next() {
                 Some(first) => tc = self.resolve(first)?,
                 None => return Ok(None),
             }
         }
+        self.texcoord_values(tc, points)
+    }
+
+    /// One texture coordinate node's values: points for TextureCoordinate(3D, 4D), positions for a generator.
+    fn texcoord_values(&mut self, tc: Node<'a, 'i>, points: &[Vec3]) -> Result<Option<Vec<Vec3>>> {
         Ok(Some(match tc.name() {
             "TextureCoordinate" => {
                 let st: Vec<Vec2> = tc.field_or("point", Vec::new())?;
@@ -2291,11 +2406,11 @@ impl<'a, 'i> Loader<'a, 'i> {
                 p.into_iter().map(|p| if p.w.abs() > 1e-12 { p.truncate() / p.w } else { p.truncate() }).collect()
             }
             "TextureCoordinateGenerator" => {
+                // COORD is the position itself; the other modes are made on the GPU (see `texgen`), which
+                // reads the position and normal, so these stand in until then.
                 let mode = tc.attribute("mode").unwrap_or("SPHERE");
-                if mode != "COORD" {
-                    self.scene
-                        .report
-                        .approximated(&format!("TextureCoordinateGenerator mode='{mode}' (used as COORD)"));
+                if mode != "COORD" && crate::scene::TexGenMode::parse(mode).is_none() {
+                    self.scene.report.warn(format!("TextureCoordinateGenerator: unknown mode '{mode}', used as COORD"));
                 }
                 points.to_vec()
             }
@@ -2332,6 +2447,11 @@ impl<'a, 'i> Loader<'a, 'i> {
             geometry::bind(&colors, g.field_or("colorPerVertex", true)?, color_index, &faces, "color").map_err(at)?;
         let normals = geometry::bind(&normals, g.field_or("normalPerVertex", true)?, normal_index, &faces, "normal")
             .map_err(at)?;
+        self.pending_sets.clear();
+        for (values, mode) in self.extra_texcoord_sets(g, &points)? {
+            let b = geometry::bind(&values, true, tex_index, &faces, "texCoord").map_err(at)?;
+            self.pending_sets.push((b, mode));
+        }
         let polys = Polygons { points, faces, colors, normals, texcoords, ccw: g.field_or("ccw", true)?, crease_angle };
         polys.validate().map_err(at)?;
         Ok(polys)
@@ -2938,11 +3058,13 @@ impl<'a, 'i> Loader<'a, 'i> {
                 } else if crate::texture3d::TEXTURE3D_NODES.contains(&c.name()) {
                     out.textures.volume = self.volume_3d(c)?;
                 } else if c.has_tag_name("MultiTexture") {
-                    let (base, reflection, add) = self.multi_texture(c)?;
+                    let (base, reflection, add, multi) = self.multi_texture(c)?;
                     (out.textures.base, out.textures.reflection, out.textures.reflect_add) = (base, reflection, add);
+                    out.textures.multi = multi;
                 } else {
                     out.textures.base = self.texture(c)?;
                 }
+                // A MultiTexture's first stage reads the material's diffuse colour (Arg2), so it stays.
                 let replaces = out.textures.base.is_some()
                     || out.textures.volume.is_some()
                     || out.textures.reflection.is_some() && !out.textures.reflect_add;
@@ -2952,6 +3074,27 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
         }
         out.texture_matrix = self.texture_matrix(app)?;
+        if let Some(multi) = &mut out.textures.multi {
+            // Stage i moves by MultiTextureTransform's transform i (the last one past the end), or by the one
+            // TextureTransform; the shader applies them per stage, so the shared matrix is the identity.
+            let transforms: Vec<Mat4> = match self.child(app, &["MultiTextureTransform"])? {
+                Some(t) => {
+                    let mut v = Vec::new();
+                    for c in elements(t) {
+                        let c = self.resolve(c)?;
+                        v.push(self.transform_node_matrix(c)?);
+                    }
+                    v
+                }
+                None => vec![out.texture_matrix],
+            };
+            let mut m = (*multi.0).clone();
+            for (i, s) in m.stages.iter_mut().enumerate() {
+                s.matrix = transforms.get(i).or(transforms.last()).copied().unwrap_or(Mat4::IDENTITY);
+            }
+            *multi = crate::scene::Multi(Arc::new(m));
+            out.texture_matrix = Mat4::IDENTITY;
+        }
         // X3D lists shaders in order of preference: take the first one in a language we run.
         let shaders: Vec<_> = elements(app)
             .filter_map(|c| self.resolve(c).ok())
@@ -3027,8 +3170,19 @@ impl<'a, 'i> Loader<'a, 'i> {
         let mut out = Material::default();
         match m.name() {
             "Material" | "TwoSidedMaterial" => {
-                if m.has_tag_name("TwoSidedMaterial") && m.field_or("separateBackColor", false)? {
-                    self.scene.report.approximated("TwoSidedMaterial back colours (front used on both sides)");
+                if m.has_tag_name("TwoSidedMaterial") {
+                    let d = crate::scene::BackMaterial::default();
+                    out.back = Some(crate::scene::BackMaterial {
+                        separate: m.field_or("separateBackColor", false)?,
+                        diffuse: m.field_or("backDiffuseColor", d.diffuse)?,
+                        emissive: m.field_or("backEmissiveColor", d.emissive)?,
+                        specular: m.field_or("backSpecularColor", d.specular)?,
+                        shininess: m.field_or::<f32>("backShininess", d.shininess)?.clamp(0.0, 1.0),
+                        ambient_intensity: m
+                            .field_or::<f32>("backAmbientIntensity", d.ambient_intensity)?
+                            .clamp(0.0, 1.0),
+                        transparency: m.field_or::<f32>("backTransparency", d.transparency)?.clamp(0.0, 1.0),
+                    });
                 }
                 out.diffuse = m.field_or("diffuseColor", out.diffuse)?;
                 out.emissive = m.field_or("emissiveColor", out.emissive)?;
@@ -3287,9 +3441,23 @@ impl<'a, 'i> Loader<'a, 'i> {
             return self.pixel_texture(el);
         }
         if el.has_tag_name("MultiTexture") {
-            let (base, reflection, _) = self.multi_texture(el)?;
+            let (base, reflection, _, multi) = self.multi_texture(el)?;
             if reflection.is_some() {
                 self.scene.report.ignored("MultiTexture cube map stage outside Appearance.texture");
+            }
+            // In a material's texture slot (one picture, one set of coordinates): the stages baked into one.
+            if let Some(m) = multi {
+                if m.0.stages.len() > 1 {
+                    self.scene.report.approximated(
+                        "MultiTexture in a material texture field (stages baked through one set of coordinates)",
+                    );
+                }
+                let images: Vec<(image::RgbaImage, crate::multitex::Stage)> =
+                    m.0.stages.iter().filter_map(|s| decode(&s.texture).map(|img| (img, s.stage))).collect();
+                let refs: Vec<_> = images.iter().map(|(i, s)| (i, *s)).collect();
+                return Ok(
+                    crate::multitex::composite(&refs, m.0.factor).and_then(|img| inline_png(&img, "multi", true))
+                );
             }
             return Ok(base);
         }
@@ -4003,11 +4171,12 @@ impl<'a, 'i> Loader<'a, 'i> {
 
     /// `MultiTexture`: its 2D stages blended into one image (see [`crate::multitex`]), and a cube map
     /// stage, if any, as a reflection (added when its mode adds).
+    #[allow(clippy::type_complexity)]
     fn multi_texture(
         &mut self,
         el: Node<'a, 'i>,
-    ) -> Result<(Option<TextureRef>, Option<crate::scene::Reflection>, bool)> {
-        use crate::multitex::{Stage, composite};
+    ) -> Result<(Option<TextureRef>, Option<crate::scene::Reflection>, bool, Option<crate::scene::Multi>)> {
+        use crate::multitex::Stage;
         let modes: Vec<String> = el.field_or("mode", Vec::new())?;
         let sources: Vec<String> = el.field_or("source", Vec::new())?;
         let functions: Vec<String> = el.field_or("function", Vec::new())?;
@@ -4042,17 +4211,24 @@ impl<'a, 'i> Loader<'a, 'i> {
                 && !s.alpha_replicate
         };
         // One ordinary stage: the texture itself, as an ImageTexture would be.
-        if flat.len() <= 1 && flat.first().is_none_or(|(_, s)| plain(s)) {
-            return Ok((flat.pop().map(|(t, _)| t), reflection, add));
+        if flat.len() <= 1 && flat.first().is_none_or(|(_, s)| plain(s) && !s.diffuse_source && !s.specular_source) {
+            return Ok((flat.pop().map(|(t, _)| t), reflection, add, None));
         }
-        if flat.iter().any(|(_, s)| s.rgb == crate::multitex::Mode::DotProduct3) {
-            self.scene.report.approximated("MultiTexture DOTPRODUCT3 (blended as colours, not lit as a bump map)");
+        if flat.len() > crate::scene::MAX_STAGES {
+            self.scene.report.approximated(&format!(
+                "MultiTexture with {} stages (the first {} are drawn)",
+                flat.len(),
+                crate::scene::MAX_STAGES
+            ));
+            flat.truncate(crate::scene::MAX_STAGES);
         }
-        let images: Vec<(image::RgbaImage, Stage)> =
-            flat.iter().filter_map(|(t, s)| decode(t).map(|img| (img, *s))).collect();
-        let refs: Vec<(&image::RgbaImage, Stage)> = images.iter().map(|(i, s)| (i, *s)).collect();
-        let base = composite(&refs, factor).and_then(|img| inline_png(&img, "multi", true));
-        Ok((base, reflection, add))
+        // The shader combines the stages per pixel; their transforms are filled in by `material`.
+        let stages = flat
+            .into_iter()
+            .map(|(texture, stage)| crate::scene::MultiStage { texture, stage, matrix: Mat4::IDENTITY })
+            .collect();
+        let multi = crate::scene::Multi(Arc::new(crate::scene::MultiTextures { stages, factor }));
+        Ok((None, reflection, add, Some(multi)))
     }
 
     /// X3D 4.1 `EnvironmentLight`: the first one that is on lights the scene.
@@ -4093,16 +4269,17 @@ impl<'a, 'i> Loader<'a, 'i> {
             return Ok(Mat4::IDENTITY);
         };
         if t.has_tag_name("MultiTextureTransform") {
-            // MultiTexture stages are blended into one picture at load, read through one set of coordinates:
-            // the first transform moves them all.
-            if elements(t).count() > 1 {
-                self.scene.report.approximated("MultiTextureTransform (the first transform, for every stage)");
-            }
+            // Under a MultiTexture each stage takes its own (see `material`); a single texture, the first.
             match elements(t).next() {
                 Some(first) => t = self.resolve(first)?,
                 None => return Ok(Mat4::IDENTITY),
             }
         }
+        self.transform_node_matrix(t)
+    }
+
+    /// One TextureTransform, TextureTransform3D or TextureTransformMatrix3D as a matrix.
+    fn transform_node_matrix(&mut self, t: Node<'a, 'i>) -> Result<Mat4> {
         // X3D: Tc' = −C × S × R × C × T × Tc (read right to left: translate,
         // move the centre to the origin, rotate, scale, move back).
         let compose = |c: Vec3, s: Vec3, r: Quat, t: Vec3| {

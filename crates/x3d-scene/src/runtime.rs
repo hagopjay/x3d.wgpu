@@ -1347,6 +1347,18 @@ impl Scene {
                         "roughness" => v.float().zip(m.pbr.as_mut()).map(|(x, p)| p.roughness = x.clamp(0.0, 1.0)),
                         "shininess" => v.float().map(|x| m.shininess = x),
                         "ambientIntensity" => v.float().map(|x| m.ambient_intensity = x),
+                        // TwoSidedMaterial's back.
+                        "separateBackColor" => v.boolean().zip(m.back.as_mut()).map(|(x, b)| b.separate = x),
+                        "backDiffuseColor" => v.vec3().zip(m.back.as_mut()).map(|(c, b)| b.diffuse = c),
+                        "backEmissiveColor" => v.vec3().zip(m.back.as_mut()).map(|(c, b)| b.emissive = c),
+                        "backSpecularColor" => v.vec3().zip(m.back.as_mut()).map(|(c, b)| b.specular = c),
+                        "backShininess" => v.float().zip(m.back.as_mut()).map(|(x, b)| b.shininess = x.clamp(0.0, 1.0)),
+                        "backAmbientIntensity" => {
+                            v.float().zip(m.back.as_mut()).map(|(x, b)| b.ambient_intensity = x.clamp(0.0, 1.0))
+                        }
+                        "backTransparency" => {
+                            v.float().zip(m.back.as_mut()).map(|(x, b)| b.transparency = x.clamp(0.0, 1.0))
+                        }
                         _ => None,
                     };
                     changes.materials |= ok.is_some();

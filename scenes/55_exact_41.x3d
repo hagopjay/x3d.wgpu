@@ -1,0 +1,74 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<X3D profile='Full' version='4.0'>
+<head>
+  <meta name='title' content='55_exact_41.x3d'/>
+  <meta name='description' content='The last X3D 4.1 approximations, drawn exactly. Top: TextureCoordinateGenerator SPHERE on a ball, NOISE on a square (Perlin noise of the local position, scaled by its parameter) and CAMERASPACEREFLECTIONVECTOR on a ball. Bottom: an open TwoSidedMaterial tube, orange outside and blue inside (separateBackColor); a MultiTexture whose second stage reads its own coordinate set and transform (a 4 × 4 checker over a 2 × 2 colour quad); a normal-mapped square whose Tangent turns the frame the map was made in a quarter turn, so its ridges catch the light as that frame says, not as the texture coordinates would.'/>
+</head>
+<Scene>
+  <Viewpoint position='0 0 9' description='Exact'/>
+  <Background skyColor='0.12 0.12 0.15'/>
+  <DirectionalLight direction='-0.4 -0.5 -1'/>
+  <Transform translation='-3 1.5 0'>
+    <Shape>
+      <Appearance><Material/><PixelTexture image='2 2 3 0xE04040 0x40C040 0x4060E0 0xE0D040'/></Appearance>
+      <Sphere><TextureCoordinateGenerator mode='SPHERE'/></Sphere>
+    </Shape>
+  </Transform>
+  <Transform translation='0 1.5 0'>
+    <Shape>
+      <Appearance><Material/><ImageTexture url='"textures/checker.png"'/></Appearance>
+      <IndexedFaceSet coordIndex='0 1 2 3 -1'>
+        <Coordinate point='-1.1 -1.1 0 1.1 -1.1 0 1.1 1.1 0 -1.1 1.1 0'/>
+        <TextureCoordinateGenerator mode='NOISE' parameter='1.5 1.5 1.5 0 0 0'/>
+      </IndexedFaceSet>
+    </Shape>
+  </Transform>
+  <Transform translation='3 1.5 0'>
+    <Shape>
+      <Appearance><Material/><ImageTexture url='"textures/glow.png"'/></Appearance>
+      <Sphere><TextureCoordinateGenerator mode='CAMERASPACEREFLECTIONVECTOR'/></Sphere>
+    </Shape>
+  </Transform>
+  <Transform translation='-3 -1.6 0' rotation='1 0 0 0.45'>
+    <Shape>
+      <Appearance>
+        <TwoSidedMaterial separateBackColor='true' diffuseColor='1 0.5 0.1' backDiffuseColor='0.1 0.4 1' backShininess='0.6' backSpecularColor='0.5 0.5 0.5'/>
+      </Appearance>
+      <Cylinder solid='false' top='false' bottom='false' height='1.6'/>
+    </Shape>
+  </Transform>
+  <Transform translation='0 -1.6 0'>
+    <Shape>
+      <Appearance>
+        <Material/>
+        <MultiTexture mode='"MODULATE" "MODULATE"'>
+          <PixelTexture image='2 2 3 0xFF5050 0x50FF50 0x5050FF 0xFFFF50'/>
+          <PixelTexture image='2 2 1 0xFF 0x70 0x70 0xFF'/>
+        </MultiTexture>
+        <MultiTextureTransform><TextureTransform/><TextureTransform scale='2 2'/></MultiTextureTransform>
+      </Appearance>
+      <IndexedFaceSet coordIndex='0 1 2 3 -1'>
+        <Coordinate point='-1.1 -1.1 0 1.1 -1.1 0 1.1 1.1 0 -1.1 1.1 0'/>
+        <MultiTextureCoordinate>
+          <TextureCoordinate point='0 0 1 0 1 1 0 1'/>
+          <TextureCoordinate point='0 0 2 0 2 2 0 2'/>
+        </MultiTextureCoordinate>
+      </IndexedFaceSet>
+    </Shape>
+  </Transform>
+  <Transform translation='3 -1.6 0' rotation='1 0 0 -0.5'>
+    <Shape>
+      <Appearance>
+        <Material diffuseColor='0.8 0.8 0.85' specularColor='0.6 0.6 0.6' shininess='0.4'>
+          <PixelTexture containerField='normalTexture' image='8 1 3 0x8080FF 0xC080E0 0xE080A0 0xC080E0 0x8080FF 0x4080E0 0x2080A0 0x4080E0'/>
+        </Material>
+      </Appearance>
+      <IndexedFaceSet coordIndex='0 1 2 3 -1'>
+        <Coordinate point='-1.1 -1.1 0 1.1 -1.1 0 1.1 1.1 0 -1.1 1.1 0'/>
+        <TextureCoordinate point='0 0 3 0 3 3 0 3'/>
+        <Tangent vector='0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1'/>
+      </IndexedFaceSet>
+    </Shape>
+  </Transform>
+</Scene>
+</X3D>
