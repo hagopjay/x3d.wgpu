@@ -4,3 +4,14 @@
 
 pub mod codec;
 pub mod dr;
+pub mod runtime;
+mod scene;
+
+pub(crate) use scene::to_value;
+
+pub use runtime::Dis;
+
+/// The DIS component's nodes. EspduTransform draws its children; the others work when a host passes
+/// datagrams (the viewer does, over UDP), so the audit calls them conditional.
+pub const DIS_NODES: &[&str] =
+    &["EspduTransform", "DISEntityManager", "DISEntityTypeMapping", "TransmitterPdu", "SignalPdu", "ReceiverPdu"];

@@ -67,7 +67,19 @@ pub fn fields_of(nodes: &[AnimNode], node: u32) -> &'static [(&'static str, &'st
             }
             Target::Motion(_) => &[("enabled", "SFBool"), ("loop", "SFBool"), ("frameIndex", "SFInt32")],
             Target::Pose(_) => &[("enabled", "SFBool"), ("transitionDuration", "SFTime"), ("isActive", "SFBool")],
-            Target::Visible(_) | Target::Shader(_) => &[],
+            Target::Espdu(_) => &[
+                ("translation", "SFVec3f"),
+                ("rotation", "SFRotation"),
+                ("marking", "SFString"),
+                ("siteID", "SFInt32"),
+                ("applicationID", "SFInt32"),
+                ("entityID", "SFInt32"),
+                ("networkMode", "SFString"),
+                ("isActive", "SFBool"),
+                ("geoCoords", "SFVec3d"),
+                ("linearVelocity", "SFVec3f"),
+            ],
+            Target::Visible(_) | Target::Shader(_) | Target::DisRadio(_) | Target::DisManager(_) => &[],
         },
         Some(AnimNode::Behaviour(Behaviour::TimeSensor { .. })) => &[
             ("startTime", "SFTime"),
@@ -179,6 +191,9 @@ impl Scene {
                         _ => None,
                     }
                 }
+                Target::Espdu(i) => out_field(self.dis.espdus.get(*i as usize)?.get(field)?),
+                Target::DisRadio(i) => out_field(self.dis.radios.get(*i as usize)?.get(field)?),
+                Target::DisManager(_) => None,
                 Target::Motion(m) => {
                     let m = self.motions.get(*m as usize)?;
                     match field {
@@ -211,4 +226,13 @@ impl Scene {
             AnimNode::Behaviour(_) => None,
         }
     }
+}
+
+fn out_field(o: crate::dis::runtime::Out) -> Option<Field> {
+    use crate::dis::runtime::Out;
+    Some(match o {
+        Out::V(v) => Field::Value(v),
+        Out::S(s) => Field::Text(s),
+        Out::L(l) => Field::List(l),
+    })
 }
