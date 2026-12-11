@@ -35,12 +35,14 @@ use crate::gauss::Gauss;
 use crate::glass::Glass;
 use crate::gpu::Gpu;
 use crate::particles::Particles;
+use crate::points::Points;
 use crate::post::{HDR_FORMAT, Post};
 use crate::shadows::{self, ShadowMaps, ShadowPlan};
 use crate::splats::Splats;
 use crate::textures::{MaterialTextures, TextureCache};
 use crate::timing::{self, GpuTimer, PassTimes};
 use crate::uniforms::{DrawUniform, FrameUniform, GpuLight, MAX_LIGHTS};
+use crate::volume::Volumes;
 
 /// The shader compiled into the binary. `--shader path.wgsl` overrides it.
 pub const BUILTIN_SHADER: &str = include_str!("shaders/scene.wgsl");
@@ -160,6 +162,8 @@ pub struct RenderSettings {
     pub ao: f32,
     /// AO radius in scene units; 0 picks 4 % of the scene's size.
     pub ao_radius: f32,
+    /// GPU point clouds keep only a share of their points where they crowd under a pixel (see `points`).
+    pub point_lod: bool,
     /// Weighted-blended order-independent transparency instead of sorting transparent shapes (see
     /// `oit`; needs float render targets).
     pub oit: bool,
@@ -218,6 +222,7 @@ impl Default for RenderSettings {
             ao: 0.0,
             ao_radius: 0.0,
             oit: false,
+            point_lod: true,
         }
     }
 }
@@ -233,6 +238,10 @@ pub struct FrameStats {
     pub instanced: u32,
     /// Particles moved by the compute pass.
     pub particles: u32,
+    /// Volumes ray-marched this frame.
+    pub volumes: u32,
+    /// Points in the GPU point clouds (before culling).
+    pub points_gpu: u32,
     pub pipeline_switches: u32,
     pub lights: u32,
     /// CPU time to record and submit.
@@ -424,6 +433,8 @@ pub struct Renderer {
     warned_oit: bool,
     particles: Option<Particles>,
     splats: Option<Splats>,
+    volumes: Volumes,
+    points: Option<Points>,
     /// Spatial Glass panels over the scene (HDR path only).
     glass: Option<Glass>,
     gauss: Option<Gauss>,
@@ -646,6 +657,8 @@ impl Renderer {
             timer,
             particles: if budget_particles { Particles::new(&device) } else { None },
             splats: if budget_particles { Splats::new(&device) } else { None },
+            volumes: Volumes::new(&device),
+            points: if budget_particles { Points::new(&device) } else { None },
             glass: None,
             gauss: if budget_particles { Gauss::new(&device) } else { None },
             gpu_cull,
@@ -771,10 +784,15 @@ impl Renderer {
         // DEF'd mesh USE'd 100 times is uploaded once.
         let mut index_of: HashMap<*const Mesh, usize> = HashMap::new();
         let mut twin_of: HashMap<u64, Vec<(Arc<Mesh>, usize)>> = HashMap::new();
+        // Large PointSets go to the GPU point-cloud path instead.
+        let clouds: std::collections::HashSet<usize> = match &mut self.points {
+            Some(p) => p.set_scene(&self.device, &self.queue, scene).into_iter().collect(),
+            None => Default::default(),
+        };
 
         for (source, draw) in scene.draws.iter().enumerate() {
             let mesh = &draw.mesh;
-            if mesh.indices.is_empty() {
+            if mesh.indices.is_empty() || clouds.contains(&source) {
                 continue;
             }
             let mesh_index = *index_of.entry(Arc::as_ptr(mesh)).or_insert_with(|| {
@@ -860,11 +878,12 @@ impl Renderer {
             });
         }
         if let Some(p) = &mut self.particles {
-            p.set_scene(&self.device, scene);
+            p.set_scene(&self.device, &self.queue, scene);
         }
         if let Some(s) = &mut self.splats {
             s.set_scene(&self.device, &self.queue, scene);
         }
+        self.volumes.set_scene(&self.device, &self.queue, scene);
         if let Some(g) = &mut self.gauss {
             g.set_scene(&self.device, &self.queue, scene);
         }
@@ -1653,9 +1672,17 @@ impl Renderer {
         }
         if let Some(p) = &mut self.particles {
             p.prepare(&self.device, if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
-            p.record(&self.queue, &mut encoder, camera, aspect);
+            p.record(&self.queue, &mut encoder, camera, size);
             stats.particles = p.count();
         }
+        if let Some(p) = &mut self.points {
+            p.prepare(&self.device, if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
+            p.record(&self.queue, &mut encoder, camera, size, (settings.line_scale, settings.point_lod));
+            stats.points_gpu = p.count();
+        }
+        self.volumes.prepare(&self.device, if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
+        self.volumes.write(&self.queue, camera, aspect, settings.headlight.unwrap_or(self.scene_headlight));
+        stats.volumes = self.volumes.count() as u32;
         if let Some(s) = &mut self.splats {
             let target = (if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
             s.prepare(&self.device, &self.queue, camera, size, target);
@@ -1773,6 +1800,9 @@ impl Renderer {
                     &|d| !indirect_draw(d, meshes, fi),
                     &mut stats,
                 );
+                if let Some(p) = self.points.as_ref().filter(|_| settings.view != DebugView::ObjectId) {
+                    stats.draw_calls += p.draw(&mut pass);
+                }
                 self.record_draws(
                     &mut pass,
                     &self.frame_bind_group,
@@ -1782,12 +1812,21 @@ impl Renderer {
                     &mut stats,
                 );
             } else {
-                self.record_draws(&mut pass, &self.frame_bind_group, &ordered, indirect, &|_| false, &mut stats);
+                // Opaque draws, the point clouds (opaque too), then the transparent draws.
+                let (opaque, rest) = ordered.split_at(n_opaque);
+                self.record_draws(&mut pass, &self.frame_bind_group, opaque, indirect, &|_| false, &mut stats);
+                if let Some(p) = self.points.as_ref().filter(|_| settings.view != DebugView::ObjectId) {
+                    stats.draw_calls += p.draw(&mut pass);
+                }
+                self.record_draws(&mut pass, &self.frame_bind_group, rest, indirect, &|_| false, &mut stats);
             }
             // Glow (particles, additive splats) is not a thing anyone sees as an object: left out of ObjectId.
             let ids = settings.view == DebugView::ObjectId;
             if let Some(p) = self.particles.as_ref().filter(|_| !ids) {
                 stats.draw_calls += p.draw(&mut pass);
+            }
+            if !ids {
+                stats.draw_calls += self.volumes.draw(&mut pass);
             }
             if let Some(s) = self.splats.as_ref().filter(|_| !ids) {
                 stats.draw_calls += s.draw(&mut pass);
@@ -2171,6 +2210,10 @@ impl Renderer {
         }
         if let Some(s) = &mut self.splats {
             s.follow(scene);
+        }
+        self.volumes.advance(scene);
+        if let Some(p) = &mut self.points {
+            p.advance(scene);
         }
         if let Some(g) = &mut self.gauss {
             g.follow(scene);

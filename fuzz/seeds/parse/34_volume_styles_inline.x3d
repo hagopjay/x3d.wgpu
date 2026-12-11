@@ -1,0 +1,10 @@
+<X3D version="4.0"><Scene>
+<VolumeData dimensions="1 2 1"><ImageTexture3D DEF="V" containerField="voxels" url='"data:application/octet-stream;base64,TlJSRDAwMDQKdHlwZTogdXNob3J0CmRpbWVuc2lvbjogMwpzaXplczogMiAyIDIKZW5kaWFuOiBiaWcKZW5jb2Rpbmc6IGd6aXAKCh+LCAAAAAAAAv9jYGRiZmFlY+fg5OLm4eXjBwCI4s7OEAAAAA=="'><TextureProperties boundaryModeS="REPEAT" magnificationFilter="NEAREST_PIXEL"/></ImageTexture3D>
+<ComposedVolumeStyle><OpacityMapVolumeStyle><PixelTexture containerField="transferFunction" image="2 1 4 0x00000000 0xffffffff"/></OpacityMapVolumeStyle>
+<BoundaryEnhancementVolumeStyle/><EdgeEnhancementVolumeStyle/><SilhouetteEnhancementVolumeStyle/><ToneMappedVolumeStyle/><CartoonVolumeStyle colorSteps="3"/>
+<ShadedVolumeStyle lighting="true"><Material/></ShadedVolumeStyle>
+<BlendedVolumeStyle weightFunction1="ALPHA1" weightFunction2="TABLE"><PixelTexture3D containerField="voxels" image="1 1 1 1 255"/></BlendedVolumeStyle></ComposedVolumeStyle></VolumeData>
+<IsoSurfaceVolumeData surfaceValues="0.5" contourStepSize="0.1"><ImageTexture3D USE="V" containerField="voxels"/></IsoSurfaceVolumeData>
+<VolumeData><PixelTexture3D containerField="voxels" image="2 2 1 1 0x80ff 0x00ff"/><ProjectionVolumeStyle type="AVERAGE"/></VolumeData>
+<Shape><Appearance><PointProperties pointSizeScaleFactor="4" attenuation="1 0.1 0"/></Appearance><PointSet><Coordinate point="0 0 0, 1 1 1"/></PointSet></Shape>
+</Scene></X3D>

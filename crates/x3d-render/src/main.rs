@@ -101,6 +101,9 @@ enum Command {
         viewpoint: Option<usize>,
         #[arg(long, default_value_t = 0.0)]
         time: f64,
+        /// Refill every PointSet with this many points of a made-up scan (times the GPU point-cloud path).
+        #[arg(long)]
+        points: Option<usize>,
         #[command(flatten)]
         common: Common,
     },
@@ -322,6 +325,9 @@ struct Common {
     /// Order-independent transparency (weighted-blended) instead of sorting transparent shapes.
     #[arg(long)]
     oit: bool,
+    /// Draw every point of large PointSets (no thinning out where points crowd under a pixel).
+    #[arg(long)]
+    no_point_lod: bool,
 }
 
 impl Common {
@@ -348,6 +354,7 @@ impl Common {
             ao: self.ao,
             ao_radius: self.ao_radius,
             oit: self.oit,
+            point_lod: !self.no_point_lod,
         }
     }
     fn load_options(&self) -> LoadOptions {
@@ -489,9 +496,13 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Bench { file, frames, viewpoint, time, common } => {
+        Command::Bench { file, frames, viewpoint, time, points, common } => {
             let mut scene = x3d_scene::load_with(&file, &common.load_options())
                 .with_context(|| format!("loading {}", file.display()))?;
+            if let Some(n) = points {
+                let clouds = x3d_render::bench::densify_points(&mut scene, n);
+                println!("{clouds} PointSet(s) refilled with {n} points each");
+            }
             scene.advance(0.0);
             if let Some(i) = viewpoint {
                 scene.bind_viewpoint(i);

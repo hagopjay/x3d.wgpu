@@ -139,6 +139,9 @@ const DRAWN: &[&str] = &[
     "PointEmitter",
     "ConeEmitter",
     "ExplosionEmitter",
+    "PolylineEmitter",
+    "SurfaceEmitter",
+    "VolumeEmitter",
     "ForcePhysicsModel",
     "WindPhysicsModel",
     "BoundedPhysicsModel",
@@ -189,6 +192,8 @@ pub fn static_support(name: &str) -> Support {
         || crate::nurbs::NURBS_NODES.contains(&name)
         || crate::hanim::HANIM_NODES.contains(&name)
         || crate::geo::GEO_NODES.contains(&name) && !matches!(name, "GeoMetadata" | "GeoOrigin")
+        || crate::volume::VOLUME_NODES.contains(&name)
+        || crate::texture3d::TEXTURE3D_NODES.contains(&name)
         || name == "PickableGroup"
         || crate::sound::is_sound_node(name)
         || crate::physics::PHYSICS_NODES.contains(&name) && !matches!(name, "MotorJoint" | "CollisionSpace")

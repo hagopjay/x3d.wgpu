@@ -369,6 +369,27 @@ pub struct Material {
     pub line_width: f32,
     /// A ComposedShader replacing the built-in shading: index into [`Scene::shaders`].
     pub shader: Option<u32>,
+    /// PointProperties in full (the GPU point-cloud path reads it; see `x3d-render`'s `points.rs`).
+    pub point: Option<PointStyle>,
+}
+
+/// X3D `PointProperties`: a point's size in pixels is
+/// `clamp(scale / (a0 + a1·d + a2·d²), min, max)` at distance `d`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointStyle {
+    pub scale: f32,
+    pub min: f32,
+    pub max: f32,
+    pub attenuation: Vec3,
+}
+
+impl PointStyle {
+    /// Size in pixels at `distance`.
+    pub fn size(&self, distance: f32) -> f32 {
+        let a = self.attenuation;
+        let k = (a.x + a.y * distance + a.z * distance * distance).max(1e-6);
+        (self.scale / k).clamp(self.min.min(self.max), self.max.max(self.min))
+    }
 }
 
 /// A ComposedShader (GLSL), as written in the file. The renderer translates it.
@@ -398,6 +419,7 @@ impl Default for Material {
             texture_matrix: Mat4::IDENTITY,
             line_width: 1.0,
             shader: None,
+            point: None,
         }
     }
 }
@@ -417,6 +439,7 @@ impl Material {
         texture_matrix: Mat4::IDENTITY,
         line_width: 1.0,
         shader: None,
+        point: None,
     };
 
     pub fn is_transparent(&self) -> bool {
@@ -781,6 +804,10 @@ pub struct Scene {
     pub clip_planes: Vec<ClipPlane>,
     /// X3D 4 TextureProjector and TextureProjectorParallel (see [`crate::projector`]).
     pub projectors: Vec<crate::projector::Projector>,
+    /// Every distinct 3D texture (PixelTexture3D, ComposedTexture3D, ImageTexture3D); DEF/USE share an index.
+    pub textures_3d: Vec<crate::texture3d::Texture3D>,
+    /// VolumeData, SegmentedVolumeData and IsoSurfaceVolumeData (see [`crate::volume`]).
+    pub volumes: Vec<crate::volume::Volume>,
     /// X3D `Anchor`s (see [`Draw::anchor`]).
     pub anchors: Vec<Anchor>,
     /// X3D Layering: layer 0 (outside the LayerSet) then the LayerSet's layers; empty without one.
@@ -938,13 +965,66 @@ pub struct ParticleSystem {
     pub wind: Vec3,
     /// How fast the velocity follows the wind, 1/s (0 = no wind).
     pub drag: f32,
-    /// Bottom of a BoundedPhysicsModel Box (its top is minus this; the sides are not walls here).
-    pub floor: Option<f32>,
     pub size: glam::Vec2,
     pub color: Vec3,
     pub alpha: f32,
     /// (colorKey, colour) pairs over a particle's life; at most 8.
     pub ramp: Vec<(f32, Vec3)>,
+    /// Where particles are born, beyond a point (in the system's own space).
+    pub emitter: EmitterShape,
+    /// BoundedPhysicsModel geometry as triangles (3 points each): particles bounce off them. At most
+    /// [`ParticleSystem::MAX_BOUNDS`] triangles.
+    pub bounds: Vec<Vec3>,
+    pub geometry: ParticleGeometry,
+    /// The Appearance's texture, drawn on each particle.
+    pub texture: Option<TextureRef>,
+    /// (texCoordKey, texture rectangle `min.x min.y max.x max.y`) over a particle's life; at most 8.
+    pub tex_ramp: Vec<(f32, glam::Vec4)>,
+}
+
+impl ParticleSystem {
+    /// Most BoundedPhysicsModel triangles kept (each particle tests each one, each step).
+    pub const MAX_BOUNDS: usize = 256;
+    /// Most emitter segments or triangles kept.
+    pub const MAX_EMITTER: usize = 8192;
+}
+
+/// X3D emitters that are not a single point.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum EmitterShape {
+    /// PointEmitter, ConeEmitter, ExplosionEmitter: at [`ParticleSystem::position`].
+    #[default]
+    Point,
+    /// PolylineEmitter: anywhere along these segments (2 points each), by length.
+    Polyline(Vec<Vec3>),
+    /// SurfaceEmitter: anywhere on these triangles (3 points each), by area, along their normals.
+    Surface(Vec<Vec3>),
+    /// VolumeEmitter: anywhere inside the closed surface these triangles make.
+    Volume(Vec<Vec3>),
+}
+
+/// ParticleSystem `geometryType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ParticleGeometry {
+    /// QUAD and SPRITE: camera-facing squares of `particleSize`.
+    #[default]
+    Quad,
+    Triangle,
+    /// Lines of length `particleSize.y` along the particle's velocity.
+    Line,
+    /// One-pixel points (drawn 2 px across).
+    Point,
+}
+
+impl ParticleGeometry {
+    pub fn code(self) -> u32 {
+        match self {
+            Self::Quad => 0,
+            Self::Triangle => 1,
+            Self::Line => 2,
+            Self::Point => 3,
+        }
+    }
 }
 
 impl Scene {
@@ -1044,6 +1124,31 @@ impl Scene {
             ..p.clone()
         }));
         self.anchors.extend(child.anchors.iter().cloned());
+        let tex3d_offset = self.textures_3d.len() as u32;
+        self.textures_3d.extend(child.textures_3d.iter().cloned());
+        self.volumes.extend(child.volumes.iter().map(|v| {
+            let mut ops = v.ops.clone();
+            for op in &mut ops {
+                if let crate::volume::StyleOp::Blended { voxels, .. } = op {
+                    *voxels += tex3d_offset;
+                }
+            }
+            let kind = match &v.kind {
+                crate::volume::Kind::Segmented { ids, enabled } => {
+                    crate::volume::Kind::Segmented { ids: ids.map(|i| i + tex3d_offset), enabled: enabled.clone() }
+                }
+                k => k.clone(),
+            };
+            crate::volume::Volume {
+                node: v.node + o.nodes,
+                layer,
+                voxels: v.voxels + tex3d_offset,
+                kind,
+                ops,
+                ..v.clone()
+            }
+        }));
+        self.particles.extend(child.particles.iter().map(|p| ParticleSystem { node: p.node + o.nodes, ..p.clone() }));
         let layout_offset = self.layouts.len() as u32;
         self.layouts.extend(child.layouts.iter().map(|b| crate::layering::LayoutBox {
             node: b.node + o.nodes,
@@ -1070,10 +1175,12 @@ impl Scene {
         self.report.absorb(&child.report, from);
     }
 
-    /// The world-space box around every draw.
+    /// The world-space box around every draw (and volume).
     pub fn bounds(&self) -> Aabb {
         // Layer 0's: other layers have cameras of their own.
-        self.draws.iter().filter(|d| d.layer == 0).map(Draw::world_bounds).fold(Aabb::EMPTY, Aabb::union)
+        let volumes = (self.volumes.iter().filter(|v| v.layer == 0))
+            .map(|v| v.bounds().transformed(&self.nodes[v.node as usize].world));
+        self.draws.iter().filter(|d| d.layer == 0).map(Draw::world_bounds).chain(volumes).fold(Aabb::EMPTY, Aabb::union)
     }
 
     /// The world-space box around every Gaussian splat (centres only), through each cloud's Transform.
