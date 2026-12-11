@@ -37,6 +37,7 @@ pub mod follow;
 pub mod geometry;
 pub mod geometry2d;
 pub mod interp;
+pub mod layering;
 pub mod multitex;
 pub mod net;
 mod parse;

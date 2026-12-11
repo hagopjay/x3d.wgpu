@@ -87,6 +87,13 @@ const DRAWN: &[&str] = &[
     "MultiTexture",
     "ClipPlane",
     "Billboard",
+    "LayerSet",
+    "Layer",
+    "LayoutLayer",
+    "LayoutGroup",
+    "Layout",
+    "Viewport",
+    "ScreenFontStyle",
     "ViewpointGroup",
     "LoadSensor",
     "Viewpoint",
@@ -137,7 +144,6 @@ const DRAWN: &[&str] = &[
 ];
 
 const APPROXIMATED: &[&str] = &[
-    "ScreenFontStyle",
     "OrthoViewpoint",
     "MultiTextureCoordinate",
     "TextureCoordinateGenerator",
@@ -204,7 +210,7 @@ mod tests {
         assert_eq!(static_support("Billboard"), Support::Drawn);
         assert_eq!(static_support("WorldInfo"), Support::Silent);
         assert_eq!(static_support("Text"), Support::Drawn);
-        assert_eq!(static_support("ScreenFontStyle"), Support::Approximated);
+        assert_eq!(static_support("ScreenFontStyle"), Support::Drawn);
         assert_eq!(static_support("Inline3D"), Support::Skipped);
         assert_eq!(static_support("CADPart"), Support::Drawn);
         assert_eq!(static_support("PositionDamper"), Support::Drawn);

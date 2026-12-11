@@ -26,11 +26,14 @@ fn text_draws_two_sided_triangles_and_is_not_reported() {
 }
 
 #[test]
-fn screen_font_style_is_reported_as_approximated() {
+fn screen_font_style_text_is_sized_on_the_screen() {
     let s = scene(r#"<Shape><Text string='"hud"'><ScreenFontStyle pointSize='24'/></Text></Shape>"#);
-    assert!(s.report.approximated.keys().any(|k| k.starts_with("ScreenFontStyle")), "{}", s.report);
+    assert!(s.report.is_lossless(), "{}", s.report);
+    // Built one unit tall; a screen node above it sizes it in pixels (tests/layering_layout.rs).
     let b = s.draws[0].mesh.bounds;
-    assert!(b.max.y > 1.0, "24 points = 2 units: {b:?}");
+    assert!(b.max.y < 1.0, "{b:?}");
+    let node = &s.nodes[s.draws[0].node as usize];
+    assert!(matches!(node.local, x3d_scene::runtime::Local::Screen { points: 24.0, layer: 0, .. }));
 }
 
 #[test]

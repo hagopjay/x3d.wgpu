@@ -464,7 +464,11 @@ fn main() -> Result<()> {
             // Like a browser's first frame: animations show their state at `time`. The camera stands where the
             // shot is taken from the start, so ProximitySensors and VisibilitySensors see it.
             let aspect = common.size.0 as f32 / common.size.1.max(1) as f32;
-            scene.set_viewer(x3d_render::headless::camera_for(&scene, viewpoint).viewer(aspect));
+            scene.set_view(
+                x3d_render::headless::camera_for(&scene, viewpoint).viewer(aspect),
+                common.size.0,
+                common.size.1,
+            );
             let mut scripts = x3d_render::scripts::Scripts::new(&scene, file.parent());
             scripts.advance(&mut scene, 0.0); // load: the first Viewpoint is bound, intros start
             if let Some(i) = viewpoint {

@@ -231,6 +231,11 @@ pub enum Local {
     /// A Billboard: turned about `axis` (or, when it is zero, whole) to face the viewer
     /// ([`Scene::set_viewer`]); `rotation` is the turn it has now.
     Billboard { axis: Vec3, rotation: Quat },
+    /// A LayoutLayer's or LayoutGroup's Layout: placed for the window by [`Scene::set_viewport`].
+    Layout(Mat4),
+    /// Text with a ScreenFontStyle: `points` tall on the screen, facing it, in layer `layer`
+    /// ([`Scene::set_viewport`], [`Scene::set_viewer`]); `matrix` is where that puts it now.
+    Screen { points: f32, layer: u32, matrix: Mat4 },
 }
 
 /// One node of the transform tree. Parents always come before children in
@@ -251,6 +256,7 @@ impl TransformNode {
             Local::Fixed(m) => m,
             Local::Trs(t) => t.matrix(),
             Local::Billboard { rotation, .. } => Mat4::from_quat(rotation),
+            Local::Layout(m) | Local::Screen { matrix: m, .. } => m,
         }
     }
 }

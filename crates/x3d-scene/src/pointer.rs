@@ -327,7 +327,9 @@ impl Scene {
         }
         let mut best: Option<(f32, u32, usize, f32, f32)> = None;
         for (i, d) in self.draws.iter().enumerate() {
+            // Only layer 0 is picked (it is the one the viewer's camera sees).
             if d.mesh.topology != Topology::Triangles
+                || d.layer != 0
                 || !self.switched_on(&d.switches)
                 || !d.lod.iter().all(|t| t.active(origin))
             {
