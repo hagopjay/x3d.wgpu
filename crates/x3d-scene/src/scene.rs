@@ -969,6 +969,7 @@ impl Scene {
             morphs: self.morphs.len() as u32,
             skins: self.skins.len() as u32,
             motions: self.motions.len() as u32,
+            draws: self.draws.len() as u32,
         };
         let shader_offset = self.shaders.len() as u32;
         // The child's root hangs under the Inline's node; its other nodes keep

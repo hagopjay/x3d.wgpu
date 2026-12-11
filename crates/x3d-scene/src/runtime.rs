@@ -389,6 +389,8 @@ pub enum Behaviour {
     },
     /// A ProximitySensor, VisibilitySensor or TransformSensor, run every cascade (see [`crate::envsense`]).
     Env(Box<crate::envsense::EnvSensor>),
+    /// A LinePickSensor, PointPickSensor or PrimitivePickSensor, run every cascade (see [`crate::picking`]).
+    Pick(Box<crate::picking::PickSensor>),
     /// A KeySensor, run by [`Scene::key`].
     Key(Box<crate::envsense::KeySensor>),
     /// A StringSensor, run by [`Scene::key`].
@@ -529,6 +531,12 @@ impl Animation {
                         d.node += offsets.nodes;
                         Behaviour::Drag(d)
                     }
+                    Behaviour::Pick(p) => {
+                        let mut p = p.clone();
+                        p.node += offsets.nodes;
+                        p.targets.iter_mut().for_each(|t| *t += offsets.draws);
+                        Behaviour::Pick(p)
+                    }
                     Behaviour::Env(e) => {
                         let mut e = e.clone();
                         e.node += offsets.nodes;
@@ -581,6 +589,7 @@ pub(crate) struct Offsets {
     pub morphs: u32,
     pub skins: u32,
     pub motions: u32,
+    pub draws: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -789,7 +798,12 @@ impl Scene {
     /// [`Scene::advance_to`] with a host for the scene's Scripts.
     pub fn advance_to_with(&mut self, t: f64, mut host: Option<&mut dyn ScriptHost>) -> Changes {
         let steps = self.animation.nodes.iter().any(|n| {
-            matches!(n, AnimNode::Behaviour(Behaviour::Follower(_) | Behaviour::MfFollower(_) | Behaviour::Env(_)))
+            matches!(
+                n,
+                AnimNode::Behaviour(
+                    Behaviour::Follower(_) | Behaviour::MfFollower(_) | Behaviour::Env(_) | Behaviour::Pick(_)
+                )
+            )
         });
         if !steps {
             return self.advance_with(t, host);
@@ -936,7 +950,20 @@ impl Scene {
         let mut changes = Changes::default();
         // Environmental and keyboard sensors look at the scene as it is (sent after the clocks).
         let nodes = &self.nodes;
-        let sensed = anim.sense(&|i| nodes.get(i as usize).map(|n| n.world), now);
+        let mut sensed = anim.sense(&|i| nodes.get(i as usize).map(|n| n.world), now);
+        // Pick sensors test their geometry against the shapes where they are now.
+        for (i, node) in anim.nodes.iter_mut().enumerate() {
+            if let AnimNode::Behaviour(Behaviour::Pick(p)) = node {
+                let world = nodes.get(p.node as usize).map_or(Mat4::IDENTITY, |n| n.world);
+                for (f, v) in p.sense(&self.draws, world) {
+                    let v = match v {
+                        crate::picking::Picked::Bool(b) => Value::Bool(b),
+                        crate::picking::Picked::Points(points) => anim.pool.list(List::Vec3(points)),
+                    };
+                    sensed.push((i as u32, Cow::Borrowed(f), v));
+                }
+            }
+        }
         // Routes by (source node, source field). (Out of `anim` while events flow: delivery changes the rest.)
         let all_routes = std::mem::take(&mut anim.routes);
         let mut by_source: HashMap<(u32, &str), Vec<usize>> = HashMap::new();
@@ -1593,6 +1620,7 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
             Vec::new()
         }
         Behaviour::Env(e) => e.receive(field, v),
+        Behaviour::Pick(p) => p.receive(field, v),
         Behaviour::Key(k) => {
             if let ("enabled", Some(x)) = (field, v.boolean()) {
                 k.enabled = x;

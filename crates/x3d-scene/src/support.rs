@@ -179,12 +179,13 @@ const CONDITIONAL: &[&str] = &[
 ];
 
 pub fn static_support(name: &str) -> Support {
-    if CONDITIONAL.contains(&name) {
+    if CONDITIONAL.contains(&name) || crate::picking::PICK_SENSORS.contains(&name) {
         Support::Conditional
     } else if DRAWN.contains(&name)
         || crate::follow::FOLLOWERS.contains(&name)
         || crate::nurbs::NURBS_NODES.contains(&name)
         || crate::hanim::HANIM_NODES.contains(&name)
+        || name == "PickableGroup"
         || crate::sound::is_sound_node(name)
         || crate::physics::PHYSICS_NODES.contains(&name) && !matches!(name, "MotorJoint" | "CollisionSpace")
         || name.starts_with("CAD") && matches!(name, "CADAssembly" | "CADLayer" | "CADPart" | "CADFace")

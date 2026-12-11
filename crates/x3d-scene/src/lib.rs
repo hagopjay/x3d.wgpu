@@ -45,6 +45,7 @@ pub mod net;
 pub mod nurbs;
 mod parse;
 pub mod physics;
+pub mod picking;
 pub mod pointer;
 pub mod probe;
 pub mod projector;

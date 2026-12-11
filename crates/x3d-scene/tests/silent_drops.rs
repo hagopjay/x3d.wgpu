@@ -14,7 +14,7 @@ fn unseen_children_of_an_appearance_are_counted() {
 
 #[test]
 fn sensors_that_do_not_run_are_counted() {
-    // (The followers all run now, array ones too. The picking sensors do not.)
+    // (The followers and the picking sensors all run now; an unrouted one runs for nothing.)
     let s = scene("<TouchSensor/><LinePickSensor/><Shape><Box/></Shape>");
     assert!(s.report.ignored.keys().any(|k| k.starts_with("TouchSensor ")));
     assert!(s.report.ignored.keys().any(|k| k.starts_with("LinePickSensor ")), "{:?}", s.report.ignored);

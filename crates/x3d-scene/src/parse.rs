@@ -392,6 +392,14 @@ struct Loader<'a, 'i> {
     /// HAnimDisplacer → (skin, displacer) in `Scene::skins`; HAnimMotion → `Scene::motions`.
     displacer_ids: HashMap<NodeId, (u32, u32)>,
     motion_ids: HashMap<NodeId, u32>,
+    /// DEF names some pick sensor lists in its `pickTarget`, and the draws each such node became.
+    pick_targets: HashSet<&'a str>,
+    pick_draws: HashMap<NodeId, Vec<u32>>,
+    /// The PickableGroups we are inside: (pickable, objectType); and, per draw under one, the innermost's.
+    pickables: Vec<(bool, Vec<String>)>,
+    draw_pick: HashMap<u32, (bool, Vec<String>)>,
+    /// Pick sensors (event-graph node, element), given their targets once every node is drawn.
+    pick_sensors: Vec<(u32, Node<'a, 'i>)>,
 }
 
 impl<'a, 'i> Loader<'a, 'i> {
@@ -453,6 +461,15 @@ impl<'a, 'i> Loader<'a, 'i> {
             humanoids: Vec::new(),
             displacer_ids: HashMap::new(),
             motion_ids: HashMap::new(),
+            pick_targets: doc
+                .descendants()
+                .filter(|n| n.attribute("containerField") == Some("pickTarget"))
+                .filter_map(|n| n.attribute("USE").or_else(|| n.attribute("DEF")))
+                .collect(),
+            pick_draws: HashMap::new(),
+            pickables: Vec::new(),
+            draw_pick: HashMap::new(),
+            pick_sensors: Vec::new(),
         }
     }
 
@@ -525,6 +542,11 @@ impl<'a, 'i> Loader<'a, 'i> {
                 if let Some(id) = self.anim_node_of(c, c.attribute("DEF").unwrap_or_default()) {
                     self.sensors.push(SensorRef { id, level: depth as u32 });
                 }
+            } else if crate::picking::PICK_SENSORS.contains(&c.name()) {
+                // Their geometry is in the space of the group they sit in; their targets are found at the end.
+                if let Some(id) = self.anim_node_of(c, c.attribute("DEF").unwrap_or_default()) {
+                    self.pick_sensors.push((id, c));
+                }
             } else if ENV_SENSORS.contains(&c.name()) {
                 // Their box is in the space of the group they sit in: made here, where we know it.
                 self.anim_node_of(c, c.attribute("DEF").unwrap_or_default());
@@ -543,6 +565,17 @@ impl<'a, 'i> Loader<'a, 'i> {
     }
 
     fn visit(&mut self, n: Node<'a, 'i>, world: Mat4, depth: usize) -> Result<()> {
+        // A pick sensor's target: remember the draws it becomes (every time it is USEd).
+        let target = self.resolve(n).ok().filter(|t| t.attribute("DEF").is_some_and(|d| self.pick_targets.contains(d)));
+        let Some(target) = target else { return self.visit_unpicked(n, world, depth) };
+        let first = self.scene.draws.len() as u32;
+        let result = self.visit_unpicked(n, world, depth);
+        let last = self.scene.draws.len() as u32;
+        self.pick_draws.entry(target.id()).or_default().extend(first..last);
+        result
+    }
+
+    fn visit_unpicked(&mut self, n: Node<'a, 'i>, world: Mat4, depth: usize) -> Result<()> {
         if depth > MAX_DEPTH {
             return Err(Error::TooDeep(MAX_DEPTH));
         }
@@ -631,6 +664,19 @@ impl<'a, 'i> Loader<'a, 'i> {
             "LayoutGroup" => self.layout_group(n, world, depth),
             // Read by its Layer or LayoutGroup.
             "Viewport" | "Layout" => Ok(()),
+            "PickableGroup" => {
+                let types: Vec<String> = n.field_or("objectType", vec!["ALL".to_owned()])?;
+                self.pickables.push((n.field_or("pickable", true)?, types));
+                let first = self.scene.draws.len() as u32;
+                let result = self.children(n, world, depth);
+                let here = self.pickables.pop().unwrap_or((true, Vec::new()));
+                // Inner groups finished first and keep their say; an unpickable outer group still hides them.
+                for d in first..self.scene.draws.len() as u32 {
+                    let e = self.draw_pick.entry(d).or_insert_with(|| here.clone());
+                    e.0 &= here.0;
+                }
+                result
+            }
             "HAnimHumanoid" => self.hanim_humanoid(n, world, depth),
             "HAnimJoint" | "HAnimSite" => self.hanim_joint(n, world, depth),
             "HAnimSegment" => self.hanim_segment(n, world, depth),
@@ -1158,6 +1204,45 @@ impl<'a, 'i> Loader<'a, 'i> {
         mesh.rgba_colors = self.child(g, &["ColorRGBA"])?.is_some();
         mesh.label = g.label();
         Ok(Some(mesh))
+    }
+
+    // --- Picking (picking.rs) ---------------------------------------------------
+
+    /// A pick sensor's `pickingGeometry`, in its own space. `None` (with a warning) for a kind it can't use.
+    fn pick_shape(&mut self, n: Node<'a, 'i>) -> Option<crate::picking::PickShape> {
+        use crate::picking::PickShape;
+        let g = elements(n)
+            .filter(|c| c.attribute("containerField") != Some("pickTarget"))
+            .find(|c| {
+                c.attribute("containerField") == Some("pickingGeometry") || c.attribute("containerField").is_none()
+            })
+            .and_then(|c| self.resolve(c).ok());
+        let Some(g) = g else {
+            self.scene.report.warn(format!("{}: no pickingGeometry; it picks nothing", n.label()));
+            return Some(PickShape::Points(Vec::new()));
+        };
+        let shape = match (n.name(), g.name()) {
+            ("LinePickSensor", "IndexedLineSet" | "LineSet") => {
+                let mesh = self.lines(g).ok()?;
+                let p = |i: u32| Vec3::from(mesh.vertices[i as usize].position);
+                PickShape::Segments(mesh.indices.chunks_exact(2).map(|s| (p(s[0]), p(s[1]))).collect())
+            }
+            ("PointPickSensor", "PointSet") => PickShape::Points(self.points(g).ok()?),
+            ("PrimitivePickSensor", "Box") => PickShape::Box(g.field_or("size", Vec3::splat(2.0)).ok()? * 0.5),
+            ("PrimitivePickSensor", "Sphere") => PickShape::Sphere(g.field_or("radius", 1.0).ok()?),
+            ("PrimitivePickSensor", "Cylinder") => {
+                PickShape::Cylinder { radius: g.field_or("radius", 1.0).ok()?, height: g.field_or("height", 2.0).ok()? }
+            }
+            ("PrimitivePickSensor", "Cone") => PickShape::Cone {
+                radius: g.field_or("bottomRadius", 1.0).ok()?,
+                height: g.field_or("height", 2.0).ok()?,
+            },
+            (sensor, other) => {
+                self.scene.report.warn(format!("{}: a {sensor} cannot pick with a {other}", n.label()));
+                PickShape::Points(Vec::new())
+            }
+        };
+        Some(shape)
     }
 
     // --- HAnim (hanim.rs) -----------------------------------------------------
@@ -3188,7 +3273,9 @@ impl<'a, 'i> Loader<'a, 'i> {
                 continue;
             }
             // A sensor that no ROUTE reads runs for nothing: counted too.
-            let sensor = POINTER_SENSORS.contains(&name) || ENV_SENSORS.contains(&name);
+            let sensor = POINTER_SENSORS.contains(&name)
+                || ENV_SENSORS.contains(&name)
+                || crate::picking::PICK_SENSORS.contains(&name);
             let unread = sensor && e.attribute("DEF").is_none_or(|d| !route_sources.contains(d));
             if static_support(name) == Support::Skipped && !sensor || unread {
                 *seen.entry(name.to_owned()).or_default() += 1;
@@ -3692,6 +3779,17 @@ impl<'a, 'i> Loader<'a, 'i> {
                         n.field_or("axisRotation", Quat::IDENTITY).unwrap_or(Quat::IDENTITY),
                     ))))
                 }
+                "LinePickSensor" | "PointPickSensor" | "PrimitivePickSensor" => {
+                    let shape = self.pick_shape(n)?;
+                    let sensor = crate::picking::PickSensor::new(
+                        self.node(),
+                        shape,
+                        n.attribute("intersectionType") == Some("GEOMETRY"),
+                        crate::picking::SortOrder::parse(n.attribute("sortOrder").unwrap_or("CLOSEST")),
+                        n.field_or("enabled", true).unwrap_or(true),
+                    );
+                    AnimNode::Behaviour(Behaviour::Pick(Box::new(sensor)))
+                }
                 "HAnimDisplacer" => {
                     let (skin, index) = *self.displacer_ids.get(&n.id())?;
                     AnimNode::Target(Target::Displacer { skin, index })
@@ -3809,6 +3907,25 @@ impl<'a, 'i> Loader<'a, 'i> {
             let node = self.users.get(&target).and_then(|u| u.first().copied());
             if let Some(AnimNode::Behaviour(Behaviour::Env(e))) = self.scene.animation.nodes.get_mut(sensor as usize) {
                 e.kind = EnvKind::Transform { target: node };
+            }
+        }
+        // Pick sensors: the pickable draws of their targets whose objectType matches.
+        for (id, sensor) in std::mem::take(&mut self.pick_sensors) {
+            let types: Vec<String> = sensor.field_or("objectType", vec!["ALL".to_owned()]).unwrap_or_default();
+            let criterion = sensor.attribute("matchCriterion").unwrap_or("MATCH_ANY");
+            let all = vec!["ALL".to_owned()];
+            let mut targets: Vec<u32> = Vec::new();
+            for t in elements(sensor).filter(|c| c.attribute("containerField") == Some("pickTarget")) {
+                let Ok(t) = self.resolve(t) else { continue };
+                for &d in self.pick_draws.get(&t.id()).into_iter().flatten() {
+                    let (pickable, theirs) = self.draw_pick.get(&d).map_or((true, &all), |(p, t)| (*p, t));
+                    if pickable && crate::picking::types_match(&types, theirs, criterion) && !targets.contains(&d) {
+                        targets.push(d);
+                    }
+                }
+            }
+            if let Some(AnimNode::Behaviour(Behaviour::Pick(p))) = self.scene.animation.nodes.get_mut(id as usize) {
+                p.targets = targets;
             }
         }
         // Skins with displacers or binding coordinates start posed.
