@@ -146,7 +146,8 @@ pub fn iso_values(values: &[f32], step: f32) -> Vec<f32> {
     if values.len() == 1 && step > 1e-4 {
         let v = values[0];
         let mut k = 1;
-        while out.len() < MAX_RUNS && (v - k as f32 * step >= 0.0 || v + k as f32 * step <= 1.0) {
+        // Steps past a whole 0..1 apart can't land in it: at most 1 / step of them.
+        while out.len() < MAX_RUNS && k as f32 * step <= 1.0 {
             for x in [v - k as f32 * step, v + k as f32 * step] {
                 if (0.0..=1.0).contains(&x) && out.len() < MAX_RUNS {
                     out.push(x);
@@ -169,6 +170,7 @@ mod tests {
         assert_eq!(iso_values(&[0.5], 0.25), vec![0.5, 0.25, 0.75, 0.0, 1.0]);
         assert_eq!(iso_values(&[0.2, 0.6], 0.1), vec![0.2, 0.6], "a step only spreads a single value");
         assert_eq!(iso_values(&[0.5], 0.01).len(), MAX_RUNS);
+        assert_eq!(iso_values(&[1e30], 1e-3), vec![1e30], "a value far outside ends at once");
     }
 
     #[test]

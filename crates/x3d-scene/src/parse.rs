@@ -2819,8 +2819,10 @@ impl<'a, 'i> Loader<'a, 'i> {
     /// The first of `urls` that is an NRRD (a file next to the scene, or a `data:` url).
     fn image_texture3d(&mut self, urls: &[String]) -> std::result::Result<crate::texture3d::Texture3D, String> {
         let mut tried = Vec::new();
-        for u in urls {
-            let (bytes, dir) = if let Some(b) = data_url_bytes(u) {
+        for url in urls {
+            // A `data:` url is named as such, not quoted whole.
+            let u = if url.starts_with("data:") { "a data: url" } else { url.as_str() };
+            let (bytes, dir) = if let Some(b) = data_url_bytes(url) {
                 (b, self.dir.map(Path::to_path_buf))
             } else if u.contains("://") {
                 tried.push(format!("{u} (not fetched)"));

@@ -15,6 +15,10 @@
 
 use std::path::Path;
 
+/// Most values (texels × components) a 3D texture may hold: 256³ grey, or about 203³ RGBA. Larger
+/// volumes are refused rather than read (a file's header must not be able to ask for gigabytes).
+pub const MAX_VALUES: usize = 1 << 25;
+
 /// The node names this module handles.
 pub const TEXTURE3D_NODES: &[&str] = &["PixelTexture3D", "ComposedTexture3D", "ImageTexture3D"];
 
@@ -67,10 +71,10 @@ pub fn from_pixels(ints: &[i64]) -> Result<Texture3D, String> {
     if !(1..=4).contains(&comps) || w <= 0 || h <= 0 || d <= 0 {
         return Err(format!("image header {comps} {w} {h} {d} is not 'components (1-4) width height depth'"));
     }
-    let n = (w * h * d) as usize;
-    if n > 1 << 28 {
-        return Err(format!("{w}×{h}×{d} texels is too many"));
-    }
+    let n = match w.checked_mul(h).and_then(|n| n.checked_mul(d)).and_then(|n| n.checked_mul(comps)) {
+        Some(v) if v as u64 <= MAX_VALUES as u64 => (v / comps) as usize,
+        _ => return Err(format!("{w}×{h}×{d} texels is too many")),
+    };
     let px = &ints[4..];
     if px.len() < n {
         return Err(format!("image has {} of {n} texels", px.len()));
@@ -232,10 +236,10 @@ pub fn from_nrrd(bytes: &[u8], dir: Option<&Path>) -> Result<(Texture3D, NrrdNot
         [w, h] => (1, [w, h, 1]),
         _ => return Err(format!("NRRD: sizes {sizes:?} (want 3 axes, or 4 with 1-4 components first)")),
     };
-    let n = comps * w * h * d;
-    if n == 0 || w * h * d > 1 << 28 {
-        return Err(format!("NRRD: {w}×{h}×{d} texels"));
-    }
+    let n = match comps.checked_mul(w).and_then(|n| n.checked_mul(h)).and_then(|n| n.checked_mul(d)) {
+        Some(n) if n > 0 && n <= MAX_VALUES => n,
+        _ => return Err(format!("NRRD: {w}×{h}×{d}×{comps} values (at most {MAX_VALUES})")),
+    };
     let big = field("endian").is_some_and(|e| e == "big");
     let encoding = field("encoding").unwrap_or("raw");
     let detached;
@@ -253,7 +257,8 @@ pub fn from_nrrd(bytes: &[u8], dir: Option<&Path>) -> Result<(Texture3D, NrrdNot
         "raw" => {
             let need = n * kind.bytes();
             let start = if skip < 0 { payload.len().saturating_sub(need) } else { skip as usize };
-            let raw = payload.get(start..start + need).ok_or("NRRD: the data is shorter than its sizes")?;
+            let raw =
+                payload.get(start..start.saturating_add(need)).ok_or("NRRD: the data is shorter than its sizes")?;
             raw.chunks_exact(kind.bytes()).map(|b| kind.value(b, big)).collect()
         }
         "gzip" | "gz" => gunzip_values(payload, n, kind, big)?,
@@ -299,8 +304,11 @@ pub fn from_nrrd(bytes: &[u8], dir: Option<&Path>) -> Result<(Texture3D, NrrdNot
 fn gunzip_values(payload: &[u8], n: usize, kind: Kind, big: bool) -> Result<Vec<f64>, String> {
     use std::io::Read;
     let mut raw = Vec::new();
-    flate2::read::GzDecoder::new(payload).read_to_end(&mut raw).map_err(|e| format!("NRRD: gzip data: {e}"))?;
     let need = n * kind.bytes();
+    // Never inflate past what the header asks for (a small file can unpack to gigabytes).
+    (flate2::read::GzDecoder::new(payload).take(need as u64))
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("NRRD: gzip data: {e}"))?;
     let raw = raw.get(..need).ok_or("NRRD: the gzip data is shorter than its sizes")?;
     Ok(raw.chunks_exact(kind.bytes()).map(|b| kind.value(b, big)).collect())
 }
@@ -347,6 +355,11 @@ mod tests {
         assert_eq!(t.texel(1, 0, 1), [0xff, 0xff, 0xff, 0x00]);
         assert!(from_pixels(&[1, 2, 2, 2, 0]).is_err());
         assert!(from_pixels(&[5, 1, 1, 1, 0]).is_err());
+        // Headers that would overflow or ask for gigabytes are refused before anything is allocated.
+        assert!(from_pixels(&[4, i64::MAX / 2, 3, 3, 0]).is_err());
+        assert!(from_pixels(&[1, 4096, 4096, 4096, 0]).is_err());
+        let f = b"NRRD0004\ntype: double\nsizes: 4 100000 100000 100000\nencoding: raw\n\n";
+        assert!(from_nrrd(f, None).is_err());
     }
 
     #[test]
