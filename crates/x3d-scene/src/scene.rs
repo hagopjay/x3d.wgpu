@@ -1099,10 +1099,12 @@ impl Scene {
         self.report.absorb(&child.report, from);
     }
 
-    /// The world-space box around every draw.
+    /// The world-space box around every draw (and volume).
     pub fn bounds(&self) -> Aabb {
         // Layer 0's: other layers have cameras of their own.
-        self.draws.iter().filter(|d| d.layer == 0).map(Draw::world_bounds).fold(Aabb::EMPTY, Aabb::union)
+        let volumes = (self.volumes.iter().filter(|v| v.layer == 0))
+            .map(|v| v.bounds().transformed(&self.nodes[v.node as usize].world));
+        self.draws.iter().filter(|d| d.layer == 0).map(Draw::world_bounds).chain(volumes).fold(Aabb::EMPTY, Aabb::union)
     }
 
     /// The world-space box around every Gaussian splat (centres only), through each cloud's Transform.

@@ -41,6 +41,7 @@ use crate::splats::Splats;
 use crate::textures::{MaterialTextures, TextureCache};
 use crate::timing::{self, GpuTimer, PassTimes};
 use crate::uniforms::{DrawUniform, FrameUniform, GpuLight, MAX_LIGHTS};
+use crate::volume::Volumes;
 
 /// The shader compiled into the binary. `--shader path.wgsl` overrides it.
 pub const BUILTIN_SHADER: &str = include_str!("shaders/scene.wgsl");
@@ -233,6 +234,8 @@ pub struct FrameStats {
     pub instanced: u32,
     /// Particles moved by the compute pass.
     pub particles: u32,
+    /// Volumes ray-marched this frame.
+    pub volumes: u32,
     pub pipeline_switches: u32,
     pub lights: u32,
     /// CPU time to record and submit.
@@ -424,6 +427,7 @@ pub struct Renderer {
     warned_oit: bool,
     particles: Option<Particles>,
     splats: Option<Splats>,
+    volumes: Volumes,
     /// Spatial Glass panels over the scene (HDR path only).
     glass: Option<Glass>,
     gauss: Option<Gauss>,
@@ -646,6 +650,7 @@ impl Renderer {
             timer,
             particles: if budget_particles { Particles::new(&device) } else { None },
             splats: if budget_particles { Splats::new(&device) } else { None },
+            volumes: Volumes::new(&device),
             glass: None,
             gauss: if budget_particles { Gauss::new(&device) } else { None },
             gpu_cull,
@@ -865,6 +870,7 @@ impl Renderer {
         if let Some(s) = &mut self.splats {
             s.set_scene(&self.device, &self.queue, scene);
         }
+        self.volumes.set_scene(&self.device, &self.queue, scene);
         if let Some(g) = &mut self.gauss {
             g.set_scene(&self.device, &self.queue, scene);
         }
@@ -1656,6 +1662,9 @@ impl Renderer {
             p.record(&self.queue, &mut encoder, camera, aspect);
             stats.particles = p.count();
         }
+        self.volumes.prepare(&self.device, if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
+        self.volumes.write(&self.queue, camera, aspect, settings.headlight.unwrap_or(self.scene_headlight));
+        stats.volumes = self.volumes.count() as u32;
         if let Some(s) = &mut self.splats {
             let target = (if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
             s.prepare(&self.device, &self.queue, camera, size, target);
@@ -1788,6 +1797,9 @@ impl Renderer {
             let ids = settings.view == DebugView::ObjectId;
             if let Some(p) = self.particles.as_ref().filter(|_| !ids) {
                 stats.draw_calls += p.draw(&mut pass);
+            }
+            if !ids {
+                stats.draw_calls += self.volumes.draw(&mut pass);
             }
             if let Some(s) = self.splats.as_ref().filter(|_| !ids) {
                 stats.draw_calls += s.draw(&mut pass);
@@ -2172,6 +2184,7 @@ impl Renderer {
         if let Some(s) = &mut self.splats {
             s.follow(scene);
         }
+        self.volumes.advance(scene);
         if let Some(g) = &mut self.gauss {
             g.follow(scene);
         }

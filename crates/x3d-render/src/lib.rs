@@ -53,6 +53,7 @@ pub mod textures;
 pub mod timing;
 pub mod uniforms;
 pub mod validation;
+pub mod volume;
 // 🦀 Conditional compilation: this module only exists with the `window` feature.
 #[cfg(feature = "window")]
 pub mod viewer;

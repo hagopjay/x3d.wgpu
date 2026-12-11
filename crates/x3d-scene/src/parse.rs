@@ -2677,6 +2677,9 @@ impl<'a, 'i> Loader<'a, 'i> {
         tex.label = el.label();
         tex.repeat = [el.field_or("repeatS", false)?, el.field_or("repeatT", false)?, el.field_or("repeatR", false)?];
         if let Some(p) = self.child(el, &["TextureProperties"])? {
+            self.scene
+                .report
+                .approximated("TextureProperties on a 3D texture (boundary modes and magnificationFilter only)");
             for (k, f) in ["boundaryModeS", "boundaryModeT", "boundaryModeR"].iter().enumerate() {
                 if let Some(mode) = p.attribute(*f) {
                     tex.repeat[k] = mode == "REPEAT";
