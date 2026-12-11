@@ -26,6 +26,7 @@
 //! Everything else is counted in [`Report`], never silently dropped.
 
 // 🦀 Module tree: each `mod` is a file in src/. `pub mod` is part of the API.
+pub mod access;
 #[cfg(feature = "ecmascript")]
 pub mod ecmascript;
 pub mod envsense;

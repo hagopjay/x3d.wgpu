@@ -107,7 +107,7 @@ fn a_chaser_fed_every_frame_by_an_interpolator_settles() {
 }
 
 #[test]
-fn array_followers_are_reported_as_not_run() {
+fn array_followers_run() {
     let s = parse_str(&x3d("<CoordinateChaser DEF='C'/><Shape><Box/></Shape>")).unwrap();
-    assert!(s.report.ignored.keys().any(|k| k.starts_with("CoordinateChaser")), "{:?}", s.report.ignored);
+    assert!(!s.report.ignored.keys().any(|k| k.starts_with("CoordinateChaser")), "{:?}", s.report.ignored);
 }

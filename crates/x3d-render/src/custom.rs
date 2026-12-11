@@ -184,8 +184,8 @@ impl From<Value> for Value4 {
                 let (axis, angle) = q.to_axis_angle();
                 Self::F(axis.extend(angle).into())
             }
-            // A shader has no string uniforms.
-            Value::Str(_) => Self::I([0; 4]),
+            // A shader has no string uniforms (and MF values don't fit one).
+            Value::Str(_) | Value::List(_) => Self::I([0; 4]),
         }
     }
 }

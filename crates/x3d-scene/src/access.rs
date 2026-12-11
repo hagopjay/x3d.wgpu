@@ -1,0 +1,158 @@
+//! What a Script sees of another node through an SFNode field: its fields, their X3D types, and
+//! their values now. Writes go back through the cascade like any event (see [`EventCtx::direct`]).
+//!
+//! [`EventCtx::direct`]: crate::runtime::EventCtx::direct
+
+use glam::Vec3;
+
+use crate::runtime::{AnimNode, Behaviour, List, Local, Target, Value};
+use crate::scene::{LightKind, Scene};
+
+/// A field value as a Script reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Field {
+    Value(Value),
+    Text(String),
+    List(List),
+}
+
+/// The fields a Script can read on event-graph node `node`: (name, X3D type).
+pub fn fields_of(nodes: &[AnimNode], node: u32) -> &'static [(&'static str, &'static str)] {
+    match nodes.get(node as usize) {
+        Some(AnimNode::Target(t)) => match t {
+            Target::Transform { .. } => &[
+                ("translation", "SFVec3f"),
+                ("rotation", "SFRotation"),
+                ("scale", "SFVec3f"),
+                ("center", "SFVec3f"),
+                ("scaleOrientation", "SFRotation"),
+            ],
+            Target::Material(_) => &[
+                ("diffuseColor", "SFColor"),
+                ("baseColor", "SFColor"),
+                ("emissiveColor", "SFColor"),
+                ("specularColor", "SFColor"),
+                ("transparency", "SFFloat"),
+                ("shininess", "SFFloat"),
+                ("ambientIntensity", "SFFloat"),
+                ("metallic", "SFFloat"),
+                ("roughness", "SFFloat"),
+            ],
+            Target::Light(_) => &[
+                ("color", "SFColor"),
+                ("intensity", "SFFloat"),
+                ("ambientIntensity", "SFFloat"),
+                ("on", "SFBool"),
+                ("location", "SFVec3f"),
+                ("direction", "SFVec3f"),
+            ],
+            Target::Switch(_) => &[("whichChoice", "SFInt32")],
+            Target::TextureTransform { .. } => {
+                &[("translation", "SFVec2f"), ("scale", "SFVec2f"), ("center", "SFVec2f"), ("rotation", "SFFloat")]
+            }
+            Target::Coordinate(_) => &[("point", "MFVec3f")],
+            Target::Text { .. } => &[("string", "MFString"), ("maxExtent", "SFFloat")],
+            Target::Visible(_) | Target::Shader(_) => &[],
+        },
+        Some(AnimNode::Behaviour(Behaviour::TimeSensor { .. })) => &[
+            ("startTime", "SFTime"),
+            ("stopTime", "SFTime"),
+            ("cycleInterval", "SFTime"),
+            ("loop", "SFBool"),
+            ("enabled", "SFBool"),
+            ("isActive", "SFBool"),
+        ],
+        _ => &[],
+    }
+}
+
+impl Scene {
+    /// Field `field` of event-graph node `node` as it is now (the first instance of a DEF used twice).
+    pub fn read_field(&self, nodes: &[AnimNode], node: u32, field: &str) -> Option<Field> {
+        let v = |x: Value| Some(Field::Value(x));
+        match nodes.get(node as usize)? {
+            AnimNode::Target(t) => match t {
+                Target::Transform { nodes: ids, .. } => {
+                    let Local::Trs(trs) = self.nodes.get(*ids.first()? as usize)?.local else { return None };
+                    match field {
+                        "translation" => v(Value::Vec3(trs.translation)),
+                        "rotation" => v(Value::Rotation(trs.rotation)),
+                        "scale" => v(Value::Vec3(trs.scale)),
+                        "center" => v(Value::Vec3(trs.center)),
+                        "scaleOrientation" => v(Value::Rotation(trs.scale_orientation)),
+                        _ => None,
+                    }
+                }
+                Target::Material(ids) => {
+                    let m = self.materials.get(*ids.first()? as usize)?;
+                    match field {
+                        "diffuseColor" | "baseColor" => v(Value::Vec3(m.diffuse)),
+                        "emissiveColor" => v(Value::Vec3(m.emissive)),
+                        "specularColor" => v(Value::Vec3(m.specular)),
+                        "transparency" => v(Value::Float(m.transparency)),
+                        "shininess" => v(Value::Float(m.shininess)),
+                        "ambientIntensity" => v(Value::Float(m.ambient_intensity)),
+                        "metallic" => v(Value::Float(m.pbr.as_ref()?.metallic)),
+                        "roughness" => v(Value::Float(m.pbr.as_ref()?.roughness)),
+                        _ => None,
+                    }
+                }
+                Target::Light(ids) => {
+                    let l = self.lights.get(*ids.first()? as usize)?;
+                    match field {
+                        "color" => v(Value::Vec3(l.color)),
+                        "intensity" => v(Value::Float(l.intensity)),
+                        "ambientIntensity" => v(Value::Float(l.ambient_intensity)),
+                        "on" => v(Value::Bool(l.on)),
+                        "location" => match l.local {
+                            LightKind::Point { location, .. } | LightKind::Spot { location, .. } => {
+                                v(Value::Vec3(location))
+                            }
+                            LightKind::Directional { .. } => v(Value::Vec3(Vec3::ZERO)),
+                        },
+                        "direction" => match l.local {
+                            LightKind::Directional { direction } | LightKind::Spot { direction, .. } => {
+                                v(Value::Vec3(direction))
+                            }
+                            LightKind::Point { .. } => v(Value::Vec3(Vec3::NEG_Z)),
+                        },
+                        _ => None,
+                    }
+                }
+                Target::Switch(ids) if field == "whichChoice" => {
+                    v(Value::Int(*self.switches.get(*ids.first()? as usize)?))
+                }
+                Target::TextureTransform { fields, .. } => match field {
+                    "translation" => v(Value::Vec2(fields.translation)),
+                    "scale" => v(Value::Vec2(fields.scale)),
+                    "center" => v(Value::Vec2(fields.center)),
+                    "rotation" => v(Value::Float(fields.rotation)),
+                    _ => None,
+                },
+                Target::Coordinate(m) if field == "point" => {
+                    let m = self.morphs.get(*m as usize)?;
+                    let points = if m.points.is_empty() { m.polys.points.clone() } else { m.points.clone() };
+                    Some(Field::List(List::Vec3(points)))
+                }
+                Target::Text { layout, .. } => match field {
+                    "string" => Some(Field::List(List::Str(layout.strings.clone()))),
+                    "maxExtent" => v(Value::Float(layout.max_extent)),
+                    _ => None,
+                },
+                _ => None,
+            },
+            AnimNode::Behaviour(Behaviour::TimeSensor { cycle, looping, start, stop, enabled, active, .. }) => {
+                match field {
+                    "startTime" => v(Value::Time(*start)),
+                    "stopTime" => v(Value::Time(*stop)),
+                    "cycleInterval" => v(Value::Time(*cycle)),
+                    "loop" => v(Value::Bool(*looping)),
+                    "enabled" => v(Value::Bool(*enabled)),
+                    "isActive" => v(Value::Bool(*active)),
+                    _ => None,
+                }
+            }
+            AnimNode::Behaviour(_) => None,
+        }
+    }
+}

@@ -18,7 +18,7 @@
 //! the deformed positions. Cost: whatever the function costs, once per splat per frame.
 
 use x3d_scene::Scene;
-use x3d_scene::runtime::{ScriptHost, Value};
+use x3d_scene::runtime::{EventCtx, ScriptHost, Value};
 use x3d_scene::scene::ScriptField;
 
 /// One deform Script.
@@ -133,9 +133,9 @@ impl ScriptHost for Both<'_> {
         v.extend(self.1.event(node, field, value, now));
         v
     }
-    fn take_pending_with(&mut self, strings: &mut Vec<String>) -> Vec<(u32, String, Value)> {
-        let mut v = self.0.take_pending_with(strings);
-        v.extend(self.1.take_pending_with(strings));
+    fn take_pending_with(&mut self, ctx: &mut EventCtx<'_>) -> Vec<(u32, String, Value)> {
+        let mut v = self.0.take_pending_with(ctx);
+        v.extend(self.1.take_pending_with(ctx));
         v
     }
     fn event_with(
@@ -144,10 +144,10 @@ impl ScriptHost for Both<'_> {
         field: &str,
         value: Value,
         now: f64,
-        strings: &mut Vec<String>,
+        ctx: &mut EventCtx<'_>,
     ) -> Vec<(String, Value)> {
-        let mut v = self.0.event_with(node, field, value, now, strings);
-        v.extend(self.1.event_with(node, field, value, now, strings));
+        let mut v = self.0.event_with(node, field, value, now, ctx);
+        v.extend(self.1.event_with(node, field, value, now, ctx));
         v
     }
 }

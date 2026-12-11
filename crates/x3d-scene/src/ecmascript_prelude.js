@@ -243,6 +243,7 @@ const __x3d_width = {
 // A field value of type `ty` from what the host sends: a number, a boolean, a string or a list of numbers.
 function __x3d_wrap(ty, raw) {
   if (__x3d_sf[ty]) return new __x3d_sf[ty](...(Array.isArray(raw) ? raw : [raw]));
+  if (ty.startsWith("MF") && ty !== "MFNode") return __x3d_wrap_mf(ty, raw);
   switch (ty) {
     case "SFBool": return Boolean(raw);
     case "SFInt32": return Math.trunc(Number(raw)) | 0;
@@ -292,6 +293,11 @@ function __x3d_parse(ty, text) {
 // What a value goes back to the host as.
 function __x3d_flat(ty, v) {
   if (v === null || v === undefined) return null;
+  if (ty.startsWith("MF")) {
+    if (ty === "MFNode" || !Array.isArray(v)) return null;
+    const one = "SF" + ty.slice(2);
+    return Array.from(v, (x) => __x3d_flat(one, x));
+  }
   if (typeof v.__x3d_flat === "function") return v.__x3d_flat();
   if (Array.isArray(v) && __x3d_width[ty]) return v.slice(0, __x3d_width[ty]).map(Number);
   switch (ty) {
@@ -370,3 +376,126 @@ function __x3d_lifecycle(name, time) {
   __x3d_call(name, time);
   return __x3d_collect();
 }
+
+// ---- MF values and other nodes (SFNode fields) ----
+
+const __x3d_norm = (f) => {
+  f = f.startsWith("set_") ? f.slice(4) : f;
+  return f.endsWith("_changed") ? f.slice(0, -8) : f;
+};
+
+// An MF field from the host's flat form: a list of numbers, strings, booleans or number lists.
+function __x3d_wrap_mf(ty, raw) {
+  const Mf = globalThis[ty] ?? Array;
+  const out = new Mf();
+  const one = __x3d_mf_of[ty];
+  for (const item of Array.isArray(raw) ? raw : []) {
+    if (one) out.push(new one(...(Array.isArray(item) ? item : [item])));
+    else if (ty === "MFInt32") out.push(Math.trunc(Number(item)) | 0);
+    else if (ty === "MFBool") out.push(Boolean(item));
+    else if (ty === "MFString") out.push(String(item));
+    else out.push(Number(item));
+  }
+  return out;
+}
+
+// What type a value written to another node's field (whose type we don't know) most likely is.
+function __x3d_guess(v) {
+  if (typeof v === "boolean") return "SFBool";
+  if (typeof v === "number") return Number.isInteger(v) ? "SFInt32" : "SFFloat";
+  if (typeof v === "string") return "SFString";
+  if (v && v.constructor && /^[SM]F/.test(v.constructor.name)) return v.constructor.name;
+  if (Array.isArray(v)) {
+    if (v.every((x) => typeof x === "string")) return "MFString";
+    if (v.length > 0 && v[0] instanceof SFVec3f) return "MFVec3f";
+    return "MFFloat";
+  }
+  return "";
+}
+
+const __x3d_state = {}; // anim id → { field: flat value }, refreshed before each call
+let __x3d_direct = []; // [id, field, type, value] written this call
+let __x3d_reads = []; // [id, field, type, value, key] read this call (for in-place changes)
+let __x3d_locals = []; // per-node caches to clear after the call
+
+function __x3d_snapshot(json) {
+  const o = JSON.parse(json);
+  for (const k of Object.keys(o)) __x3d_state[k] = o[k];
+}
+
+// desc: { id (-1: no events), def, type, fields: { name: type }, kids: { field: [isMF, [desc…]] } }
+function __x3d_make_node(desc) {
+  if (desc === null) return null;
+  const kids = {};
+  for (const [f, [mf, list]] of Object.entries(desc.kids)) {
+    const nodes = list.map(__x3d_make_node);
+    kids[f] = mf ? MFNode.from(nodes) : (nodes[0] ?? null);
+  }
+  const local = {};
+  __x3d_locals.push(local);
+  const base = {
+    getNodeName: () => desc.def,
+    getNodeTypeName: () => desc.type,
+    getTypeName: () => desc.type,
+    toString: () => desc.type + (desc.def ? " " + desc.def : ""),
+  };
+  return new Proxy(base, {
+    get(t, p) {
+      if (typeof p !== "string" || p in t) return t[p];
+      if (p in kids) return kids[p];
+      const name = __x3d_norm(p);
+      if (name in kids) return kids[name];
+      if (name in local) return local[name];
+      const ty = desc.fields[name];
+      if (ty === undefined || desc.id < 0) return undefined;
+      const raw = (__x3d_state[desc.id] || {})[name];
+      if (raw === undefined) return undefined;
+      const v = ty.startsWith("MF") ? __x3d_wrap_mf(ty, raw) : __x3d_wrap(ty, raw);
+      __x3d_reads.push([desc.id, name, ty, v, __x3d_key({ ty, value: v })]);
+      local[name] = v;
+      return v;
+    },
+    set(t, p, v) {
+      if (typeof p !== "string") return false;
+      const name = __x3d_norm(p);
+      if (name in kids) return true; // replacing children is not supported
+      const ty = desc.fields[name] ?? __x3d_guess(v);
+      local[name] = v;
+      if (desc.id >= 0 && ty) __x3d_direct.push([desc.id, name, ty, v]);
+      return true;
+    },
+  });
+}
+
+function __x3d_node_field(name, json) {
+  const descs = JSON.parse(json);
+  const f = __x3d_fields[name];
+  const nodes = descs.map(__x3d_make_node);
+  const value = f && f.ty === "MFNode" ? MFNode.from(nodes) : (nodes[0] ?? null);
+  if (f) f.value = value;
+  else globalThis[name] = value;
+}
+
+// Writes to other nodes this call, flattened: [id, field, type, flat value, …]. Values read and then
+// changed in place (`node.translation.x = 1`) count as written.
+function __x3d_direct_take() {
+  const out = [];
+  const written = new Set();
+  for (const [id, name, ty, v] of __x3d_direct) {
+    const flat = __x3d_flat(ty, v);
+    if (flat !== null) { out.push(id, name, ty, flat); written.add(id + "." + name); }
+  }
+  for (const [id, name, ty, v, key] of __x3d_reads) {
+    if (written.has(id + "." + name)) continue;
+    if (__x3d_key({ ty, value: v }) !== key) {
+      const flat = __x3d_flat(ty, v);
+      if (flat !== null) { out.push(id, name, ty, flat); written.add(id + "." + name); }
+    }
+  }
+  __x3d_direct = [];
+  __x3d_reads = [];
+  for (const l of __x3d_locals) for (const k of Object.keys(l)) delete l[k];
+  return out;
+}
+
+function __x3d_json(text) { return JSON.parse(text); }

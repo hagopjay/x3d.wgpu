@@ -16,7 +16,10 @@ env:
 jobs:
   # Software Vulkan (lavapipe) on a stock runner: every GPU test really runs.
   lavapipe:
-    runs-on: ubuntu-latest
+    # Pinned: the goldens were blessed on Ubuntu 24.04's lavapipe (Mesa 25.2, LLVM 20; see
+    # crates/x3d-render/tests/golden/SOURCE.txt). ubuntu-latest moved to 26.04 (Mesa 26.2, LLVM 22),
+    # whose texture filtering rounds differently, and failed textured goldens by a few levels.
+    runs-on: ubuntu-24.04
     env:
       # Vulkan Validation Layer is mandatory: a missing layer or any
       # unexpected VVL error fails the job (docs/VVL.md).
@@ -131,7 +134,7 @@ jobs:
 
   # The browser build must keep compiling (WebAssembly, WebGPU + WebGL2).
   wasm:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -170,7 +173,7 @@ jobs:
   # cargo-fuzz: the X3D loader + animation runtime, and the GLSL → naga path
   # (shader text is untrusted). 60 s each on push, 15 min each weekly.
   fuzz:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       RUSTC_BOOTSTRAP: "1"   # cargo-fuzz's flags on the stable toolchain
     steps:

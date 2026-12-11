@@ -15,8 +15,8 @@
 //! orientations along the shortest arc. `set_value` jumps: the output becomes the value at once,
 //! the destination too, and the transition stops.
 //!
-//! The four MF followers (CoordinateChaser/Damper, TexCoordChaser2D/Damper2D) send whole arrays,
-//! which an event [`crate::runtime::Value`] cannot carry; the loader reports them as not run.
+//! The four MF followers (CoordinateChaser/Damper, TexCoordChaser2D/Damper2D) follow every point of an
+//! array at once ([`MfFollower`]): one follower per point, the array sent whole ([`crate::runtime::List`]).
 
 use glam::{Quat, Vec2, Vec3, Vec4};
 
@@ -311,6 +311,108 @@ impl Follower {
     }
 }
 
+/// An MF follower: one [`Follower`] per point. A destination with a different number of points starts
+/// the new points where they are going.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MfFollower {
+    /// How a new point starts (value and destination are replaced at once).
+    pub template: Follower,
+    pub points: Vec<Follower>,
+    pub active: bool,
+}
+
+impl MfFollower {
+    pub fn new(template: Follower, value: &[Fv], destination: &[Fv], now: f64) -> Self {
+        let mut points: Vec<Follower> = value.iter().map(|&v| template.jumped(v, now)).collect();
+        for (i, &d) in destination.iter().enumerate() {
+            match points.get_mut(i) {
+                Some(p) => {
+                    p.receive("destination", d.to_value(template.kind), now);
+                }
+                None => points.push(template.jumped(d, now)),
+            }
+        }
+        points.truncate(destination.len().max(value.len()));
+        let active = points.iter().any(|p| p.active);
+        Self { template, points, active }
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.template.kind
+    }
+
+    /// An array arrives on `field`; returns (the array to send now, the new `isActive` if it changed).
+    pub fn receive(&mut self, field: &str, items: &[Fv], now: f64) -> (Option<Vec<Fv>>, Option<bool>) {
+        let kind = self.kind();
+        let mut send = false;
+        match field {
+            "destination" => {
+                self.points.truncate(items.len());
+                for (i, &x) in items.iter().enumerate() {
+                    match self.points.get_mut(i) {
+                        Some(p) => {
+                            send |= p.receive("destination", x.to_value(kind), now).iter().any(|e| e.0 == "value");
+                        }
+                        None => {
+                            self.points.push(self.template.jumped(x, now));
+                            send = true;
+                        }
+                    }
+                }
+            }
+            "value" => {
+                self.points = items.iter().map(|&x| self.template.jumped(x, now)).collect();
+                send = true;
+            }
+            _ => return (None, None),
+        }
+        let active = self.points.iter().any(|p| p.active);
+        let changed = (active != self.active).then_some(active);
+        self.active = active;
+        (send.then(|| self.values()), changed)
+    }
+
+    /// One frame: (the array, if any point moved; `isActive` FALSE when the last point arrived).
+    pub fn tick(&mut self, now: f64) -> (Option<Vec<Fv>>, Option<bool>) {
+        if !self.active {
+            return (None, None);
+        }
+        for p in &mut self.points {
+            p.tick(now);
+        }
+        let active = self.points.iter().any(|p| p.active);
+        self.active = active;
+        (Some(self.values()), (!active).then_some(false))
+    }
+
+    pub fn values(&self) -> Vec<Fv> {
+        self.points.iter().map(|p| p.value).collect()
+    }
+}
+
+impl Follower {
+    /// A copy of this follower standing still at `x`.
+    fn jumped(&self, x: Fv, now: f64) -> Follower {
+        let mut f = self.clone();
+        f.receive("value", x.to_value(self.kind), now);
+        if let Motion::Damper { last, .. } = &mut f.motion {
+            *last = now;
+        }
+        f
+    }
+}
+
+/// The MF followers: (name, point kind, damper).
+pub fn mf_kind_of(name: &str) -> Option<(Kind, bool)> {
+    Some(match name {
+        "CoordinateChaser" => (Kind::Vec3, false),
+        "CoordinateDamper" => (Kind::Vec3, true),
+        "TexCoordChaser2D" => (Kind::Vec2, false),
+        "TexCoordDamper2D" => (Kind::Vec2, true),
+        _ => return None,
+    })
+}
+
 /// X3D's `tolerance = -1` means "the browser picks": a thousandth, in the value's units (radians for rotations).
 fn tolerance_or_default(t: f32, _kind: Kind) -> f32 {
     if t < 0.0 { 1e-3 } else { t }
@@ -333,8 +435,12 @@ pub fn kind_of(name: &str) -> Option<(Kind, bool)> {
     })
 }
 
-/// The ten followers the runtime runs.
+/// The fourteen followers the runtime runs.
 pub const FOLLOWERS: &[&str] = &[
+    "CoordinateChaser",
+    "CoordinateDamper",
+    "TexCoordChaser2D",
+    "TexCoordDamper2D",
     "ScalarChaser",
     "ScalarDamper",
     "PositionChaser",
