@@ -836,6 +836,39 @@ fn shade(in: VsOut, front: bool) -> vec4f {
     // TextureProjectors tint what they reach (display values, as `rgb` is here).
     rgb *= projected(in.world_pos, n);
 
+    // FillProperties (19775-1 12.4.3): hatch lines in screen space, over the fill or instead of it.
+    // light_mask.w bits 8–10: the style (0 none), bit 11: not filled, bits 12–29: the hatch colour (6-6-6).
+    let fill = draw.light_mask.w >> 8u;
+    if fill != 0u {
+        let style = fill & 7u;
+        let gap = 8.0 * max(frame.viewport.z, 1.0);
+        let p = in.clip.xy / gap;
+        // Distance (in gaps) to the nearest line of a family, for each family a style can use.
+        let near = vec4f(
+            abs(fract(p.y + 0.5) - 0.5),               // horizontal
+            abs(fract(p.x + 0.5) - 0.5),               // vertical
+            abs(fract((p.x + p.y) * 0.7071 + 0.5) - 0.5), // positive slope (y runs down the screen)
+            abs(fract((p.x - p.y) * 0.7071 + 0.5) - 0.5), // negative slope
+        );
+        let w = 0.75 / gap;  // a line 1.5 px wide
+        var on = false;
+        switch style {
+            case 1u: { on = near.x < w; }
+            case 2u: { on = near.y < w; }
+            case 3u: { on = near.z < w; }
+            case 4u: { on = near.w < w; }
+            case 5u: { on = near.x < w || near.y < w; }
+            case 6u: { on = near.z < w || near.w < w; }
+            default: {}
+        }
+        if on {
+            let c = fill >> 4u;
+            rgb = vec3f(f32(c & 63u), f32((c >> 6u) & 63u), f32((c >> 12u) & 63u)) / 63.0;
+        } else if (fill & 8u) != 0u {
+            discard;
+        }
+    }
+
     // A layer is drawn only inside its Viewport.
     if draw.light_mask.z != 0u {
         let r = layer_cam().rect;

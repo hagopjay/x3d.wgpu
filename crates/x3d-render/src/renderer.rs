@@ -342,6 +342,8 @@ struct DrawItem {
     model: glam::Mat4,
     /// A ComposedShader: (program, slot in its uniform buffer).
     custom: Option<(usize, u32)>,
+    /// Its own vertex inputs (vertex buffer 1): an index into `Renderer::attribute_buffers`.
+    attributes: Option<usize>,
 }
 
 /// Every distinct pipeline we might need.
@@ -467,6 +469,9 @@ pub struct Renderer {
     /// Compiled ComposedShaders, and which (shader, sprites) each one is.
     programs: Vec<Program>,
     program_of: HashMap<(u32, bool), Option<usize>>,
+    /// Vertex buffer 1 of ComposedShader draws whose shaders read their own inputs, per (mesh, program).
+    attribute_buffers: Vec<wgpu::Buffer>,
+    attribute_of: HashMap<(usize, usize), usize>,
     shader_sources: Vec<ShaderSource>,
     shader_fields: Vec<Value>,
     lights: Vec<Light>,
@@ -689,6 +694,8 @@ impl Renderer {
             switches: Vec::new(),
             programs: Vec::new(),
             program_of: HashMap::new(),
+            attribute_buffers: Vec::new(),
+            attribute_of: HashMap::new(),
             shader_sources: Vec::new(),
             shader_fields: Vec::new(),
             lights: Vec::new(),
@@ -760,6 +767,8 @@ impl Renderer {
         self.guards = vec![Arc::from([])];
         self.programs.clear();
         self.program_of.clear();
+        self.attribute_buffers.clear();
+        self.attribute_of.clear();
         self.shader_sources.clone_from(&scene.shaders);
         self.shader_fields.clone_from(&scene.shader_fields);
         self.bounds = scene.bounds();
@@ -852,6 +861,22 @@ impl Renderer {
                 slots[program] += 1;
                 Some((program, slots[program] - 1))
             });
+            // FloatVertexAttribute & co.: packed for this program's inputs, once per (mesh, program).
+            let attributes = custom.and_then(|(program, _)| {
+                let wanted = &self.programs[program].attributes;
+                if wanted.is_empty() {
+                    return None;
+                }
+                Some(*self.attribute_of.entry((mesh_index, program)).or_insert_with(|| {
+                    let data = custom::attribute_data(wanted, mesh);
+                    self.attribute_buffers.push(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("ComposedShader attributes"),
+                        contents: bytemuck::cast_slice(&data),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    }));
+                    self.attribute_buffers.len() - 1
+                }))
+            });
             let lod = intern_lod(&mut self.lods, &draw.lod);
             let guard = intern_guard(&mut self.guards, &draw.switches);
             self.draws.push(DrawItem {
@@ -875,6 +900,7 @@ impl Renderer {
                 index: self.draws.len(),
                 model: draw.transform,
                 custom,
+                attributes,
             });
         }
         if let Some(p) = &mut self.particles {
@@ -1078,7 +1104,9 @@ impl Renderer {
             uniform.line[1] = (draw.label + 1) as f32; // the ObjectId view's colour (exact below 2^24)
             uniform.light_mask[1] = item.clip_mask;
             uniform.light_mask[2] = item.layer;
-            uniform.light_mask[3] = item.projector_mask & crate::uniforms::draw_bits::PROJECTORS;
+            // Projector bits; the FillProperties bits above them come from the material.
+            uniform.light_mask[3] = (uniform.light_mask[3] & !crate::uniforms::draw_bits::PROJECTORS)
+                | (item.projector_mask & crate::uniforms::draw_bits::PROJECTORS);
             bytes[at..at + size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&uniform));
             // X_ITE's rule: blended if the material is transparent, the base
             // texture has alpha, or the colours come from a ColorRGBA node.
@@ -2134,6 +2162,9 @@ impl Renderer {
                     stats.pipeline_switches += 1;
                 }
                 pass.set_bind_group(0, &program.bind_group, &[slot * program.stride]);
+                if let Some(a) = item.attributes {
+                    pass.set_vertex_buffer(1, self.attribute_buffers[a].slice(..));
+                }
                 match &self.meshes[item.mesh] {
                     GpuMesh::Triangles { vertices, indices, index_count, .. } => {
                         pass.set_vertex_buffer(0, vertices.slice(..));
@@ -2316,6 +2347,7 @@ fn same_mesh(a: &Mesh, b: &Mesh) -> bool {
         && a.solid == b.solid
         && a.indices == b.indices
         && bytemuck::cast_slice::<_, u8>(&a.vertices) == bytemuck::cast_slice::<_, u8>(&b.vertices)
+        && a.attributes == b.attributes
 }
 
 fn upload(device: &wgpu::Device, mesh: &Mesh) -> GpuMesh {

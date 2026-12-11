@@ -444,6 +444,11 @@ struct Loader<'a, 'i> {
     /// HAnimDisplacer → (skin, displacer) in `Scene::skins`; HAnimMotion → `Scene::motions`.
     displacer_ids: HashMap<NodeId, (u32, u32)>,
     motion_ids: HashMap<NodeId, u32>,
+    /// FontLibrary fonts, loaded the first time a FontStyle names a family that is not built in.
+    fonts: Option<Vec<crate::text::LoadedFont>>,
+    font_libraries: Vec<Node<'a, 'i>>,
+    /// HAnimPose → its index in `Scene::poses`.
+    pose_ids: HashMap<NodeId, u32>,
     /// DEF names some pick sensor lists in its `pickTarget`, and the draws each such node became.
     pick_targets: HashSet<&'a str>,
     pick_draws: HashMap<NodeId, Vec<u32>>,
@@ -524,6 +529,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             humanoids: Vec::new(),
             displacer_ids: HashMap::new(),
             motion_ids: HashMap::new(),
+            pose_ids: HashMap::new(),
+            fonts: None,
+            font_libraries: doc.descendants().filter(|n| n.has_tag_name("FontLibrary")).collect(),
             pick_targets: doc
                 .descendants()
                 .filter(|n| n.attribute("containerField") == Some("pickTarget"))
@@ -729,6 +737,18 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
             "Layer" | "LayoutLayer" => self.layer_contents(n, world, depth),
             "LayoutGroup" => self.layout_group(n, world, depth),
+            // X3D 4 Layout component: children in pixels, facing the screen (the same node ScreenFontStyle
+            // text uses, one unit = one pixel), kept up to date by `Scene::set_viewport` / `set_viewer`.
+            "ScreenGroup" => {
+                let points = 1.0 / crate::layering::PIXELS_PER_POINT;
+                let id = self.scene.nodes.len() as u32;
+                let local = Local::Screen { points, layer: self.layer, matrix: Mat4::IDENTITY };
+                self.scene.nodes.push(TransformNode { parent: Some(self.node()), local, world });
+                self.node_stack.push(id);
+                let result = self.children(n, world, depth);
+                self.node_stack.pop();
+                result
+            }
             // Read by its Layer or LayoutGroup.
             "Viewport" | "Layout" => Ok(()),
             "PickableGroup" => {
@@ -748,9 +768,11 @@ impl<'a, 'i> Loader<'a, 'i> {
             "HAnimJoint" | "HAnimSite" => self.hanim_joint(n, world, depth),
             "HAnimSegment" => self.hanim_segment(n, world, depth),
             // Read by their joint, segment or humanoid.
-            "HAnimDisplacer" | "HAnimMotion" => Ok(()),
+            "HAnimDisplacer" | "HAnimMotion" | "HAnimPose" => Ok(()),
             // Its geometry is drawn by the Shapes that hold it; `tessellationScale` is a hint, not applied.
             "NurbsSet" => Ok(()),
+            // Read when a FontStyle names its family (`library_font`).
+            "FontLibrary" => Ok(()),
             // A node of the transform tree whose turn follows the viewer (`Scene::face_billboards`).
             "Billboard" => {
                 let axis = n.field_or("axisOfRotation", Vec3::Y)?;
@@ -1231,7 +1253,10 @@ impl<'a, 'i> Loader<'a, 'i> {
                 parts(g.field_or("side", true)?, false, g.field_or("bottom", true)?),
                 segments,
             ),
-            "IndexedFaceSet" => self.indexed_face_set(g)?.tessellate(),
+            "IndexedFaceSet" => {
+                let polys = self.indexed_face_set(g)?;
+                self.polygon_mesh(g, &polys)?
+            }
             "TriangleSet"
             | "IndexedTriangleSet"
             | "TriangleFanSet"
@@ -1239,8 +1264,14 @@ impl<'a, 'i> Loader<'a, 'i> {
             | "TriangleStripSet"
             | "IndexedTriangleStripSet"
             | "QuadSet"
-            | "IndexedQuadSet" => self.triangle_family(g)?.tessellate(),
-            "ElevationGrid" => self.elevation_grid(g)?.tessellate(),
+            | "IndexedQuadSet" => {
+                let polys = self.triangle_family(g)?;
+                self.polygon_mesh(g, &polys)?
+            }
+            "ElevationGrid" => {
+                let polys = self.elevation_grid(g)?;
+                self.polygon_mesh(g, &polys)?
+            }
             "GeoElevationGrid" => self.geo_elevation_grid(g)?.tessellate(),
             "Extrusion" => self.extrusion(g)?.tessellate(),
             "IndexedLineSet" | "LineSet" => self.lines(g)?,
@@ -1275,6 +1306,10 @@ impl<'a, 'i> Loader<'a, 'i> {
                 let colors = self.colors(g)?;
                 geometry::point_set(&points, colors.as_deref())
             }
+            "InlineGeometry" => match self.inline_geometry(g)? {
+                Some(mesh) => mesh,
+                None => return Ok(None),
+            },
             other => {
                 self.scene.report.unsupported(other);
                 return Ok(None);
@@ -1282,12 +1317,126 @@ impl<'a, 'i> Loader<'a, 'i> {
         };
         if mesh.topology == Topology::Triangles {
             // Geometry2D's filled shapes and Text are two-sided unless told otherwise.
-            let two_d = g.name().ends_with("2D") || g.name() == "Text";
+            // So is InlineGeometry (X3D 4.1: its `solid` defaults to FALSE).
+            let two_d = g.name().ends_with("2D") || matches!(g.name(), "Text" | "InlineGeometry");
             mesh.solid = g.field_or("solid", !two_d)?;
         }
         mesh.rgba_colors = self.child(g, &["ColorRGBA"])?.is_some();
+        if self.child(g, &["Tangent"])?.is_some() {
+            // Normal maps turn by a tangent frame the shader builds from screen-space derivatives (no vertex
+            // tangents needed), so the given tangents are read past.
+            self.scene.report.approximated("Tangent (the normal map's frame comes from screen derivatives)");
+        }
         mesh.label = g.label();
         Ok(Some(mesh))
+    }
+
+    /// Polygons → a mesh. With `attrib` children (FloatVertexAttribute, Matrix3VertexAttribute,
+    /// Matrix4VertexAttribute) the mesh keeps one vertex per face corner, so each vertex knows its coordinate and
+    /// takes that coordinate's attribute values (indexed like the points, as X3D says).
+    fn polygon_mesh(&mut self, g: Node<'a, 'i>, polys: &Polygons) -> Result<Mesh> {
+        let mut attribs = Vec::new();
+        for c in elements(g) {
+            let c = self.resolve(c)?;
+            let (per_point, default) = match c.name() {
+                "FloatVertexAttribute" => (0, 4),
+                "Matrix3VertexAttribute" => (9, 9),
+                "Matrix4VertexAttribute" => (16, 16),
+                _ => continue,
+            };
+            let components = if per_point == 0 {
+                let n: i32 = c.field_or("numComponents", default)?;
+                if !(1..=4).contains(&n) {
+                    self.scene.report.warn(format!("{}: numComponents {n} is not 1 to 4; clamped", c.label()));
+                }
+                n.clamp(1, 4) as u32
+            } else {
+                per_point
+            };
+            let name = c.attribute("name").unwrap_or_default().trim().to_owned();
+            if name.is_empty() {
+                self.scene.report.warn(format!("{}: no name, so no shader can read it", c.label()));
+                continue;
+            }
+            let values: Vec<f32> = c.field_or("value", Vec::new())?;
+            attribs.push((name, components, values));
+        }
+        if attribs.is_empty() {
+            return Ok(polys.tessellate());
+        }
+        let mut mesh = polys.tessellate_unwelded();
+        let corners: Vec<u32> = polys.faces.iter().filter(|f| f.len() >= 3).flatten().copied().collect();
+        debug_assert_eq!(corners.len(), mesh.vertices.len());
+        for (name, components, values) in attribs {
+            let k = components as usize;
+            let points = values.len() / k;
+            if points < polys.points.len() {
+                self.scene.report.warn(format!(
+                    "{}: attribute `{name}` has {points} values for {} coordinates; the missing ones are 0",
+                    g.label(),
+                    polys.points.len()
+                ));
+            }
+            let mut out = Vec::with_capacity(corners.len() * k);
+            for &c in &corners {
+                let at = c as usize * k;
+                match values.get(at..at + k) {
+                    Some(v) => out.extend_from_slice(v),
+                    None => out.extend(std::iter::repeat_n(0.0, k)),
+                }
+            }
+            mesh.attributes.push(crate::scene::VertexAttribute { name, components, values: out });
+        }
+        Ok(mesh)
+    }
+
+    /// InlineGeometry (X3D 4.1): a mesh file (STL, PLY or OBJ; [`crate::meshfile`]) as this shape's geometry.
+    /// `load='false'` draws nothing; `smooth` picks smooth or faceted normals where the file has none;
+    /// `autoRefresh` is not run (a still).
+    fn inline_geometry(&mut self, g: Node<'a, 'i>) -> Result<Option<Mesh>> {
+        use crate::meshfile::{Format, read};
+        if !g.field_or("load", true)? {
+            return Ok(None);
+        }
+        let urls: Vec<String> = g.field_or("url", Vec::new())?;
+        let mut tried = Vec::new();
+        for url in &urls {
+            let shown = if url.starts_with("data:") { "a data: url" } else { url.as_str() };
+            let bytes = if let Some(b) = data_url_bytes(url) {
+                b
+            } else if url.contains("://") {
+                tried.push(format!("{shown} (not fetched)"));
+                continue;
+            } else if let Some(dir) = self.dir {
+                match std::fs::read(dir.join(url)) {
+                    Ok(b) => b,
+                    Err(_) => {
+                        tried.push(format!("{shown} (no file)"));
+                        continue;
+                    }
+                }
+            } else {
+                tried.push(format!("{shown} (no folder)"));
+                continue;
+            };
+            let Some(format) = Format::sniff(&bytes, url) else {
+                tried.push(format!("{shown} (not STL, PLY or OBJ)"));
+                continue;
+            };
+            match read(&bytes, format) {
+                Ok(mut polys) => {
+                    if !g.field_or("smooth", true)? {
+                        polys.crease_angle = 0.0;
+                    }
+                    let mut mesh = polys.tessellate();
+                    mesh.has_colors = !matches!(polys.colors, geometry::Binding::None);
+                    return Ok(Some(mesh));
+                }
+                Err(e) => tried.push(format!("{shown} ({e})")),
+            }
+        }
+        self.scene.report.warn(format!("{}: no mesh read from {tried:?}", g.label()));
+        Ok(None)
     }
 
     // --- Picking (picking.rs) ---------------------------------------------------
@@ -1312,14 +1461,35 @@ impl<'a, 'i> Loader<'a, 'i> {
                 PickShape::Segments(mesh.indices.chunks_exact(2).map(|s| (p(s[0]), p(s[1]))).collect())
             }
             ("PointPickSensor", "PointSet") => PickShape::Points(self.points(g).ok()?),
-            ("PrimitivePickSensor", "Box") => PickShape::Box(g.field_or("size", Vec3::splat(2.0)).ok()? * 0.5),
-            ("PrimitivePickSensor", "Sphere") => PickShape::Sphere(g.field_or("radius", 1.0).ok()?),
-            ("PrimitivePickSensor", "Cylinder") => {
+            ("PrimitivePickSensor" | "VolumePickSensor", "Box") => {
+                PickShape::Box(g.field_or("size", Vec3::splat(2.0)).ok()? * 0.5)
+            }
+            ("PrimitivePickSensor" | "VolumePickSensor", "Sphere") => {
+                PickShape::Sphere(g.field_or("radius", 1.0).ok()?)
+            }
+            ("PrimitivePickSensor" | "VolumePickSensor", "Cylinder") => {
                 PickShape::Cylinder { radius: g.field_or("radius", 1.0).ok()?, height: g.field_or("height", 2.0).ok()? }
             }
-            ("PrimitivePickSensor", "Cone") => PickShape::Cone {
+            ("PrimitivePickSensor" | "VolumePickSensor", "Cone") => PickShape::Cone {
                 radius: g.field_or("bottomRadius", 1.0).ok()?,
                 height: g.field_or("height", 2.0).ok()?,
+            },
+            // Any other closed geometry: its triangles, in the sensor's space.
+            ("VolumePickSensor", _) => match self.build_geometry(g).ok().flatten() {
+                Some(mesh) if mesh.topology == Topology::Triangles && !mesh.indices.is_empty() => {
+                    let p = |i: u32| Vec3::from(mesh.vertices[i as usize].position);
+                    let triangles: Vec<[Vec3; 3]> =
+                        mesh.indices.chunks_exact(3).map(|t| [p(t[0]), p(t[1]), p(t[2])]).collect();
+                    PickShape::Volume { triangles, bounds: mesh.bounds }
+                }
+                _ => {
+                    self.scene.report.warn(format!(
+                        "{}: its {} encloses no volume; it picks nothing",
+                        n.label(),
+                        g.name()
+                    ));
+                    PickShape::Points(Vec::new())
+                }
             },
             (sensor, other) => {
                 self.scene.report.warn(format!("{}: a {sensor} cannot pick with a {other}", n.label()));
@@ -1496,6 +1666,47 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
             self.motion_ids.insert(m.id(), self.scene.motions.len() as u32);
             self.scene.motions.push(motion);
+        }
+
+        // HAnimPoses (X3D 4.1): their joints name the humanoid's, with the values to give them.
+        let poses: Vec<_> =
+            elements(n).filter_map(|c| self.resolve(c).ok()).filter(|c| c.has_tag_name("HAnimPose")).collect();
+        for p in poses {
+            let mut targets = Vec::new();
+            for j in elements(p).filter(|c| c.has_tag_name("HAnimJoint")) {
+                let name = j.attribute("name").or(j.attribute("DEF")).unwrap_or_default();
+                let Some(&node) = by_name.get(&key(name)) else {
+                    self.scene.report.warn(format!("{}: no joint named '{name}' in the humanoid", p.label()));
+                    continue;
+                };
+                if j.attribute("center").is_some() {
+                    self.scene.report.approximated("HAnimPose joint center (the skeleton's centres are kept)");
+                }
+                let values = (
+                    j.field_or("rotation", Quat::IDENTITY)?,
+                    j.field_or("scale", Vec3::ONE)?,
+                    j.field_or("translation", Vec3::ZERO)?,
+                );
+                targets.push((node, values));
+            }
+            let rest = targets
+                .iter()
+                .map(|&(node, v)| match self.scene.nodes[node as usize].local {
+                    Local::Trs(t) => (t.rotation, t.scale, t.translation),
+                    _ => v,
+                })
+                .collect();
+            self.pose_ids.insert(p.id(), self.scene.poses.len() as u32);
+            self.scene.poses.push(crate::hanim::Pose {
+                targets,
+                rest,
+                all_joints: joints.iter().map(|&(_, node, _)| node).collect(),
+                enabled: p.field_or("enabled", true)?,
+                duration: p.field_or("transitionDuration", 0.0f64)?.max(0.0),
+                pending: None,
+                running: None,
+                active: false,
+            });
         }
         Ok(())
     }
@@ -1730,6 +1941,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             // SFString: bare in XML (`style='BOLD'`), sometimes quoted.
             let st = fs.attribute("style").unwrap_or("PLAIN").trim().trim_matches('"').to_owned();
             style = style.with_names(&family, &st, &justify);
+            style.font = self.library_font(&family);
         }
         Ok(TextLayout {
             strings: g.field_or("string", Vec::new())?,
@@ -1737,6 +1949,56 @@ impl<'a, 'i> Loader<'a, 'i> {
             max_extent: g.field_or("maxExtent", 0.0f32)?,
             style,
         })
+    }
+
+    /// The FontLibrary font (X3D 4.1) FontStyle.family names, if the first family it names that anyone has
+    /// is in a library rather than built in. Libraries anywhere in the file count; each loads once.
+    fn library_font(&mut self, family: &[String]) -> Option<crate::text::LoadedFont> {
+        if self.fonts.is_none() {
+            let libs = self.font_libraries.clone();
+            let mut fonts = Vec::new();
+            for lib in libs {
+                if !lib.field_or("load", true).unwrap_or(true) {
+                    continue;
+                }
+                let alias = lib.attribute("family").unwrap_or("").trim().trim_matches('"').to_owned();
+                let urls: Vec<String> = lib.field_or("url", Vec::new()).unwrap_or_default();
+                let mut tried = Vec::new();
+                let mut found = None;
+                for url in &urls {
+                    let shown = if url.starts_with("data:") { "a data: url" } else { url.as_str() };
+                    let bytes = match (data_url_bytes(url), self.dir) {
+                        (Some(b), _) => Some(b),
+                        (None, Some(dir)) if !url.contains("://") => std::fs::read(dir.join(url)).ok(),
+                        _ => None,
+                    };
+                    match bytes.map(|b| crate::text::LoadedFont::new(b, &alias)) {
+                        Some(Ok(f)) => {
+                            found = Some(f);
+                            break;
+                        }
+                        Some(Err(e)) => tried.push(format!("{shown} ({e})")),
+                        None => tried.push(format!("{shown} (not read)")),
+                    }
+                }
+                match found {
+                    Some(f) => fonts.push(f),
+                    None => self.scene.report.warn(format!("{}: no font loaded from {tried:?}", lib.label())),
+                }
+            }
+            self.fonts = Some(fonts);
+        }
+        let fonts = self.fonts.as_ref()?;
+        for name in family {
+            let name = name.trim();
+            if matches!(name.to_ascii_uppercase().as_str(), "SERIF" | "SANS" | "TYPEWRITER") {
+                return None;
+            }
+            if let Some(f) = fonts.iter().find(|f| f.family.eq_ignore_ascii_case(name)) {
+                return Some(f.clone());
+            }
+        }
+        None
     }
 
     fn points(&self, g: Node<'a, 'i>) -> Result<Vec<Vec3>> {
@@ -2473,6 +2735,25 @@ impl<'a, 'i> Loader<'a, 'i> {
                 self.scene.report.unsupported(&s);
             }
         }
+        // FillProperties: polygons only (lines and points ignore it, as X3D says).
+        if let Some(f) = self.child(app, &["FillProperties"])? {
+            if !lines_or_points {
+                let style = crate::scene::FillStyle {
+                    filled: f.field_or("filled", true)?,
+                    hatched: f.field_or("hatched", true)?,
+                    hatch_color: f.field_or("hatchColor", Vec3::ONE)?,
+                    hatch_style: f.field_or("hatchStyle", 1i32)?.clamp(0, 255) as u8,
+                };
+                if style.hatched && !(1..=6).contains(&style.hatch_style) {
+                    self.scene.report.approximated(&format!(
+                        "FillProperties hatchStyle {} (only the ISO 9973 styles 1 to 6; none drawn)",
+                        style.hatch_style
+                    ));
+                }
+                // The X3D defaults (filled, hatched with style 1) are worth keeping: they draw hatching.
+                out.fill = Some(style);
+            }
+        }
         // Line width / point size (X3D: a multiple of the 1 px nominal size).
         if let Some(p) = self.child(app, &["LineProperties", "PointProperties"])? {
             let (field, applied) = match p.name() {
@@ -2716,6 +2997,49 @@ impl<'a, 'i> Loader<'a, 'i> {
 
     /// An ImageTexture → a file on disk.
     fn texture(&mut self, el: Node<'a, 'i>) -> Result<Option<TextureRef>> {
+        let mut t = self.texture_source(el)?;
+        if let Some(t) = &mut t {
+            self.texture_properties(el, t)?;
+        }
+        Ok(t)
+    }
+
+    /// A 2D texture's TextureProperties (19775-1 18.4.9): `boundaryModeS/T` replace repeatS/T and
+    /// `magnificationFilter` picks sharp or smooth texels. The renderer always mipmaps with 16× anisotropic
+    /// filtering, so `minificationFilter`, `generateMipMaps`, `anisotropicDegree`, `textureCompression` and
+    /// `texturePriority` change nothing; a border (colour, width, CLAMP_TO_BOUNDARY) and MIRRORED_REPEAT are
+    /// approximated (the edge texel, and plain repeat).
+    fn texture_properties(&mut self, el: Node<'a, 'i>, t: &mut TextureRef) -> Result<()> {
+        let Some(p) = self.child(el, &["TextureProperties"])? else { return Ok(()) };
+        for (field, slot) in [("boundaryModeS", &mut t.repeat_s), ("boundaryModeT", &mut t.repeat_t)] {
+            match p.attribute(field) {
+                Some("REPEAT") => *slot = true,
+                Some("MIRRORED_REPEAT") => {
+                    *slot = true;
+                    self.scene.report.approximated("TextureProperties MIRRORED_REPEAT (drawn as REPEAT)");
+                }
+                Some("CLAMP" | "CLAMP_TO_EDGE") => *slot = false,
+                Some("CLAMP_TO_BOUNDARY") => {
+                    *slot = false;
+                    self.scene
+                        .report
+                        .approximated("TextureProperties CLAMP_TO_BOUNDARY (the edge texel, not the border)");
+                }
+                _ => {}
+            }
+        }
+        match p.attribute("magnificationFilter") {
+            Some("NEAREST_PIXEL" | "FASTEST") => t.nearest = true,
+            Some("AVG_PIXEL" | "NICEST") => t.nearest = false,
+            _ => {}
+        }
+        if p.field_or("borderWidth", 0i32)? != 0 {
+            self.scene.report.approximated("TextureProperties borderWidth (no texture borders)");
+        }
+        Ok(())
+    }
+
+    fn texture_source(&mut self, el: Node<'a, 'i>) -> Result<Option<TextureRef>> {
         if el.has_tag_name("PixelTexture") {
             return self.pixel_texture(el);
         }
@@ -3451,6 +3775,11 @@ impl<'a, 'i> Loader<'a, 'i> {
             return Ok(Mat4::IDENTITY);
         };
         if t.has_tag_name("MultiTextureTransform") {
+            // MultiTexture stages are blended into one picture at load, read through one set of coordinates:
+            // the first transform moves them all.
+            if elements(t).count() > 1 {
+                self.scene.report.approximated("MultiTextureTransform (the first transform, for every stage)");
+            }
             match elements(t).next() {
                 Some(first) => t = self.resolve(first)?,
                 None => return Ok(Mat4::IDENTITY),
@@ -4437,7 +4766,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                         n.field_or("axisRotation", Quat::IDENTITY).unwrap_or(Quat::IDENTITY),
                     ))))
                 }
-                "LinePickSensor" | "PointPickSensor" | "PrimitivePickSensor" => {
+                "LinePickSensor" | "PointPickSensor" | "PrimitivePickSensor" | "VolumePickSensor" => {
                     let shape = self.pick_shape(n)?;
                     let sensor = crate::picking::PickSensor::new(
                         self.node(),
@@ -4453,6 +4782,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                     AnimNode::Target(Target::Displacer { skin, index })
                 }
                 "HAnimMotion" => AnimNode::Target(Target::Motion(*self.motion_ids.get(&n.id())?)),
+                "HAnimPose" => AnimNode::Target(Target::Pose(*self.pose_ids.get(&n.id())?)),
                 "GeoLOD" => AnimNode::Behaviour(Behaviour::GeoLod { index: *self.geo_lod_ids.get(&n.id())? }),
                 "MovieTexture" => AnimNode::Target(Target::Movie(self.movie_ids.get(&n.id())?.0)),
                 "GeoLocation" => AnimNode::Target(Target::GeoLocation {
@@ -4579,6 +4909,8 @@ impl<'a, 'i> Loader<'a, 'i> {
         // creaseAngle, recomputed from the new points each time).
         let mut stable = polys.tessellate_unwelded();
         (stable.solid, stable.rgba_colors, stable.label) = (old.solid, old.rgba_colors, old.label.clone());
+        // Attributes were already per corner (a mesh with them is never welded).
+        stable.attributes.clone_from(&old.attributes);
         let mesh = Arc::new(stable);
         for d in &mut self.scene.draws {
             if Arc::ptr_eq(&d.mesh, &old) {
@@ -4699,7 +5031,7 @@ fn hanim_skips(parent: Node<'_, '_>, c: Node<'_, '_>) -> bool {
             | "motions"
             | "displacers"
             | "coord"
-    ) || matches!(name, "HAnimDisplacer" | "HAnimMotion" | "Coordinate" | "CoordinateDouble" | "Normal")
+    ) || matches!(name, "HAnimDisplacer" | "HAnimMotion" | "HAnimPose" | "Coordinate" | "CoordinateDouble" | "Normal")
         || (p == "HAnimHumanoid"
             && c.attribute("USE").is_some()
             && matches!(name, "HAnimJoint" | "HAnimSegment" | "HAnimSite")

@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile='Full' version='4.1'>
+<head>
+  <component name='Networking' level='4'/>
+  <component name='Text' level='2'/>
+  <meta name='title' content='50_inline_geometry_fonts.x3d'/>
+  <meta name='description' content='X3D 4.1 InlineGeometry and FontLibrary. Three mesh files as Shape geometry: a gear from a binary STL (faceted, smooth false), a bumpy blob from an ASCII PLY with its own vertex colours, and a vase from an OBJ with texture coordinates and normals, banded by a small PixelTexture. The captions are set in Caladea Italic, loaded by a FontLibrary from scenes/fonts (SIL OFL, see OFL.txt) and named by its family in FontStyle; the title stays in the built-in SANS. The meshes were made by a script.'/>
+</head>
+<Scene>
+  <Viewpoint position='0 0.3 6.2' orientation='1 0 0 -0.05' description='Meshes'/>
+  <Background skyColor='0.11 0.12 0.15'/>
+  <DirectionalLight direction='-0.4 -0.7 -0.6' intensity='0.9'/>
+  <FontLibrary family='Caladea' url='"fonts/Caladea-Italic-ascii.ttf"'/>
+  <Transform translation='-2.4 0.1 0' rotation='1 0 0 -1.2'>
+    <Shape>
+      <Appearance><Material diffuseColor='0.7 0.72 0.78' specularColor='0.5 0.5 0.5' shininess='0.4'/></Appearance>
+      <InlineGeometry url='"meshes/gear.stl"' smooth='false' solid='true'/>
+    </Shape>
+  </Transform>
+  <Transform translation='0 0.15 0' scale='0.85 0.85 0.85'>
+    <Shape>
+      <Appearance><Material/></Appearance>
+      <InlineGeometry url='"meshes/blob.ply"'/>
+    </Shape>
+  </Transform>
+  <Transform translation='2.4 0.1 0'>
+    <Shape>
+      <Appearance>
+        <Material/>
+        <PixelTexture image='1 4 3 0x2f5d8a 0xe8e0cc 0xc0603a 0xe8e0cc'/>
+      </Appearance>
+      <InlineGeometry url='"meshes/vase.obj"'/>
+    </Shape>
+  </Transform>
+  <Transform translation='0 1.55 0'>
+    <Shape>
+      <Appearance><Material diffuseColor='0.9 0.9 0.9'/></Appearance>
+      <Text string='"InlineGeometry"'><FontStyle family='"SANS"' size='0.45' justify='"MIDDLE" "MIDDLE"'/></Text>
+    </Shape>
+  </Transform>
+  <Transform translation='0 -1.45 0'>
+    <Shape>
+      <Appearance><Material diffuseColor='1 0.85 0.55'/></Appearance>
+      <Text string='"PLY, vertex colours"'>
+        <FontStyle DEF='Caption' family='"Caladea" "SERIF"' size='0.32' justify='"MIDDLE" "MIDDLE"'/>
+      </Text>
+    </Shape>
+  </Transform>
+  <Transform translation='-2.4 -1.45 0'>
+    <Shape>
+      <Appearance><Material diffuseColor='1 0.85 0.55'/></Appearance>
+      <Text string='"binary STL"'><FontStyle USE='Caption'/></Text>
+    </Shape>
+  </Transform>
+  <Transform translation='2.4 -1.45 0'>
+    <Shape>
+      <Appearance><Material diffuseColor='1 0.85 0.55'/></Appearance>
+      <Text string='"OBJ, textured"'><FontStyle USE='Caption'/></Text>
+    </Shape>
+  </Transform>
+</Scene>
+</X3D>

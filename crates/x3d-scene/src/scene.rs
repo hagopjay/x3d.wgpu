@@ -113,6 +113,18 @@ pub struct Mesh {
     pub bounds: Aabb,
     /// For logs: the X3D node name and DEF, e.g. `IndexedFaceSet "Hull"`.
     pub label: String,
+    /// Named per-vertex data for ComposedShaders: the geometry's FloatVertexAttribute,
+    /// Matrix3VertexAttribute and Matrix4VertexAttribute, one entry per vertex of `vertices`.
+    pub attributes: Vec<VertexAttribute>,
+}
+
+/// One named per-vertex input (X3D's `attrib` field): `components` floats for each vertex, so `values` is
+/// `components × vertices` long. A Matrix3VertexAttribute has 9 (three columns of 3), a Matrix4VertexAttribute 16.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VertexAttribute {
+    pub name: String,
+    pub components: u32,
+    pub values: Vec<f32>,
 }
 
 impl Mesh {
@@ -127,6 +139,7 @@ impl Mesh {
             rgba_colors: false,
             bounds,
             label: String::new(),
+            attributes: Vec::new(),
         }
     }
 
@@ -392,6 +405,19 @@ pub struct Material {
     pub shader: Option<u32>,
     /// PointProperties in full (the GPU point-cloud path reads it; see `x3d-render`'s `points.rs`).
     pub point: Option<PointStyle>,
+    /// FillProperties (polygons only): hatching over the fill, or instead of it.
+    pub fill: Option<FillStyle>,
+}
+
+/// X3D `FillProperties` (19775-1 12.4.3): `filled` draws the surface as usual, `hatched` draws lines of
+/// `hatch_color` across it in screen space. Styles (ISO/IEC 9973): 1 horizontal, 2 vertical, 3 positive
+/// slope, 4 negative slope, 5 horizontal and vertical, 6 both diagonals; others draw no hatch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FillStyle {
+    pub filled: bool,
+    pub hatched: bool,
+    pub hatch_color: Vec3,
+    pub hatch_style: u8,
 }
 
 /// X3D `PointProperties`: a point's size in pixels is
@@ -444,6 +470,7 @@ impl Default for Material {
             line_width: 1.0,
             shader: None,
             point: None,
+            fill: None,
         }
     }
 }
@@ -464,6 +491,7 @@ impl Material {
         line_width: 1.0,
         shader: None,
         point: None,
+        fill: None,
     };
 
     pub fn is_transparent(&self) -> bool {
@@ -862,6 +890,8 @@ pub struct Scene {
     pub skins: Vec<crate::hanim::Skin>,
     /// HAnimMotions, played onto their joints by [`Scene::step_motions`].
     pub motions: Vec<crate::hanim::Motion>,
+    /// HAnimPoses (X3D 4.1), run by [`Scene::step_poses`] and their events.
+    pub poses: Vec<crate::hanim::Pose>,
     /// The frame geospatial coordinates are drawn in, when the scene has any ([`crate::geo`]).
     pub geo: Option<crate::geo::GeoFrame>,
     /// MovieTextures, played by their materials' texture matrices ([`crate::movie`]).
@@ -1086,6 +1116,7 @@ impl Scene {
             draws: self.draws.len() as u32,
             geo_lods: self.geo_lods.len() as u32,
             movies: self.movies.len() as u32,
+            poses: self.poses.len() as u32,
         };
         let shader_offset = self.shaders.len() as u32;
         // The child's root hangs under the Inline's node; its other nodes keep

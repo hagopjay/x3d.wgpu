@@ -440,7 +440,7 @@ pub enum Behaviour {
     },
     /// A ProximitySensor, VisibilitySensor or TransformSensor, run every cascade (see [`crate::envsense`]).
     Env(Box<crate::envsense::EnvSensor>),
-    /// A LinePickSensor, PointPickSensor or PrimitivePickSensor, run every cascade (see [`crate::picking`]).
+    /// A LinePickSensor, PointPickSensor, PrimitivePickSensor or VolumePickSensor, run every cascade (see [`crate::picking`]).
     Pick(Box<crate::picking::PickSensor>),
     /// A KeySensor, run by [`Scene::key`].
     Key(Box<crate::envsense::KeySensor>),
@@ -528,6 +528,8 @@ pub enum Target {
     Displacer { skin: u32, index: u32 },
     /// An HAnimMotion: index into [`Scene::motions`].
     Motion(u32),
+    /// An HAnimPose: index into [`Scene::poses`].
+    Pose(u32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -631,6 +633,7 @@ impl Animation {
                         Target::Displacer { skin: skin + offsets.skins, index: *index }
                     }
                     Target::Motion(m) => Target::Motion(m + offsets.motions),
+                    Target::Pose(p) => Target::Pose(p + offsets.poses),
                     Target::Movie(m) => Target::Movie(m + offsets.movies),
                     Target::GeoLocation { nodes, system, coords } => {
                         Target::GeoLocation { nodes: shift(nodes, offsets.nodes), system: *system, coords: *coords }
@@ -657,6 +660,7 @@ pub(crate) struct Offsets {
     pub morphs: u32,
     pub skins: u32,
     pub motions: u32,
+    pub poses: u32,
     pub draws: u32,
     pub geo_lods: u32,
     pub movies: u32,
@@ -920,7 +924,19 @@ impl Scene {
         // A new frame: last frame's MF values are gone.
         anim.pool.lists.clear();
         // HAnimMotions show their frame for this moment first; events may then move the joints further.
-        let moved = !self.motions.is_empty() && self.step_motions(LOAD_TIME + t.max(0.0));
+        let mut moved = !self.motions.is_empty() && self.step_motions(LOAD_TIME + t.max(0.0));
+        let mut levels = levels;
+        if !self.poses.is_empty() {
+            let (posed, active) = self.step_poses(LOAD_TIME + t.max(0.0));
+            moved |= posed;
+            for (i, on) in active {
+                let source =
+                    anim.nodes.iter().position(|n| matches!(n, AnimNode::Target(Target::Pose(p)) if *p as usize == i));
+                if let Some(s) = source {
+                    levels.push((s as u32, Cow::Borrowed("isActive"), Value::Bool(on)));
+                }
+            }
+        }
         let mut changes = self.cascade(&mut anim, LOAD_TIME + t.max(0.0), Vec::new(), levels, None, host);
         changes.merge(geo);
         self.animation = anim;
@@ -1436,6 +1452,9 @@ impl Scene {
                 if let Some(m) = self.motions.get_mut(*m as usize) {
                     m.receive(field, v);
                 }
+            }
+            Target::Pose(p) => {
+                changes.transforms |= self.pose_event(*p as usize, field, v);
             }
             Target::Movie(m) => {
                 if let Some(m) = self.movies.get_mut(*m as usize) {

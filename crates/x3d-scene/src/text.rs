@@ -64,10 +64,47 @@ impl Justify {
     }
 }
 
+/// A font file a FontLibrary (X3D 4.1) loaded: TrueType or OpenType bytes, shared by every Text that names
+/// it. Equal when it is the same load.
+#[derive(Debug, Clone)]
+pub struct LoadedFont {
+    pub data: std::sync::Arc<[u8]>,
+    /// The name FontStyle.family matches (the library's `family`, or the font's own family name).
+    pub family: String,
+}
+
+impl PartialEq for LoadedFont {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.data, &other.data)
+    }
+}
+
+impl LoadedFont {
+    /// Check the bytes are a font this renderer can read, and name it.
+    pub fn new(data: Vec<u8>, alias: &str) -> Result<Self, String> {
+        let face = ttf_parser::Face::parse(&data, 0).map_err(|e| format!("not a TrueType / OpenType font ({e})"))?;
+        let family = if alias.trim().is_empty() {
+            face.names()
+                .into_iter()
+                .filter(|n| {
+                    n.name_id == ttf_parser::name_id::TYPOGRAPHIC_FAMILY || n.name_id == ttf_parser::name_id::FAMILY
+                })
+                .find_map(|n| n.to_string())
+                .ok_or("the font names no family")?
+        } else {
+            alias.trim().to_owned()
+        };
+        Ok(Self { data: data.into(), family })
+    }
+}
+
 /// A FontStyle's fields (the defaults are X3D's).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FontStyle {
     pub family: Family,
+    /// A FontLibrary font named in `family` before any of the three built-in ones: drawn instead of them
+    /// (BOLD uses the same face; ITALIC slants it as usual).
+    pub font: Option<LoadedFont>,
     pub bold: bool,
     pub italic: bool,
     pub size: f32,
@@ -83,6 +120,7 @@ impl Default for FontStyle {
     fn default() -> Self {
         Self {
             family: Family::Serif,
+            font: None,
             bold: false,
             italic: false,
             size: 1.0,
@@ -114,6 +152,14 @@ impl FontStyle {
         let minor = justify.get(1).and_then(|j| Justify::parse(j)).unwrap_or(Justify::First);
         self.justify = [major, minor];
         self
+    }
+
+    /// The bytes of the font this style draws with.
+    fn font_data(&self) -> &[u8] {
+        match &self.font {
+            Some(f) => &f.data,
+            None => FONTS[self.face_index()],
+        }
     }
 
     fn face_index(&self) -> usize {
@@ -256,7 +302,7 @@ impl TextLayout {
     /// text's own units (after `length` and `maxExtent`).
     pub fn bounds(&self) -> (Vec2, Vec<Vec2>) {
         let st = &self.style;
-        let Ok(face) = ttf_parser::Face::parse(FONTS[st.face_index()], 0) else { return (Vec2::ZERO, Vec::new()) };
+        let Ok(face) = ttf_parser::Face::parse(st.font_data(), 0) else { return (Vec2::ZERO, Vec::new()) };
         let scale = st.size / f32::from(face.units_per_em()).max(1.0);
         let (_, extents) = self.pen_positions(&face, scale);
         let lines: Vec<Vec2> = extents
@@ -283,7 +329,7 @@ impl TextLayout {
     /// The filled text in its local XY plane: points and triangles.
     pub fn fill(&self) -> Fill {
         let st = &self.style;
-        let Ok(face) = ttf_parser::Face::parse(FONTS[st.face_index()], 0) else { return (Vec::new(), Vec::new()) };
+        let Ok(face) = ttf_parser::Face::parse(st.font_data(), 0) else { return (Vec::new(), Vec::new()) };
         let em = f32::from(face.units_per_em()).max(1.0);
         let scale = st.size / em;
         let ascent = f32::from(face.ascender()) * scale;

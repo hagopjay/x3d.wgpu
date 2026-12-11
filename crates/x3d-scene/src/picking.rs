@@ -1,5 +1,5 @@
-//! The Picking component (19775-1 clause 38): LinePickSensor, PointPickSensor, PrimitivePickSensor and
-//! PickableGroup.
+//! The Picking component (19775-1 clause 38): LinePickSensor, PointPickSensor, PrimitivePickSensor,
+//! VolumePickSensor and PickableGroup.
 //!
 //! 🎨 A pick sensor carries its own *picking geometry* (lines, points or a primitive, in the space of the group it
 //! sits in) and a list of *pick targets* (nodes of the scene). Every cascade, while it is enabled, it tests its
@@ -12,7 +12,10 @@
 //!   triangles (a line hits a triangle; a point is inside when a ray from it crosses the surface an odd number
 //!   of times, so the target should be closed; a primitive overlaps when a target vertex, or the point of a
 //!   target triangle nearest the primitive's centre, is inside it, or its centre is inside the target: exact for
-//!   a Sphere, close for the others).
+//!   a Sphere, close for the others). A VolumePickSensor is a primitive one whose volume is any closed geometry:
+//!   a Box, Sphere, Cylinder or Cone is tested as a PrimitivePickSensor's; any other closed mesh by the same
+//!   tests with "inside" decided by ray parity, plus target edges that cross its surface (so a thin wall through
+//!   it counts with no vertex inside).
 //! - `sortOrder` `CLOSEST` (the default) keeps the hit nearest the start of the line, `ANY` the first found, `ALL`
 //!   every hit, `ALL_SORTED` every hit nearest first.
 //! - PickableGroup `pickable='false'` hides what is under it from every pick sensor; its `objectType` is matched
@@ -26,7 +29,11 @@ use glam::{Mat4, Vec3};
 use crate::scene::{Draw, Topology};
 
 /// The pick sensors this renderer runs.
-pub const PICK_SENSORS: &[&str] = &["LinePickSensor", "PointPickSensor", "PrimitivePickSensor"];
+pub const PICK_SENSORS: &[&str] = &["LinePickSensor", "PointPickSensor", "PrimitivePickSensor", "VolumePickSensor"];
+
+/// The most (target triangle × volume triangle) pairs the edge-crossing test of a VolumePickSensor tries in one
+/// cascade, per target; past it only the vertex and centre tests run.
+pub const MAX_VOLUME_PAIRS: usize = 1 << 22;
 
 /// The picking geometry, in the sensor's space.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +51,11 @@ pub enum PickShape {
     Cone {
         radius: f32,
         height: f32,
+    },
+    /// A VolumePickSensor's closed mesh: its triangles and their bounds.
+    Volume {
+        triangles: Vec<[Vec3; 3]>,
+        bounds: crate::scene::Aabb,
     },
 }
 
@@ -92,7 +104,7 @@ struct Hit {
     texcoord: Vec3,
 }
 
-/// A LinePickSensor, PointPickSensor or PrimitivePickSensor.
+/// A LinePickSensor, PointPickSensor, PrimitivePickSensor or VolumePickSensor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PickSensor {
     /// The transform node it sits in: its geometry and its outputs are in that space.
@@ -203,8 +215,10 @@ fn closest_on_triangle(p: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
 }
 
 /// Inside a closed surface: a ray along a skewed direction crosses it an odd number of times.
+const PARITY_RAY: Vec3 = Vec3::new(0.577_215_7, 0.211_324_9, 0.788_675_1);
+
 fn inside_mesh(d: &Draw, p: Vec3, reach: f32) -> bool {
-    let far = p + Vec3::new(0.577_215_7, 0.211_324_9, 0.788_675_1).normalize() * reach;
+    let far = p + PARITY_RAY.normalize() * reach;
     triangles(d).filter(|(t, _)| segment_triangle(p, far, *t).is_some()).count() % 2 == 1
 }
 
@@ -243,13 +257,18 @@ impl PickSensor {
     /// Is world point `p` inside the primitive whose world matrix is `m`?
     fn in_primitive(&self, inv: &Mat4, p: Vec3) -> bool {
         let q = inv.transform_point3(p);
-        match self.shape {
-            PickShape::Box(h) => (q.abs() - h).cmple(Vec3::ZERO).all(),
-            PickShape::Sphere(r) => q.length_squared() <= r * r,
-            PickShape::Cylinder { radius, height } => {
+        match &self.shape {
+            PickShape::Volume { triangles, bounds } => {
+                let in_box = (q - bounds.min).cmpge(Vec3::ZERO).all() && (bounds.max - q).cmpge(Vec3::ZERO).all();
+                let far = q + PARITY_RAY.normalize() * ((bounds.max - bounds.min).length() * 2.0 + 1.0);
+                in_box && triangles.iter().filter(|t| segment_triangle(q, far, **t).is_some()).count() % 2 == 1
+            }
+            &PickShape::Box(h) => (q.abs() - h).cmple(Vec3::ZERO).all(),
+            &PickShape::Sphere(r) => q.length_squared() <= r * r,
+            &PickShape::Cylinder { radius, height } => {
                 q.y.abs() <= height * 0.5 && q.x * q.x + q.z * q.z <= radius * radius
             }
-            PickShape::Cone { radius, height } => {
+            &PickShape::Cone { radius, height } => {
                 // Apex at +h/2, base of `radius` at −h/2.
                 let f = 0.5 - q.y / height.max(1e-12);
                 (0.0..=1.0).contains(&f) && (q.x * q.x + q.z * q.z).sqrt() <= radius * f
@@ -258,15 +277,18 @@ impl PickSensor {
         }
     }
 
-    fn primitive_half_size(&self) -> Vec3 {
-        match self.shape {
+    /// The primitive's or volume's bounds in its own space.
+    fn local_bounds(&self) -> crate::scene::Aabb {
+        let h = match self.shape {
+            PickShape::Volume { bounds, .. } => return bounds,
             PickShape::Box(h) => h,
             PickShape::Sphere(r) => Vec3::splat(r),
             PickShape::Cylinder { radius, height } | PickShape::Cone { radius, height } => {
                 Vec3::new(radius, height * 0.5, radius)
             }
             PickShape::Segments(_) | PickShape::Points(_) => Vec3::ZERO,
-        }
+        };
+        crate::scene::Aabb { min: -h, max: h }
     }
 
     fn hits(&self, draws: &[Draw], world: Mat4) -> Vec<Hit> {
@@ -328,9 +350,16 @@ impl PickSensor {
             }
             _ => {
                 let inv = world.inverse();
-                let h = self.primitive_half_size();
-                let own = crate::scene::Aabb { min: -h, max: h }.transformed(&world);
-                let centre = world.transform_point3(Vec3::ZERO);
+                let local = self.local_bounds();
+                let own = local.transformed(&world);
+                let centre = world.transform_point3(local.center());
+                // A volume's own triangles in world space, for the edge test.
+                let surface: Vec<[Vec3; 3]> = match &self.shape {
+                    PickShape::Volume { triangles, .. } => {
+                        triangles.iter().map(|t| t.map(|v| world.transform_point3(v))).collect()
+                    }
+                    _ => Vec::new(),
+                };
                 for d in targets() {
                     let b = d.world_bounds();
                     let overlap = own.min.cmple(b.max).all() && b.min.cmple(own.max).all();
@@ -342,7 +371,19 @@ impl PickSensor {
                             p.iter().any(|&v| self.in_primitive(&inv, v))
                                 || self.in_primitive(&inv, closest_on_triangle(centre, p))
                         })
-                        || inside_mesh(d, centre, (b.max - b.min).length() * 2.0 + 1.0);
+                        // The target encloses the primitive: its centre (a volume's centre may lie outside it, as
+                        // a ring's does, so a volume asks about one of its own corners instead).
+                        || inside_mesh(d, surface.first().map_or(centre, |t| t[0]), (b.max - b.min).length() * 2.0 + 1.0)
+                        || !surface.is_empty() && {
+                            // A target edge through the volume's surface (a thin wall with no vertex inside).
+                            let count = triangles(d).take(MAX_VOLUME_PAIRS / surface.len() + 1).count();
+                            count * surface.len() <= MAX_VOLUME_PAIRS
+                                && triangles(d).any(|(p, _)| {
+                                    (0..3).any(|k| {
+                                        surface.iter().any(|s| segment_triangle(p[k], p[(k + 1) % 3], *s).is_some())
+                                    })
+                                })
+                        };
                     if hit {
                         hits.push(Hit {
                             order: centre.distance(b.center()),

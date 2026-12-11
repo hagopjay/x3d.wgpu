@@ -224,6 +224,12 @@ pub mod texture_bits {
 pub mod draw_bits {
     /// Bits 0–3: TextureProjector *i* reaches this draw.
     pub const PROJECTORS: u32 = 0xF;
+    /// Bits 8–10: FillProperties hatch style (0 = no hatching).
+    pub const HATCH_SHIFT: u32 = 8;
+    /// Bit 11: FillProperties `filled` FALSE (only the hatch lines are drawn).
+    pub const UNFILLED: u32 = 1 << 11;
+    /// Bits 12–29: the hatch colour, 6 bits each of red, green and blue (red lowest).
+    pub const HATCH_COLOR_SHIFT: u32 = 12;
 }
 
 impl DrawUniform {
@@ -243,6 +249,14 @@ impl DrawUniform {
         let (khr, sheen) = material.pbr.map_or(([1.5, 0.0, 0.0, 0.0], [0.0; 4]), |p| {
             ([p.ior, p.clearcoat, p.clearcoat_roughness, 0.0], p.sheen_color.extend(p.sheen_roughness).into())
         });
+        // FillProperties in spare bits: the draw uniform has no room for another vec4 (see the asserts above).
+        let fill_bits = material.fill.map_or(0, |f| {
+            let style = if f.hatched && (1..=6).contains(&f.hatch_style) { u32::from(f.hatch_style) } else { 0 };
+            let c = (f.hatch_color.clamp(Vec3::ZERO, Vec3::ONE) * 63.0).round();
+            let rgb = c.x as u32 | (c.y as u32) << 6 | (c.z as u32) << 12;
+            let unfilled = if f.filled { 0 } else { draw_bits::UNFILLED };
+            style << draw_bits::HATCH_SHIFT | unfilled | rgb << draw_bits::HATCH_COLOR_SHIFT
+        });
         Self {
             model: model.to_cols_array_2d(),
             normal_matrix: normal_matrix.to_cols_array_2d(),
@@ -252,10 +266,37 @@ impl DrawUniform {
             specular,
             pbr,
             flags: [u32::from(material.unlit), u32::from(vertex_colors), u32::from(material.pbr.is_some()), textures],
-            light_mask: [light_mask, 0, 0, 0],
+            light_mask: [light_mask, 0, 0, fill_bits],
             line: [material.line_width, 0.0, 0.0, 0.0],
             khr,
             sheen,
         }
+    }
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+
+    #[test]
+    fn fill_properties_pack_above_the_projector_bits() {
+        let mut m = Material::default();
+        assert_eq!(DrawUniform::new(Mat4::IDENTITY, &m, false, 0, 0).light_mask[3], 0);
+        m.fill = Some(x3d_scene::scene::FillStyle {
+            filled: false,
+            hatched: true,
+            hatch_color: Vec3::new(1.0, 0.0, 0.5),
+            hatch_style: 6,
+        });
+        let bits = DrawUniform::new(Mat4::IDENTITY, &m, false, 0, 0).light_mask[3];
+        assert_eq!(bits & draw_bits::PROJECTORS, 0);
+        assert_eq!(bits >> draw_bits::HATCH_SHIFT & 7, 6);
+        assert_ne!(bits & draw_bits::UNFILLED, 0);
+        let c = bits >> draw_bits::HATCH_COLOR_SHIFT;
+        assert_eq!((c & 63, c >> 6 & 63, c >> 12 & 63), (63, 0, 32));
+        // Not hatched, or a style past 6: no lines (an unfilled one then draws nothing).
+        m.fill.as_mut().unwrap().hatch_style = 9;
+        let bits = DrawUniform::new(Mat4::IDENTITY, &m, false, 0, 0).light_mask[3];
+        assert_eq!(bits >> draw_bits::HATCH_SHIFT & 7, 0);
     }
 }
