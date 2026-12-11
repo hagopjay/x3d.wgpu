@@ -153,6 +153,11 @@ const DRAWN: &[&str] = &[
     "ShaderProgram",
     "PackagedShader",
     "ROUTE",
+    // Expanded into its body before loading (proto.rs).
+    "ProtoInstance",
+    // Read as f32 points, like Coordinate (GeoCoordinate keeps f64 for the geospatial nodes).
+    "CoordinateDouble",
+    "TextureProperties",
 ];
 
 const APPROXIMATED: &[&str] = &["MultiTextureCoordinate", "TextureCoordinateGenerator", "TwoSidedMaterial"];
@@ -167,7 +172,8 @@ const SILENT: &[&str] =
 /// and these three
 /// are approximated only in some cases, so the report says so only then:
 /// MultiTextureCoordinate (when there is a second set), TextureCoordinateGenerator
-/// (when the mode is not COORD), TwoSidedMaterial (when the back colours differ).
+/// (when the mode is not COORD), TwoSidedMaterial (when the back colours differ), MultiTextureTransform
+/// (when it holds more than one transform).
 const CONDITIONAL: &[&str] = &[
     "BooleanToggle",
     "TouchSensor",
@@ -184,6 +190,7 @@ const CONDITIONAL: &[&str] = &[
     "MultiTextureCoordinate",
     "TextureCoordinateGenerator",
     "TwoSidedMaterial",
+    "MultiTextureTransform",
 ];
 
 pub fn static_support(name: &str) -> Support {
@@ -230,5 +237,9 @@ mod tests {
         assert_eq!(static_support("CADPart"), Support::Drawn);
         assert_eq!(static_support("PositionDamper"), Support::Drawn);
         assert_eq!(static_support("CoordinateChaser"), Support::Drawn);
+        for handled in ["ProtoInstance", "CoordinateDouble", "TextureProperties"] {
+            assert_eq!(static_support(handled), Support::Drawn, "{handled}");
+        }
+        assert_eq!(static_support("MultiTextureTransform"), Support::Conditional);
     }
 }

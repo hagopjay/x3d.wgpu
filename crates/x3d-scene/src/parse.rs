@@ -2716,6 +2716,49 @@ impl<'a, 'i> Loader<'a, 'i> {
 
     /// An ImageTexture → a file on disk.
     fn texture(&mut self, el: Node<'a, 'i>) -> Result<Option<TextureRef>> {
+        let mut t = self.texture_source(el)?;
+        if let Some(t) = &mut t {
+            self.texture_properties(el, t)?;
+        }
+        Ok(t)
+    }
+
+    /// A 2D texture's TextureProperties (19775-1 18.4.9): `boundaryModeS/T` replace repeatS/T and
+    /// `magnificationFilter` picks sharp or smooth texels. The renderer always mipmaps with 16× anisotropic
+    /// filtering, so `minificationFilter`, `generateMipMaps`, `anisotropicDegree`, `textureCompression` and
+    /// `texturePriority` change nothing; a border (colour, width, CLAMP_TO_BOUNDARY) and MIRRORED_REPEAT are
+    /// approximated (the edge texel, and plain repeat).
+    fn texture_properties(&mut self, el: Node<'a, 'i>, t: &mut TextureRef) -> Result<()> {
+        let Some(p) = self.child(el, &["TextureProperties"])? else { return Ok(()) };
+        for (field, slot) in [("boundaryModeS", &mut t.repeat_s), ("boundaryModeT", &mut t.repeat_t)] {
+            match p.attribute(field) {
+                Some("REPEAT") => *slot = true,
+                Some("MIRRORED_REPEAT") => {
+                    *slot = true;
+                    self.scene.report.approximated("TextureProperties MIRRORED_REPEAT (drawn as REPEAT)");
+                }
+                Some("CLAMP" | "CLAMP_TO_EDGE") => *slot = false,
+                Some("CLAMP_TO_BOUNDARY") => {
+                    *slot = false;
+                    self.scene
+                        .report
+                        .approximated("TextureProperties CLAMP_TO_BOUNDARY (the edge texel, not the border)");
+                }
+                _ => {}
+            }
+        }
+        match p.attribute("magnificationFilter") {
+            Some("NEAREST_PIXEL" | "FASTEST") => t.nearest = true,
+            Some("AVG_PIXEL" | "NICEST") => t.nearest = false,
+            _ => {}
+        }
+        if p.field_or("borderWidth", 0i32)? != 0 {
+            self.scene.report.approximated("TextureProperties borderWidth (no texture borders)");
+        }
+        Ok(())
+    }
+
+    fn texture_source(&mut self, el: Node<'a, 'i>) -> Result<Option<TextureRef>> {
         if el.has_tag_name("PixelTexture") {
             return self.pixel_texture(el);
         }
@@ -3451,6 +3494,11 @@ impl<'a, 'i> Loader<'a, 'i> {
             return Ok(Mat4::IDENTITY);
         };
         if t.has_tag_name("MultiTextureTransform") {
+            // MultiTexture stages are blended into one picture at load, read through one set of coordinates:
+            // the first transform moves them all.
+            if elements(t).count() > 1 {
+                self.scene.report.approximated("MultiTextureTransform (the first transform, for every stage)");
+            }
             match elements(t).next() {
                 Some(first) => t = self.resolve(first)?,
                 None => return Ok(Mat4::IDENTITY),

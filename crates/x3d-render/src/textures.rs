@@ -60,9 +60,6 @@ pub struct TextureCache {
     device: wgpu::Device,
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    /// For a base texture that asks for sharp texels (PixelTexture): nearest when magnified.
-    sampler_nearest: wgpu::Sampler,
     /// Bound to every unused slot: shaders can sample all five unconditionally.
     white: Arc<GpuTexture>,
     /// The same for the reflection cube.
@@ -71,8 +68,8 @@ pub struct TextureCache {
     white_3d: Arc<GpuTexture>,
     /// 3D textures on surfaces (`None`: past this GPU's limit, warned once).
     volumes: HashMap<x3d_scene::Volume3D, Option<Arc<GpuTexture>>>,
-    /// Samplers for 3D textures, by (repeat s, t, r; nearest).
-    volume_samplers: HashMap<([bool; 3], bool), wgpu::Sampler>,
+    /// Samplers by (repeat s, t, r; nearest when magnified): a texture's own boundary modes and filter.
+    samplers: HashMap<([bool; 3], bool), wgpu::Sampler>,
     /// Cube maps by their six faces.
     cubes: HashMap<x3d_scene::CubeMap, Option<Arc<GpuTexture>>>,
     /// The Background as a cube ([`TextureCache::set_background`]): what [`Reflection::Background`]
@@ -128,27 +125,6 @@ impl TextureCache {
             label: Some("material textures layout"),
             entries: &entries,
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("material sampler"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            address_mode_w: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 16, // needs all three filters Linear
-            ..Default::default()
-        });
-        let sampler_nearest = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("material sampler (nearest)"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            address_mode_w: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
         let white = Arc::new(upload(device, queue, image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])), "white"));
         let white_cube = Arc::new(upload_cube(device, queue, 1, &std::array::from_fn(|_| vec![255; 4]), "white cube"));
         let white_3d = Arc::new(upload_3d(
@@ -167,13 +143,11 @@ impl TextureCache {
             device: device.clone(),
             queue: queue.clone(),
             layout,
-            sampler,
-            sampler_nearest,
             white,
             white_cube,
             white_3d,
             volumes: HashMap::new(),
-            volume_samplers: HashMap::new(),
+            samplers: HashMap::new(),
             cubes: HashMap::new(),
             background: None,
             generated: HashMap::new(),
@@ -360,22 +334,14 @@ impl TextureCache {
             bits |= texture_bits::BASE | texture_bits::VOLUME;
             has_alpha |= t.has_alpha;
         }
-        let volume_sampler = volume.map(|(v, _)| {
-            let key = (v.0.repeat, v.0.nearest);
-            &*self.volume_samplers.entry(key).or_insert_with(|| {
-                let mode = |r: bool| if r { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
-                let filter = if key.1 { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear };
-                self.device.create_sampler(&wgpu::SamplerDescriptor {
-                    label: Some("3D texture sampler"),
-                    address_mode_u: mode(key.0[0]),
-                    address_mode_v: mode(key.0[1]),
-                    address_mode_w: mode(key.0[2]),
-                    mag_filter: filter,
-                    min_filter: wgpu::FilterMode::Linear,
-                    ..Default::default()
-                })
-            })
-        });
+        // The sampler follows the texture that sets the look: a 3D texture (the 2D slots are white then), or
+        // the base texture's repeatS / repeatT and sharp or smooth texels.
+        let key = match (volume, &textures.base) {
+            (Some((v, _)), _) => (v.0.repeat, v.0.nearest),
+            (None, Some(t)) => ([t.repeat_s, t.repeat_t, true], t.nearest),
+            (None, None) => ([true; 3], false),
+        };
+        let sampler = self.sampler(key);
         let volume = textures
             .volume
             .as_ref()
@@ -389,17 +355,7 @@ impl TextureCache {
                 resource: wgpu::BindingResource::TextureView(&t.view),
             })
             .collect();
-        entries.push(wgpu::BindGroupEntry {
-            binding: 5,
-            // A 3D texture brings its own boundary modes and filter (the 2D slots are white then).
-            resource: wgpu::BindingResource::Sampler(if let Some(s) = volume_sampler {
-                s
-            } else if textures.base.as_ref().is_some_and(|t| t.nearest) {
-                &self.sampler_nearest
-            } else {
-                &self.sampler
-            }),
-        });
+        entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&sampler) });
         entries.push(wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&cube.view) });
         entries.push(wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&volume.view) });
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -410,6 +366,30 @@ impl TextureCache {
         let set = Arc::new(MaterialTextures { bind_group, bits, has_alpha });
         self.sets.insert(textures.clone(), Arc::clone(&set));
         set
+    }
+
+    /// The sampler for (repeat s, t, r; nearest), made once. Linear filtering everywhere gets 16× anisotropy
+    /// (Giza's terrain asks for it); a nearest magnification filter cannot have it.
+    fn sampler(&mut self, key: ([bool; 3], bool)) -> wgpu::Sampler {
+        let device = &self.device;
+        self.samplers
+            .entry(key)
+            .or_insert_with(|| {
+                let (repeat, nearest) = key;
+                let mode = |r: bool| if r { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
+                device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("material sampler"),
+                    address_mode_u: mode(repeat[0]),
+                    address_mode_v: mode(repeat[1]),
+                    address_mode_w: mode(repeat[2]),
+                    mag_filter: if nearest { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear },
+                    min_filter: wgpu::FilterMode::Linear,
+                    mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                    anisotropy_clamp: if nearest { 1 } else { 16 },
+                    ..Default::default()
+                })
+            })
+            .clone()
     }
 
     /// A surface's 3D texture, uploaded once per [`x3d_scene::Volume3D`].
