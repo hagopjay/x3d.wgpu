@@ -1,0 +1,12 @@
+<X3D><Scene>
+<FontLibrary family='F' url='"data:font/ttf;base64,AAEAAA=="'/>
+<Shape><Appearance><PixelTexture image='1 1 1 0xff'><TextureProperties boundaryModeS='CLAMP' magnificationFilter='NEAREST_PIXEL'/></PixelTexture></Appearance><InlineGeometry url='"data:model/obj;base64,diAwIDAgMAp2IDEgMCAwCnYgMSAxIDAKdiAwIDEgMAp2dCAwIDAKdnQgMSAwCnZ0IDEgMQp2dCAwIDEKdm4gMCAwIDEKZiAxLzEvMSAyLzIvMSAzLzMvMSA0LzQvMQpmIC0xIC0yIC0zCg=="' smooth='false'/></Shape>
+<Shape><InlineGeometry url='"data:model/ply;base64,cGx5CmZvcm1hdCBiaW5hcnlfbGl0dGxlX2VuZGlhbiAxLjAKZWxlbWVudCB2ZXJ0ZXggMwpwcm9wZXJ0eSBmbG9hdCB4CnByb3BlcnR5IGZsb2F0IHkKcHJvcGVydHkgZmxvYXQgegpwcm9wZXJ0eSB1Y2hhciByZWQKcHJvcGVydHkgdWNoYXIgZ3JlZW4KcHJvcGVydHkgdWNoYXIgYmx1ZQplbGVtZW50IGZhY2UgMQpwcm9wZXJ0eSBsaXN0IHVjaGFyIGludCB2ZXJ0ZXhfaW5kaWNlcwplbmRfaGVhZGVyCgAAAAAAAAAAAAAAAMhkMgAAgD8AAAAAAAAAAMhkMgAAAAAAAIA/AAAAAMhkMgMAAAAAAQAAAAIAAAA="'/></Shape>
+<Shape><InlineGeometry url='"data:model/stl;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAA="' solid='true'/></Shape>
+<Shape><Text string='"Ab"'><FontStyle family='"F" "SANS"'/></Text></Shape>
+<HAnimHumanoid name='h'><HAnimJoint containerField='skeleton' name='humanoid_root' center='0 1 0'><HAnimJoint name='r_shoulder'><HAnimSegment name='s'><Shape><Box/></Shape></HAnimSegment></HAnimJoint></HAnimJoint>
+<HAnimPose DEF='P' transitionDuration='1'><HAnimJoint name='r_shoulder' rotation='0 0 1 1' scale='1 2 1'/><HAnimJoint name='nobody'/></HAnimPose></HAnimHumanoid>
+<TimeSensor DEF='T' loop='true'/><ROUTE fromNode='T' fromField='fraction_changed' toNode='P' toField='set_fraction'/>
+<ROUTE fromNode='T' fromField='isActive' toNode='P' toField='commencePose'/>
+<IndexedFaceSet coordIndex='0 1 2'><Coordinate point='0 0 0 1 0 0 0 1 0'/><Tangent vector='1 0 0 1'/></IndexedFaceSet>
+</Scene></X3D>

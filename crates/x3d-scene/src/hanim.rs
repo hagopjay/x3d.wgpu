@@ -23,7 +23,7 @@ use crate::Scene;
 
 /// The HAnim nodes the loader reads (the support table's rows).
 pub const HANIM_NODES: &[&str] =
-    &["HAnimHumanoid", "HAnimJoint", "HAnimSegment", "HAnimSite", "HAnimDisplacer", "HAnimMotion"];
+    &["HAnimHumanoid", "HAnimJoint", "HAnimSegment", "HAnimSite", "HAnimDisplacer", "HAnimMotion", "HAnimPose"];
 
 /// A displacer: points pushed by `weight × displacements`.
 #[derive(Debug, Clone, PartialEq)]
@@ -275,7 +275,130 @@ impl Motion {
     }
 }
 
+/// A joint's rotation, scale and translation: what an HAnimPose sets and blends.
+pub type JointValues = (Quat, Vec3, Vec3);
+
+/// An HAnimPose (X3D 4.1): joint values for a humanoid, reached at once or over `transitionDuration`.
+///
+/// `commencePose` (or `set_startTime`) blends every named joint from where it is to the pose; `set_fraction`
+/// sets the blend directly, from the pose the file loaded in (0) to this one (1); `resetAllJoints` puts every
+/// joint of the humanoid back in the I pose (no rotation, unit scale, no translation). `isActive` brackets a
+/// transition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pose {
+    /// The humanoid joints it names (transform nodes) and the values it gives each.
+    pub targets: Vec<(u32, JointValues)>,
+    /// Each target's values as the file loaded them (what `set_fraction 0` shows).
+    pub rest: Vec<JointValues>,
+    /// Every joint of the humanoid, for `resetAllJoints`.
+    pub all_joints: Vec<u32>,
+    pub enabled: bool,
+    pub duration: f64,
+    /// A transition asked for: start it at the next step (`commencePose`), or at this event time.
+    pub pending: Option<Option<f64>>,
+    /// The running transition: its start, and the joints' values then.
+    pub running: Option<(f64, Vec<JointValues>)>,
+    pub active: bool,
+}
+
+fn lerp(a: JointValues, b: JointValues, f: f32) -> JointValues {
+    (a.0.slerp(b.0, f), a.1.lerp(b.1, f), a.2.lerp(b.2, f))
+}
+
+impl Pose {
+    fn shifted(&self, nodes: u32) -> Self {
+        Self {
+            targets: self.targets.iter().map(|&(n, v)| (n + nodes, v)).collect(),
+            all_joints: self.all_joints.iter().map(|n| n + nodes).collect(),
+            ..self.clone()
+        }
+    }
+}
+
 impl Scene {
+    fn joint_values(&self, node: u32) -> Option<JointValues> {
+        match self.nodes.get(node as usize)?.local {
+            crate::runtime::Local::Trs(t) => Some((t.rotation, t.scale, t.translation)),
+            _ => None,
+        }
+    }
+
+    fn set_joint(&mut self, node: u32, (r, s, t): JointValues) -> bool {
+        match self.nodes.get_mut(node as usize).map(|n| &mut n.local) {
+            Some(crate::runtime::Local::Trs(trs)) => {
+                (trs.rotation, trs.scale, trs.translation) = (r, s, t);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Set pose `i`'s joints `f` of the way from `from` to the pose. True if a joint moved.
+    fn blend_pose(&mut self, i: usize, from: &[JointValues], f: f32) -> bool {
+        let targets = self.poses[i].targets.clone();
+        let mut moved = false;
+        for (k, (node, to)) in targets.into_iter().enumerate() {
+            moved |= self.set_joint(node, lerp(from[k], to, f));
+        }
+        moved
+    }
+
+    /// An event into HAnimPose `i`. True if joints moved now.
+    pub(crate) fn pose_event(&mut self, i: usize, field: &str, v: crate::runtime::Value) -> bool {
+        let Some(p) = self.poses.get_mut(i) else { return false };
+        match field {
+            "enabled" => p.enabled = v.boolean().unwrap_or(p.enabled),
+            "transitionDuration" => p.duration = v.time().unwrap_or(p.duration).max(0.0),
+            "commencePose" if p.enabled && v.boolean() == Some(true) => p.pending = Some(None),
+            "startTime" if p.enabled => p.pending = v.time().map(Some),
+            "fraction" if p.enabled => {
+                let Some(f) = v.float() else { return false };
+                let rest = p.rest.clone();
+                return self.blend_pose(i, &rest, f.clamp(0.0, 1.0));
+            }
+            "resetAllJoints" if v.boolean() == Some(true) => {
+                let joints = p.all_joints.clone();
+                let mut moved = false;
+                for j in joints {
+                    moved |= self.set_joint(j, (Quat::IDENTITY, Vec3::ONE, Vec3::ZERO));
+                }
+                return moved;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// Run each HAnimPose's transition at event time `now`: (a joint moved, isActive events by pose index).
+    pub(crate) fn step_poses(&mut self, now: f64) -> (bool, Vec<(usize, bool)>) {
+        let mut moved = false;
+        let mut events = Vec::new();
+        for i in 0..self.poses.len() {
+            if let Some(start) = self.poses[i].pending.take() {
+                let from: Vec<JointValues> =
+                    self.poses[i].targets.iter().map(|&(n, to)| self.joint_values(n).unwrap_or(to)).collect();
+                self.poses[i].running = Some((start.unwrap_or(now), from));
+            }
+            let Some((start, from)) = self.poses[i].running.clone() else { continue };
+            if now < start {
+                continue;
+            }
+            let d = self.poses[i].duration;
+            let f = if d > 0.0 { ((now - start) / d).clamp(0.0, 1.0) } else { 1.0 };
+            if !self.poses[i].active {
+                self.poses[i].active = true;
+                events.push((i, true));
+            }
+            moved |= self.blend_pose(i, &from, f as f32);
+            if f >= 1.0 {
+                self.poses[i].running = None;
+                self.poses[i].active = false;
+                events.push((i, false));
+            }
+        }
+        (moved, events)
+    }
+
     /// Pose every skin whose joints moved since it was last posed (or whose displacers changed). True if any
     /// mesh changed.
     pub fn pose_skins(&mut self) -> bool {
@@ -342,6 +465,7 @@ impl Scene {
     pub(crate) fn absorb_hanim(&mut self, child: &Scene, nodes: u32, morphs: u32) {
         self.skins.extend(child.skins.iter().map(|s| s.shifted(nodes, morphs)));
         self.motions.extend(child.motions.iter().map(|m| m.shifted(nodes)));
+        self.poses.extend(child.poses.iter().map(|p| p.shifted(nodes)));
     }
 }
 

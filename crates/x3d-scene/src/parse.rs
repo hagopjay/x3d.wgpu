@@ -444,6 +444,11 @@ struct Loader<'a, 'i> {
     /// HAnimDisplacer → (skin, displacer) in `Scene::skins`; HAnimMotion → `Scene::motions`.
     displacer_ids: HashMap<NodeId, (u32, u32)>,
     motion_ids: HashMap<NodeId, u32>,
+    /// FontLibrary fonts, loaded the first time a FontStyle names a family that is not built in.
+    fonts: Option<Vec<crate::text::LoadedFont>>,
+    font_libraries: Vec<Node<'a, 'i>>,
+    /// HAnimPose → its index in `Scene::poses`.
+    pose_ids: HashMap<NodeId, u32>,
     /// DEF names some pick sensor lists in its `pickTarget`, and the draws each such node became.
     pick_targets: HashSet<&'a str>,
     pick_draws: HashMap<NodeId, Vec<u32>>,
@@ -524,6 +529,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             humanoids: Vec::new(),
             displacer_ids: HashMap::new(),
             motion_ids: HashMap::new(),
+            pose_ids: HashMap::new(),
+            fonts: None,
+            font_libraries: doc.descendants().filter(|n| n.has_tag_name("FontLibrary")).collect(),
             pick_targets: doc
                 .descendants()
                 .filter(|n| n.attribute("containerField") == Some("pickTarget"))
@@ -748,9 +756,11 @@ impl<'a, 'i> Loader<'a, 'i> {
             "HAnimJoint" | "HAnimSite" => self.hanim_joint(n, world, depth),
             "HAnimSegment" => self.hanim_segment(n, world, depth),
             // Read by their joint, segment or humanoid.
-            "HAnimDisplacer" | "HAnimMotion" => Ok(()),
+            "HAnimDisplacer" | "HAnimMotion" | "HAnimPose" => Ok(()),
             // Its geometry is drawn by the Shapes that hold it; `tessellationScale` is a hint, not applied.
             "NurbsSet" => Ok(()),
+            // Read when a FontStyle names its family (`library_font`).
+            "FontLibrary" => Ok(()),
             // A node of the transform tree whose turn follows the viewer (`Scene::face_billboards`).
             "Billboard" => {
                 let axis = n.field_or("axisOfRotation", Vec3::Y)?;
@@ -1275,6 +1285,10 @@ impl<'a, 'i> Loader<'a, 'i> {
                 let colors = self.colors(g)?;
                 geometry::point_set(&points, colors.as_deref())
             }
+            "InlineGeometry" => match self.inline_geometry(g)? {
+                Some(mesh) => mesh,
+                None => return Ok(None),
+            },
             other => {
                 self.scene.report.unsupported(other);
                 return Ok(None);
@@ -1282,12 +1296,67 @@ impl<'a, 'i> Loader<'a, 'i> {
         };
         if mesh.topology == Topology::Triangles {
             // Geometry2D's filled shapes and Text are two-sided unless told otherwise.
-            let two_d = g.name().ends_with("2D") || g.name() == "Text";
+            // So is InlineGeometry (X3D 4.1: its `solid` defaults to FALSE).
+            let two_d = g.name().ends_with("2D") || matches!(g.name(), "Text" | "InlineGeometry");
             mesh.solid = g.field_or("solid", !two_d)?;
         }
         mesh.rgba_colors = self.child(g, &["ColorRGBA"])?.is_some();
+        if self.child(g, &["Tangent"])?.is_some() {
+            // Normal maps turn by a tangent frame the shader builds from screen-space derivatives (no vertex
+            // tangents needed), so the given tangents are read past.
+            self.scene.report.approximated("Tangent (the normal map's frame comes from screen derivatives)");
+        }
         mesh.label = g.label();
         Ok(Some(mesh))
+    }
+
+    /// InlineGeometry (X3D 4.1): a mesh file (STL, PLY or OBJ; [`crate::meshfile`]) as this shape's geometry.
+    /// `load='false'` draws nothing; `smooth` picks smooth or faceted normals where the file has none;
+    /// `autoRefresh` is not run (a still).
+    fn inline_geometry(&mut self, g: Node<'a, 'i>) -> Result<Option<Mesh>> {
+        use crate::meshfile::{Format, read};
+        if !g.field_or("load", true)? {
+            return Ok(None);
+        }
+        let urls: Vec<String> = g.field_or("url", Vec::new())?;
+        let mut tried = Vec::new();
+        for url in &urls {
+            let shown = if url.starts_with("data:") { "a data: url" } else { url.as_str() };
+            let bytes = if let Some(b) = data_url_bytes(url) {
+                b
+            } else if url.contains("://") {
+                tried.push(format!("{shown} (not fetched)"));
+                continue;
+            } else if let Some(dir) = self.dir {
+                match std::fs::read(dir.join(url)) {
+                    Ok(b) => b,
+                    Err(_) => {
+                        tried.push(format!("{shown} (no file)"));
+                        continue;
+                    }
+                }
+            } else {
+                tried.push(format!("{shown} (no folder)"));
+                continue;
+            };
+            let Some(format) = Format::sniff(&bytes, url) else {
+                tried.push(format!("{shown} (not STL, PLY or OBJ)"));
+                continue;
+            };
+            match read(&bytes, format) {
+                Ok(mut polys) => {
+                    if !g.field_or("smooth", true)? {
+                        polys.crease_angle = 0.0;
+                    }
+                    let mut mesh = polys.tessellate();
+                    mesh.has_colors = !matches!(polys.colors, geometry::Binding::None);
+                    return Ok(Some(mesh));
+                }
+                Err(e) => tried.push(format!("{shown} ({e})")),
+            }
+        }
+        self.scene.report.warn(format!("{}: no mesh read from {tried:?}", g.label()));
+        Ok(None)
     }
 
     // --- Picking (picking.rs) ---------------------------------------------------
@@ -1496,6 +1565,47 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
             self.motion_ids.insert(m.id(), self.scene.motions.len() as u32);
             self.scene.motions.push(motion);
+        }
+
+        // HAnimPoses (X3D 4.1): their joints name the humanoid's, with the values to give them.
+        let poses: Vec<_> =
+            elements(n).filter_map(|c| self.resolve(c).ok()).filter(|c| c.has_tag_name("HAnimPose")).collect();
+        for p in poses {
+            let mut targets = Vec::new();
+            for j in elements(p).filter(|c| c.has_tag_name("HAnimJoint")) {
+                let name = j.attribute("name").or(j.attribute("DEF")).unwrap_or_default();
+                let Some(&node) = by_name.get(&key(name)) else {
+                    self.scene.report.warn(format!("{}: no joint named '{name}' in the humanoid", p.label()));
+                    continue;
+                };
+                if j.attribute("center").is_some() {
+                    self.scene.report.approximated("HAnimPose joint center (the skeleton's centres are kept)");
+                }
+                let values = (
+                    j.field_or("rotation", Quat::IDENTITY)?,
+                    j.field_or("scale", Vec3::ONE)?,
+                    j.field_or("translation", Vec3::ZERO)?,
+                );
+                targets.push((node, values));
+            }
+            let rest = targets
+                .iter()
+                .map(|&(node, v)| match self.scene.nodes[node as usize].local {
+                    Local::Trs(t) => (t.rotation, t.scale, t.translation),
+                    _ => v,
+                })
+                .collect();
+            self.pose_ids.insert(p.id(), self.scene.poses.len() as u32);
+            self.scene.poses.push(crate::hanim::Pose {
+                targets,
+                rest,
+                all_joints: joints.iter().map(|&(_, node, _)| node).collect(),
+                enabled: p.field_or("enabled", true)?,
+                duration: p.field_or("transitionDuration", 0.0f64)?.max(0.0),
+                pending: None,
+                running: None,
+                active: false,
+            });
         }
         Ok(())
     }
@@ -1730,6 +1840,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             // SFString: bare in XML (`style='BOLD'`), sometimes quoted.
             let st = fs.attribute("style").unwrap_or("PLAIN").trim().trim_matches('"').to_owned();
             style = style.with_names(&family, &st, &justify);
+            style.font = self.library_font(&family);
         }
         Ok(TextLayout {
             strings: g.field_or("string", Vec::new())?,
@@ -1737,6 +1848,56 @@ impl<'a, 'i> Loader<'a, 'i> {
             max_extent: g.field_or("maxExtent", 0.0f32)?,
             style,
         })
+    }
+
+    /// The FontLibrary font (X3D 4.1) FontStyle.family names, if the first family it names that anyone has
+    /// is in a library rather than built in. Libraries anywhere in the file count; each loads once.
+    fn library_font(&mut self, family: &[String]) -> Option<crate::text::LoadedFont> {
+        if self.fonts.is_none() {
+            let libs = self.font_libraries.clone();
+            let mut fonts = Vec::new();
+            for lib in libs {
+                if !lib.field_or("load", true).unwrap_or(true) {
+                    continue;
+                }
+                let alias = lib.attribute("family").unwrap_or("").trim().trim_matches('"').to_owned();
+                let urls: Vec<String> = lib.field_or("url", Vec::new()).unwrap_or_default();
+                let mut tried = Vec::new();
+                let mut found = None;
+                for url in &urls {
+                    let shown = if url.starts_with("data:") { "a data: url" } else { url.as_str() };
+                    let bytes = match (data_url_bytes(url), self.dir) {
+                        (Some(b), _) => Some(b),
+                        (None, Some(dir)) if !url.contains("://") => std::fs::read(dir.join(url)).ok(),
+                        _ => None,
+                    };
+                    match bytes.map(|b| crate::text::LoadedFont::new(b, &alias)) {
+                        Some(Ok(f)) => {
+                            found = Some(f);
+                            break;
+                        }
+                        Some(Err(e)) => tried.push(format!("{shown} ({e})")),
+                        None => tried.push(format!("{shown} (not read)")),
+                    }
+                }
+                match found {
+                    Some(f) => fonts.push(f),
+                    None => self.scene.report.warn(format!("{}: no font loaded from {tried:?}", lib.label())),
+                }
+            }
+            self.fonts = Some(fonts);
+        }
+        let fonts = self.fonts.as_ref()?;
+        for name in family {
+            let name = name.trim();
+            if matches!(name.to_ascii_uppercase().as_str(), "SERIF" | "SANS" | "TYPEWRITER") {
+                return None;
+            }
+            if let Some(f) = fonts.iter().find(|f| f.family.eq_ignore_ascii_case(name)) {
+                return Some(f.clone());
+            }
+        }
+        None
     }
 
     fn points(&self, g: Node<'a, 'i>) -> Result<Vec<Vec3>> {
@@ -4501,6 +4662,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                     AnimNode::Target(Target::Displacer { skin, index })
                 }
                 "HAnimMotion" => AnimNode::Target(Target::Motion(*self.motion_ids.get(&n.id())?)),
+                "HAnimPose" => AnimNode::Target(Target::Pose(*self.pose_ids.get(&n.id())?)),
                 "GeoLOD" => AnimNode::Behaviour(Behaviour::GeoLod { index: *self.geo_lod_ids.get(&n.id())? }),
                 "MovieTexture" => AnimNode::Target(Target::Movie(self.movie_ids.get(&n.id())?.0)),
                 "GeoLocation" => AnimNode::Target(Target::GeoLocation {
@@ -4747,7 +4909,7 @@ fn hanim_skips(parent: Node<'_, '_>, c: Node<'_, '_>) -> bool {
             | "motions"
             | "displacers"
             | "coord"
-    ) || matches!(name, "HAnimDisplacer" | "HAnimMotion" | "Coordinate" | "CoordinateDouble" | "Normal")
+    ) || matches!(name, "HAnimDisplacer" | "HAnimMotion" | "HAnimPose" | "Coordinate" | "CoordinateDouble" | "Normal")
         || (p == "HAnimHumanoid"
             && c.attribute("USE").is_some()
             && matches!(name, "HAnimJoint" | "HAnimSegment" | "HAnimSite")

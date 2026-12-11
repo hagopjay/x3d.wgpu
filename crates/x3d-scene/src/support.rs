@@ -158,9 +158,12 @@ const DRAWN: &[&str] = &[
     // Read as f32 points, like Coordinate (GeoCoordinate keeps f64 for the geospatial nodes).
     "CoordinateDouble",
     "TextureProperties",
+    // X3D 4.1.
+    "FontLibrary",
+    "InlineGeometry",
 ];
 
-const APPROXIMATED: &[&str] = &["MultiTextureCoordinate", "TextureCoordinateGenerator", "TwoSidedMaterial"];
+const APPROXIMATED: &[&str] = &["MultiTextureCoordinate", "TextureCoordinateGenerator", "TwoSidedMaterial", "Tangent"];
 
 const SILENT: &[&str] =
     &["WorldInfo", "ProtoDeclare", "ExternProtoDeclare", "IMPORT", "EXPORT", "IS", "connect", "field", "fieldValue"];

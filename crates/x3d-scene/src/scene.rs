@@ -862,6 +862,8 @@ pub struct Scene {
     pub skins: Vec<crate::hanim::Skin>,
     /// HAnimMotions, played onto their joints by [`Scene::step_motions`].
     pub motions: Vec<crate::hanim::Motion>,
+    /// HAnimPoses (X3D 4.1), run by [`Scene::step_poses`] and their events.
+    pub poses: Vec<crate::hanim::Pose>,
     /// The frame geospatial coordinates are drawn in, when the scene has any ([`crate::geo`]).
     pub geo: Option<crate::geo::GeoFrame>,
     /// MovieTextures, played by their materials' texture matrices ([`crate::movie`]).
@@ -1086,6 +1088,7 @@ impl Scene {
             draws: self.draws.len() as u32,
             geo_lods: self.geo_lods.len() as u32,
             movies: self.movies.len() as u32,
+            poses: self.poses.len() as u32,
         };
         let shader_offset = self.shaders.len() as u32;
         // The child's root hangs under the Inline's node; its other nodes keep

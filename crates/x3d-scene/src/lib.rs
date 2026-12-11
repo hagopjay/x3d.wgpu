@@ -43,6 +43,7 @@ pub mod geometry2d;
 pub mod hanim;
 pub mod interp;
 pub mod layering;
+pub mod meshfile;
 pub mod movie;
 pub mod multitex;
 pub mod navigate;

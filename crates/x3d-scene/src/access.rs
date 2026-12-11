@@ -66,6 +66,7 @@ pub fn fields_of(nodes: &[AnimNode], node: u32) -> &'static [(&'static str, &'st
                 &[("loop", "SFBool"), ("speed", "SFFloat"), ("startTime", "SFTime"), ("stopTime", "SFTime")]
             }
             Target::Motion(_) => &[("enabled", "SFBool"), ("loop", "SFBool"), ("frameIndex", "SFInt32")],
+            Target::Pose(_) => &[("enabled", "SFBool"), ("transitionDuration", "SFTime"), ("isActive", "SFBool")],
             Target::Visible(_) | Target::Shader(_) => &[],
         },
         Some(AnimNode::Behaviour(Behaviour::TimeSensor { .. })) => &[
@@ -166,6 +167,15 @@ impl Scene {
                         "speed" => v(Value::Float(m.speed as f32)),
                         "startTime" => v(Value::Time(m.start)),
                         "stopTime" => v(Value::Time(m.stop)),
+                        _ => None,
+                    }
+                }
+                Target::Pose(p) => {
+                    let p = self.poses.get(*p as usize)?;
+                    match field {
+                        "enabled" => v(Value::Bool(p.enabled)),
+                        "transitionDuration" => v(Value::Time(p.duration)),
+                        "isActive" => v(Value::Bool(p.active)),
                         _ => None,
                     }
                 }
