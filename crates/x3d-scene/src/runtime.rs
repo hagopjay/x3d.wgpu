@@ -494,6 +494,8 @@ pub enum Target {
     TextureTransform { materials: Vec<u32>, fields: TextureTransform2D },
     /// A ComposedShader: its fields by name, as indices into `Scene::shader_fields`.
     Shader(Vec<(String, u32)>),
+    /// A MovieTexture: index into [`Scene::movies`] (its time fields; it sends `isActive`, `elapsedTime`, `duration`).
+    Movie(u32),
     /// A GeoLocation: `geoCoords` events (in `system`) move its transform nodes ([`Scene::geo`]'s frame).
     GeoLocation { nodes: Vec<u32>, system: crate::geo::GeoSystem, coords: glam::DVec3 },
     /// A Coordinate under an IndexedFaceSet or triangle set: index into [`Scene::morphs`].
@@ -605,6 +607,7 @@ impl Animation {
                         Target::Displacer { skin: skin + offsets.skins, index: *index }
                     }
                     Target::Motion(m) => Target::Motion(m + offsets.motions),
+                    Target::Movie(m) => Target::Movie(m + offsets.movies),
                     Target::GeoLocation { nodes, system, coords } => {
                         Target::GeoLocation { nodes: shift(nodes, offsets.nodes), system: *system, coords: *coords }
                     }
@@ -632,6 +635,7 @@ pub(crate) struct Offsets {
     pub motions: u32,
     pub draws: u32,
     pub geo_lods: u32,
+    pub movies: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -879,7 +883,13 @@ impl Scene {
 
     /// [`Scene::advance_with`]; `wait`: a still, whose streamed GeoLOD tiles are loaded before it goes on.
     fn advance_inner(&mut self, t: f64, host: Option<&mut dyn ScriptHost>, wait: bool) -> Changes {
-        let (geo, levels) = if self.geo_lods.is_empty() { Default::default() } else { self.step_geo_lods(wait) };
+        let (mut geo, mut levels) =
+            if self.geo_lods.is_empty() { Default::default() } else { self.step_geo_lods(wait) };
+        if !self.movies.is_empty() {
+            let (moved, sent) = self.step_movies(LOAD_TIME + t.max(0.0));
+            geo.materials |= moved;
+            levels.extend(sent);
+        }
         let levels: Vec<(u32, Cow<'static, str>, Value)> =
             levels.into_iter().map(|(n, f, v)| (n, Cow::Borrowed(f), v)).collect();
         let mut anim = std::mem::take(&mut self.animation);
@@ -1383,6 +1393,11 @@ impl Scene {
             }
             Target::Motion(m) => {
                 if let Some(m) = self.motions.get_mut(*m as usize) {
+                    m.receive(field, v);
+                }
+            }
+            Target::Movie(m) => {
+                if let Some(m) = self.movies.get_mut(*m as usize) {
                     m.receive(field, v);
                 }
             }

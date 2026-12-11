@@ -392,11 +392,14 @@ impl PointStyle {
     }
 }
 
-/// A ComposedShader (GLSL), as written in the file. The renderer translates it.
+/// A ComposedShader, ProgramShader or PackagedShader, as written in the file. The renderer translates it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShaderSource {
     /// e.g. `ComposedShader "FacetShader"`.
     pub label: String,
+    /// GLSL (X_ITE's dialect), or, with `language='WGSL'` (a project extension), WGSL modules whose `@vertex`
+    /// and `@fragment` entry points draw directly (a PackagedShader's one module holds both).
+    pub wgsl: bool,
     pub vertex: String,
     pub fragment: String,
     /// The shader's `<field>`s: name → index into [`Scene::shader_fields`].
@@ -840,6 +843,8 @@ pub struct Scene {
     pub motions: Vec<crate::hanim::Motion>,
     /// The frame geospatial coordinates are drawn in, when the scene has any ([`crate::geo`]).
     pub geo: Option<crate::geo::GeoFrame>,
+    /// MovieTextures, played by their materials' texture matrices ([`crate::movie`]).
+    pub movies: Vec<crate::movie::Movie>,
     /// GeoLODs: streamed terrain tiles ([`crate::geolod`]).
     pub geo_lods: Vec<crate::geolod::GeoLod>,
     /// How many pixels of screen-space error make a GeoLOD without a `range` load its children (0: the default, 2).
@@ -1059,6 +1064,7 @@ impl Scene {
             motions: self.motions.len() as u32,
             draws: self.draws.len() as u32,
             geo_lods: self.geo_lods.len() as u32,
+            movies: self.movies.len() as u32,
         };
         let shader_offset = self.shaders.len() as u32;
         // The child's root hangs under the Inline's node; its other nodes keep
@@ -1079,6 +1085,10 @@ impl Scene {
         self.shader_fields.extend(child.shader_fields.iter().copied());
         self.morphs.extend(child.morphs.iter().cloned());
         self.absorb_hanim(child, o.nodes, o.morphs);
+        self.movies.extend(child.movies.iter().map(|m| crate::movie::Movie {
+            materials: m.materials.iter().map(|&(id, base)| (id + o.materials, base)).collect(),
+            ..m.clone()
+        }));
         let lod_base = self.geo_lods.len() as u32;
         self.geo_lods.extend(child.geo_lods.iter().map(|l| crate::geolod::GeoLod {
             node: l.node + o.nodes,

@@ -31,6 +31,7 @@ impl Support {
 }
 
 const DRAWN: &[&str] = &[
+    "MovieTexture",
     "TextureProjector",
     "TextureProjectorParallel",
     "GeneratedCubeMapTexture",
@@ -147,6 +148,9 @@ const DRAWN: &[&str] = &[
     "BoundedPhysicsModel",
     "ComposedShader",
     "ShaderPart",
+    "ProgramShader",
+    "ShaderProgram",
+    "PackagedShader",
     "ROUTE",
 ];
 
