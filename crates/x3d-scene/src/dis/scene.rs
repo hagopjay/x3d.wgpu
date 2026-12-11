@@ -28,6 +28,11 @@ impl Scene {
         self.dis.clock_offset = unix_now - (LOAD_TIME + t.max(0.0));
     }
 
+    /// The (address, port) pairs a host must listen on.
+    pub fn dis_listen_channels(&self) -> Vec<(String, u16)> {
+        self.dis.listen_channels()
+    }
+
     pub fn has_dis(&self) -> bool {
         !self.dis.is_empty()
     }

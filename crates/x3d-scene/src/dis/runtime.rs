@@ -1211,6 +1211,21 @@ impl Dis {
         v
     }
 
+    /// The channels a host must listen on: those of the nodes that read (readers and managers).
+    pub fn listen_channels(&self) -> Vec<(String, u16)> {
+        let mut v: Vec<(String, u16)> = self
+            .espdus
+            .iter()
+            .filter(|e| e.spawned.is_none() && e.net.mode == Mode::Reader)
+            .map(|e| e.net.destination())
+            .chain(self.radios.iter().filter(|r| r.net.mode == Mode::Reader).map(|r| r.net.destination()))
+            .chain(self.managers.iter().map(|m| m.net().destination()))
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
     fn send(&mut self, net: &mut Net, pdu: &Pdu) {
         let Ok(bytes) = codec::encode(pdu) else {
             self.stats.errors += 1;

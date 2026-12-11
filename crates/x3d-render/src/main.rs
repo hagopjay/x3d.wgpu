@@ -238,6 +238,24 @@ enum Command {
         #[arg(long, value_enum, default_value_t = Profile::Auto)]
         profile: Profile,
     },
+    /// Send the scripted DIS exercise (31 invented tracks over all nine dead-reckoning algorithms) over UDP,
+    /// for `view` on a scene with a DISEntityManager, or any other DIS application.
+    DisSend {
+        /// Multicast group, broadcast address (ending .255) or host.
+        #[arg(long, default_value = "239.1.2.3")]
+        address: String,
+        #[arg(long, default_value_t = 3000)]
+        port: u16,
+        /// Stop after this many seconds (default: run until stopped).
+        #[arg(long)]
+        seconds: Option<f64>,
+        /// Send every track at this rate (Hz) instead of by the 1 m / 3° thresholds.
+        #[arg(long)]
+        rate: Option<f64>,
+        /// How many of the 31 tracks.
+        #[arg(long, default_value_t = 31)]
+        tracks: usize,
+    },
 }
 
 /// Options shared by `view` and `render`.
@@ -859,6 +877,9 @@ fn main() -> Result<()> {
                 None => println!("{text}"),
             }
             Ok(())
+        }
+        Command::DisSend { address, port, seconds, rate, tracks } => {
+            x3d_render::disnet::send_exercise(&address, port, seconds, rate, tracks)
         }
         Command::Adapters { backend, budget, profile } => {
             let adapters = x3d_render::gpu::list_adapters(backend);
