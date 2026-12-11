@@ -157,6 +157,7 @@ fn floats_of(v: Value) -> Vec<f32> {
         Value::Time(t) => vec![t as f32],
         Value::Vec2(v) => v.to_array().to_vec(),
         Value::Vec3(v) => v.to_array().to_vec(),
+        Value::Vec3d(v) => v.as_vec3().to_array().to_vec(),
         Value::Vec4(v) => v.to_array().to_vec(),
         Value::Rotation(q) => {
             let (axis, angle) = q.to_axis_angle();

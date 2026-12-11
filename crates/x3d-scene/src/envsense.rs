@@ -54,11 +54,13 @@ pub struct EnvSensor {
     pub active: bool,
     /// The last `position_changed` / `orientation_changed` sent, to send only changes.
     last: Option<(Vec3, Quat)>,
+    /// A GeoProximitySensor: it also sends `geoCoord_changed`, the viewer in this system (scene frame second).
+    pub geo: Option<(crate::geo::GeoSystem, crate::geo::GeoFrame)>,
 }
 
 impl EnvSensor {
     pub fn new(kind: EnvKind, node: u32, center: Vec3, size: Vec3, enabled: bool) -> Self {
-        Self { kind, node, center, size, enabled, active: false, last: None }
+        Self { kind, node, center, size, enabled, active: false, last: None, geo: None }
     }
 
     /// A box with a zero (or negative) side senses nothing (19775-1 22.2.1).
@@ -156,6 +158,10 @@ impl EnvSensor {
             let (lp, lr) = self.last.map_or((None, None), |(p, r)| (Some(p), Some(r)));
             if lp.is_none_or(|q| q.distance_squared(p) > 1e-12) {
                 out.push(("position", Value::Vec3(p)));
+                if let Some((system, frame)) = &self.geo {
+                    let at = world.transform_point3(p).as_dvec3();
+                    out.push(("geoCoord", Value::Vec3d(system.from_geocentric(frame.to_geocentric(at)))));
+                }
             }
             if lr.is_none_or(|q| q.dot(r).abs() < 1.0 - 1e-7) {
                 out.push(("orientation", Value::Rotation(r)));

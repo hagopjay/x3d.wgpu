@@ -178,6 +178,8 @@ impl From<Value> for Value4 {
             Value::Bool(b) => Self::I([i32::from(b), 0, 0, 0]),
             Value::Vec2(v) => Self::F([v.x, v.y, 0.0, 0.0]),
             Value::Vec3(v) => Self::F(v.extend(0.0).into()),
+            // SFVec3d: a shader's floats are 32-bit.
+            Value::Vec3d(v) => Self::F(v.as_vec3().extend(0.0).into()),
             Value::Vec4(v) => Self::F(v.into()),
             // SFRotation → vec4(axis, angle), as X_ITE passes it.
             Value::Rotation(q) => {

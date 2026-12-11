@@ -808,7 +808,7 @@ impl ApplicationHandler<UserEvent> for App {
                 // Animation: run the event graph to "now", push what changed.
                 let t = s.clock.now();
                 let physics = self.physics.get_or_insert_with(|| x3d_physics::Physics::new(&self.scene));
-                let animated = !self.scene.animation.is_empty() || !physics.is_empty();
+                let animated = !self.scene.animation.is_empty() || !physics.is_empty() || self.scene.has_geo_lods();
                 // Walking or flying: move by the keys held since the last frame.
                 let mut walking = false;
                 if let Some(w) = &mut s.input.walker {

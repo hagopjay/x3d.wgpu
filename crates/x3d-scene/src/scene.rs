@@ -811,6 +811,12 @@ pub struct Scene {
     pub skins: Vec<crate::hanim::Skin>,
     /// HAnimMotions, played onto their joints by [`Scene::step_motions`].
     pub motions: Vec<crate::hanim::Motion>,
+    /// The frame geospatial coordinates are drawn in, when the scene has any ([`crate::geo`]).
+    pub geo: Option<crate::geo::GeoFrame>,
+    /// GeoLODs: streamed terrain tiles ([`crate::geolod`]).
+    pub geo_lods: Vec<crate::geolod::GeoLod>,
+    /// How many pixels of screen-space error make a GeoLOD without a `range` load its children (0: the default, 2).
+    pub geo_pixel_error: f32,
     /// Scenes Scripts made with `Browser.createX3DFromString`, and where they were added ([`crate::browser`]).
     pub created: Vec<crate::browser::Created>,
     /// Scripts with Wasm code (project extension), run by a `ScriptHost`.
@@ -972,6 +978,7 @@ impl Scene {
             skins: self.skins.len() as u32,
             motions: self.motions.len() as u32,
             draws: self.draws.len() as u32,
+            geo_lods: self.geo_lods.len() as u32,
         };
         let shader_offset = self.shaders.len() as u32;
         // The child's root hangs under the Inline's node; its other nodes keep
@@ -992,6 +999,13 @@ impl Scene {
         self.shader_fields.extend(child.shader_fields.iter().copied());
         self.morphs.extend(child.morphs.iter().cloned());
         self.absorb_hanim(child, o.nodes, o.morphs);
+        let lod_base = self.geo_lods.len() as u32;
+        self.geo_lods.extend(child.geo_lods.iter().map(|l| crate::geolod::GeoLod {
+            node: l.node + o.nodes,
+            switch: l.switch + o.switches,
+            parent: l.parent.map(|p| p + lod_base),
+            ..l.clone()
+        }));
         let label_offset = self.labels.len() as u32;
         self.labels.extend(child.labels.iter().cloned());
         self.draws.extend(child.draws.iter().map(|d| {
