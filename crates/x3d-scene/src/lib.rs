@@ -35,6 +35,8 @@ pub mod envsense;
 pub mod error;
 pub mod fields;
 pub mod follow;
+pub mod geo;
+pub mod geolod;
 pub mod geometry;
 pub mod geometry2d;
 pub mod hanim;

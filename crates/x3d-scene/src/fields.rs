@@ -207,6 +207,31 @@ impl FieldValue for f64 {
     }
 }
 
+/// SFVec3d: geospatial coordinates stay in f64.
+impl FieldValue for glam::DVec3 {
+    fn parse_field(s: &str) -> Result<Self, FieldError> {
+        fixed_f64::<3>(s).map(glam::DVec3::from)
+    }
+}
+
+/// MFVec3d.
+impl FieldValue for Vec<glam::DVec3> {
+    fn parse_field(s: &str) -> Result<Self, FieldError> {
+        let v = doubles(s)?;
+        if v.len() % 3 != 0 {
+            return Err(FieldError::NotAMultiple { group: 3, found: v.len() });
+        }
+        Ok(v.chunks_exact(3).map(|r| glam::DVec3::new(r[0], r[1], r[2])).collect())
+    }
+}
+
+/// MFDouble.
+impl FieldValue for Vec<f64> {
+    fn parse_field(s: &str) -> Result<Self, FieldError> {
+        doubles(s)
+    }
+}
+
 /// MFRotation: groups of four (axis x y z, angle).
 impl FieldValue for Vec<Quat> {
     fn parse_field(s: &str) -> Result<Self, FieldError> {

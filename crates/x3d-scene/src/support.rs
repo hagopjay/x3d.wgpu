@@ -179,12 +179,16 @@ const CONDITIONAL: &[&str] = &[
 ];
 
 pub fn static_support(name: &str) -> Support {
-    if CONDITIONAL.contains(&name) || crate::picking::PICK_SENSORS.contains(&name) {
+    if CONDITIONAL.contains(&name)
+        || crate::picking::PICK_SENSORS.contains(&name)
+        || matches!(name, "GeoTouchSensor" | "GeoProximitySensor")
+    {
         Support::Conditional
     } else if DRAWN.contains(&name)
         || crate::follow::FOLLOWERS.contains(&name)
         || crate::nurbs::NURBS_NODES.contains(&name)
         || crate::hanim::HANIM_NODES.contains(&name)
+        || crate::geo::GEO_NODES.contains(&name) && !matches!(name, "GeoMetadata" | "GeoOrigin")
         || name == "PickableGroup"
         || crate::sound::is_sound_node(name)
         || crate::physics::PHYSICS_NODES.contains(&name) && !matches!(name, "MotorJoint" | "CollisionSpace")
@@ -193,7 +197,7 @@ pub fn static_support(name: &str) -> Support {
         Support::Drawn
     } else if APPROXIMATED.contains(&name) {
         Support::Approximated
-    } else if SILENT.contains(&name) || name.starts_with("Metadata") {
+    } else if SILENT.contains(&name) || name.starts_with("Metadata") || matches!(name, "GeoMetadata" | "GeoOrigin") {
         // Metadata carries data, no picture (some of it is read: S8 `sync`, glTF material extensions).
         Support::Silent
     } else {

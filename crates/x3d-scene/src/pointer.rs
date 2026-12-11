@@ -30,7 +30,8 @@ pub struct SensorRef {
 }
 
 /// The node names this module runs.
-pub const POINTER_SENSORS: &[&str] = &["TouchSensor", "PlaneSensor", "CylinderSensor", "SphereSensor"];
+pub const POINTER_SENSORS: &[&str] =
+    &["TouchSensor", "GeoTouchSensor", "PlaneSensor", "CylinderSensor", "SphereSensor"];
 
 /// What a pointer did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -440,9 +441,13 @@ impl Scene {
         // Where a TouchSensor is hit, in its own space.
         if let Some(h) = hit {
             for &s in &now_over {
-                if let Some(AnimNode::Behaviour(Behaviour::TouchSensor { node, .. })) =
+                if let Some(AnimNode::Behaviour(Behaviour::TouchSensor { node, geo, .. })) =
                     self.animation.nodes.get(s as usize)
                 {
+                    if let (Some(system), Some(frame)) = (geo, self.geo) {
+                        let c = system.from_geocentric(frame.to_geocentric(h.point.as_dvec3()));
+                        events.push((s, "hitGeoCoord", Value::Vec3d(c)));
+                    }
                     let world = self.nodes[*node as usize].world;
                     let inv = world.inverse();
                     // Normals go back with the transpose of the local → world matrix.

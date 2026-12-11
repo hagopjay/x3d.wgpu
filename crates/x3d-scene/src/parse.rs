@@ -17,6 +17,8 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use roxmltree::{Document, Node, NodeId};
 
+mod geo_load;
+
 use crate::envsense::{EnvKind, EnvSensor, KeySensor, StringSensor};
 use crate::error::{Error, Result};
 use crate::fields::FieldValue;
@@ -58,6 +60,9 @@ struct InlineState {
     /// Each file is parsed once, however often it's Inlined.
     /// 🦀 `Arc<Scene>`: shared, immutable, cheap to hand out again.
     cache: HashMap<PathBuf, Arc<Scene>>,
+    /// Where geospatial coordinates are drawn: decided by the first file that has any, shared by its Inlines
+    /// and streamed GeoLOD tiles ([`crate::geo`]).
+    geo: Option<crate::geo::GeoFrame>,
 }
 
 const MAX_DEPTH: usize = 256;
@@ -73,6 +78,13 @@ pub fn load_with(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<Scene> {
     let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
     let mut state = InlineState { stack: vec![path.clone()], ..Default::default() };
     load_file(&path, opts, &mut state)
+}
+
+/// Load a GeoLOD's child file, drawn in the frame of the scene that streams it in (see [`crate::geolod`]).
+pub(crate) fn load_tile(path: &Path, frame: Option<crate::geo::GeoFrame>) -> Result<Scene> {
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let mut state = InlineState { stack: vec![path.clone()], geo: frame, ..Default::default() };
+    load_file(&path, &LoadOptions::default(), &mut state)
 }
 
 fn load_file(path: &Path, opts: &LoadOptions, state: &mut InlineState) -> Result<Scene> {
@@ -145,6 +157,16 @@ fn parse_inner(xml: &str, opts: &LoadOptions, dir: Option<&Path>, state: &mut In
     let scene_el = doc.descendants().find(|n| n.has_tag_name("Scene")).ok_or(Error::NoScene)?;
 
     let mut loader = Loader::new(&doc, opts, dir, state);
+    if loader.inline.geo.is_none() {
+        if let Some((frame, implicit)) = geo_load::initial_frame(&doc) {
+            loader.inline.geo = Some(frame);
+            if implicit {
+                loader.scene.report.approximated(
+                    "no GeoOrigin: geospatial coordinates are drawn around the first one, with its up as +Y",
+                );
+            }
+        }
+    }
     loader.children(scene_el, Mat4::IDENTITY, 0)?;
     loader.wire_routes(&doc);
     // Nodes behind PROTO interfaces join the event graph even when no ROUTE names them, so SAI can reach them.
@@ -155,6 +177,10 @@ fn parse_inner(xml: &str, opts: &LoadOptions, dir: Option<&Path>, state: &mut In
     }
     loader.count_silent_drops(scene_el);
     let mut scene = loader.finish();
+    // The tiles the first viewpoint needs are loaded now, so a still shows them; later ones stream.
+    if scene.has_geo_lods() {
+        scene.step_geo_lods(true);
+    }
     // A first placement for Layouts and screen text; hosts call `set_viewport` with the real window.
     if scene.has_layouts() {
         scene.set_viewport(1280, 720);
@@ -222,7 +248,7 @@ fn default_container(name: &str) -> &'static str {
     match name {
         "Appearance" => "appearance",
         "FontStyle" | "ScreenFontStyle" => "fontStyle",
-        "Coordinate" | "CoordinateDouble" => "coord",
+        "Coordinate" | "CoordinateDouble" | "GeoCoordinate" => "coord",
         "Color" | "ColorRGBA" => "color",
         "Normal" => "normal",
         "TextureCoordinate" | "TextureCoordinateGenerator" | "MultiTextureCoordinate" => "texCoord",
@@ -232,9 +258,8 @@ fn default_container(name: &str) -> &'static str {
         "FillProperties" => "fillProperties",
         n if n.ends_with("Material") => "material",
         n if n.ends_with("Texture") || n.ends_with("Texture3D") => "texture",
-        "Box" | "Sphere" | "Cone" | "Cylinder" | "Text" | "ElevationGrid" | "Extrusion" | "PointSet" | "LineSet" => {
-            "geometry"
-        }
+        "Box" | "Sphere" | "Cone" | "Cylinder" | "Text" | "ElevationGrid" | "GeoElevationGrid" | "Extrusion"
+        | "PointSet" | "LineSet" => "geometry",
         n if n.contains("FaceSet") || n.contains("TriangleSet") || n.contains("QuadSet") || n.ends_with("2D") => {
             "geometry"
         }
@@ -249,7 +274,8 @@ fn elements<'a, 'i>(n: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
 }
 
 /// Sensors made where they stand (their box, or what they watch, is in their parent's space).
-const ENV_SENSORS: &[&str] = &["ProximitySensor", "VisibilitySensor", "TransformSensor", "KeySensor", "StringSensor"];
+const ENV_SENSORS: &[&str] =
+    &["ProximitySensor", "GeoProximitySensor", "VisibilitySensor", "TransformSensor", "KeySensor", "StringSensor"];
 
 /// Grouping nodes we treat as plain groups.
 const GROUPS: &[&str] =
@@ -400,6 +426,10 @@ struct Loader<'a, 'i> {
     draw_pick: HashMap<u32, (bool, Vec<String>)>,
     /// Pick sensors (event-graph node, element), given their targets once every node is drawn.
     pick_sensors: Vec<(u32, Node<'a, 'i>)>,
+    /// The first viewpoint was a GeoViewpoint: navigation speed is scaled by this (its elevation / 10).
+    geo_speed: Option<f32>,
+    /// GeoLOD node → its index in `Scene::geo_lods`.
+    geo_lod_ids: HashMap<NodeId, u32>,
 }
 
 impl<'a, 'i> Loader<'a, 'i> {
@@ -467,6 +497,8 @@ impl<'a, 'i> Loader<'a, 'i> {
                 .filter_map(|n| n.attribute("USE").or_else(|| n.attribute("DEF")))
                 .collect(),
             pick_draws: HashMap::new(),
+            geo_speed: None,
+            geo_lod_ids: HashMap::new(),
             pickables: Vec::new(),
             draw_pick: HashMap::new(),
             pick_sensors: Vec::new(),
@@ -749,6 +781,12 @@ impl<'a, 'i> Loader<'a, 'i> {
             "TextureProjector" | "TextureProjectorParallel" => self.projector(n),
             "EnvironmentLight" => self.environment_light(n),
             "Viewpoint" | "OrthoViewpoint" => self.viewpoint(n, world),
+            "GeoViewpoint" => self.geo_viewpoint(n, world),
+            "GeoLocation" => self.geo_location(n, world, depth),
+            "GeoTransform" => self.geo_transform(n, world, depth),
+            "GeoLOD" => self.geo_lod(n, world, depth),
+            // Read by the nodes that name them (the scene's frame comes from the first GeoOrigin).
+            "GeoOrigin" | "GeoMetadata" => Ok(()),
             // Viewpoints in a group: listed under its description (or hidden with it); the group's
             // `size` / `center` region, which would offer them only near it, is not kept.
             "ViewpointGroup" => {
@@ -1158,6 +1196,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             | "QuadSet"
             | "IndexedQuadSet" => self.triangle_family(g)?.tessellate(),
             "ElevationGrid" => self.elevation_grid(g)?.tessellate(),
+            "GeoElevationGrid" => self.geo_elevation_grid(g)?.tessellate(),
             "Extrusion" => self.extrusion(g)?.tessellate(),
             "IndexedLineSet" | "LineSet" => self.lines(g)?,
             "Arc2D" => geometry2d::arc(
@@ -1656,7 +1695,8 @@ impl<'a, 'i> Loader<'a, 'i> {
     }
 
     fn points(&self, g: Node<'a, 'i>) -> Result<Vec<Vec3>> {
-        match self.child(g, &["Coordinate", "CoordinateDouble"])? {
+        match self.child(g, &["Coordinate", "CoordinateDouble", "GeoCoordinate"])? {
+            Some(c) if c.has_tag_name("GeoCoordinate") => self.geo_coordinate(c),
             Some(c) => c.field_or("point", Vec::new()),
             None => Ok(Vec::new()),
         }
@@ -3597,7 +3637,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                     finished: f64::NAN,
                 }),
                 // Only a Viewpoint the scene drew becomes a source; the first is bound at load.
-                "Viewpoint" | "OrthoViewpoint" => {
+                "Viewpoint" | "OrthoViewpoint" | "GeoViewpoint" => {
                     let index = *users.first()?;
                     AnimNode::Behaviour(Behaviour::Viewpoint { index, pending: index == 0 })
                 }
@@ -3686,7 +3726,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                 "IntegerTrigger" => {
                     AnimNode::Behaviour(Behaviour::IntegerTrigger { key: n.field_or("integerKey", -1).unwrap_or(-1) })
                 }
-                "TouchSensor" => {
+                "TouchSensor" | "GeoTouchSensor" => {
                     // The grouping nodes around it, nearest first: a click on
                     // a group's geometry reaches the sensors beside it.
                     let groups = n
@@ -3705,6 +3745,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                         active: false,
                         groups,
                         node: self.node(),
+                        geo: n.has_tag_name("GeoTouchSensor").then(|| self.geo_system(n)),
                     })
                 }
                 "ProximitySensor" | "VisibilitySensor" | "TransformSensor" => {
@@ -3795,10 +3836,47 @@ impl<'a, 'i> Loader<'a, 'i> {
                     AnimNode::Target(Target::Displacer { skin, index })
                 }
                 "HAnimMotion" => AnimNode::Target(Target::Motion(*self.motion_ids.get(&n.id())?)),
-                "Transform" | "HAnimHumanoid" | "HAnimJoint" | "HAnimSite" => AnimNode::Target(Target::Transform {
+                "GeoLOD" => AnimNode::Behaviour(Behaviour::GeoLod { index: *self.geo_lod_ids.get(&n.id())? }),
+                "GeoLocation" => AnimNode::Target(Target::GeoLocation {
                     nodes: users,
-                    visible: self.visibility.get(&n.id()).cloned().unwrap_or_default(),
+                    system: self.geo_system(n),
+                    coords: n.field_or("geoCoords", glam::DVec3::ZERO).unwrap_or_default(),
                 }),
+                "GeoPositionInterpolator" => {
+                    let system = self.geo_system(n);
+                    let values = n.field_or("keyValue", Vec::new()).unwrap_or_default();
+                    let frame = self.geo_frame();
+                    AnimNode::Behaviour(Behaviour::GeoInterpolator(Box::new(crate::geo::GeoInterpolator {
+                        key: key.clone(),
+                        values,
+                        system,
+                        frame,
+                    })))
+                }
+                "GeoProximitySensor" => {
+                    let system = self.geo_system(n);
+                    let frame = self.geo_frame();
+                    // X3D 3.3 renamed geoCenter to center; both are geospatial coordinates.
+                    let field = if n.attribute("center").is_some() { "center" } else { "geoCenter" };
+                    let gc = system.to_geocentric(n.field_or(field, glam::DVec3::ZERO).unwrap_or_default());
+                    let world = self.scene.nodes[self.node() as usize].world;
+                    let center = world.inverse().transform_point3(frame.to_scene(gc));
+                    let mut e = EnvSensor::new(
+                        EnvKind::Proximity,
+                        self.node(),
+                        center,
+                        n.field_or("size", Vec3::ZERO).unwrap_or(Vec3::ZERO),
+                        n.field_or("enabled", true).unwrap_or(true),
+                    );
+                    e.geo = Some((system, frame));
+                    AnimNode::Behaviour(Behaviour::Env(Box::new(e)))
+                }
+                "Transform" | "GeoTransform" | "HAnimHumanoid" | "HAnimJoint" | "HAnimSite" => {
+                    AnimNode::Target(Target::Transform {
+                        nodes: users,
+                        visible: self.visibility.get(&n.id()).cloned().unwrap_or_default(),
+                    })
+                }
                 "Material" | "UnlitMaterial" | "PhysicalMaterial" | "TwoSidedMaterial" => {
                     AnimNode::Target(Target::Material(users))
                 }
@@ -3902,6 +3980,10 @@ impl<'a, 'i> Loader<'a, 'i> {
     }
 
     fn finish(mut self) -> Scene {
+        if let Some(scale) = self.geo_speed {
+            self.scene.navigation.speed *= scale;
+        }
+        self.scene.geo = self.inline.geo;
         for (sensor, target) in std::mem::take(&mut self.sensor_targets) {
             // A Transform's users are its transform nodes; the first instance is the one watched.
             let node = self.users.get(&target).and_then(|u| u.first().copied());

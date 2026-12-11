@@ -58,6 +58,7 @@ pub fn fields_of(nodes: &[AnimNode], node: u32) -> &'static [(&'static str, &'st
                 ("lineBounds", "MFVec2f"),
             ],
             Target::Displacer { .. } => &[("weight", "SFFloat")],
+            Target::GeoLocation { .. } => &[("geoCoords", "SFVec3d")],
             Target::Motion(_) => &[("enabled", "SFBool"), ("loop", "SFBool"), ("frameIndex", "SFInt32")],
             Target::Visible(_) | Target::Shader(_) => &[],
         },
@@ -144,6 +145,7 @@ impl Scene {
                 Target::Displacer { skin, index } if field == "weight" => {
                     v(Value::Float(self.skins.get(*skin as usize)?.displacers.get(*index as usize)?.weight))
                 }
+                Target::GeoLocation { coords, .. } if field == "geoCoords" => v(Value::Vec3d(*coords)),
                 Target::Motion(m) => {
                     let m = self.motions.get(*m as usize)?;
                     match field {

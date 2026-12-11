@@ -34,6 +34,8 @@ pub enum Value {
     Time(f64),
     Vec2(Vec2),
     Vec3(Vec3),
+    /// An SFVec3d: geospatial coordinates, kept in f64 (see [`crate::geo`]).
+    Vec3d(glam::DVec3),
     Vec4(glam::Vec4),
     Rotation(Quat),
     /// An SFString, kept in [`Pool::strings`] (see [`Scene::string`]) so `Value` stays `Copy`.
@@ -151,7 +153,16 @@ impl Value {
     pub(crate) fn vec3(self) -> Option<Vec3> {
         match self {
             Self::Vec3(v) => Some(v),
+            Self::Vec3d(v) => Some(v.as_vec3()),
             Self::Vec2(v) => Some(v.extend(0.0)),
+            _ => None,
+        }
+    }
+    /// An SFVec3d, or an SFVec3f widened to one.
+    pub(crate) fn vec3d(self) -> Option<glam::DVec3> {
+        match self {
+            Self::Vec3d(v) => Some(v),
+            Self::Vec3(v) => Some(v.as_dvec3()),
             _ => None,
         }
     }
@@ -363,6 +374,12 @@ pub enum Behaviour {
     Spline(Box<crate::interp::Spline>),
     /// SquadOrientationInterpolator.
     Squad(Box<crate::interp::Squad>),
+    /// A GeoLOD as an event source: `level_changed` when it switches (index into [`Scene::geo_lods`]).
+    GeoLod {
+        index: u32,
+    },
+    /// GeoPositionInterpolator: `geovalue_changed` in its geoSystem, `value_changed` in the scene's frame.
+    GeoInterpolator(Box<crate::geo::GeoInterpolator>),
     /// NurbsSurfaceInterpolator: an SFVec2f `set_fraction` (u, v) → `position_changed` and `normal_changed`.
     NurbsSurface(Box<crate::nurbs::Surface>),
     /// EaseInEaseOut: `set_fraction` → `modifiedFraction_changed`.
@@ -385,6 +402,8 @@ pub enum Behaviour {
         groups: Vec<String>,
         /// The transform node whose space `hitPoint` is in (index into [`Scene::nodes`]).
         node: u32,
+        /// A GeoTouchSensor: `hitGeoCoord_changed` is sent in this system too.
+        geo: Option<crate::geo::GeoSystem>,
     },
     /// A PlaneSensor, CylinderSensor or SphereSensor, run by [`Scene::pointer`].
     Drag(Box<crate::pointer::Drag>),
@@ -475,6 +494,8 @@ pub enum Target {
     TextureTransform { materials: Vec<u32>, fields: TextureTransform2D },
     /// A ComposedShader: its fields by name, as indices into `Scene::shader_fields`.
     Shader(Vec<(String, u32)>),
+    /// A GeoLocation: `geoCoords` events (in `system`) move its transform nodes ([`Scene::geo`]'s frame).
+    GeoLocation { nodes: Vec<u32>, system: crate::geo::GeoSystem, coords: glam::DVec3 },
     /// A Coordinate under an IndexedFaceSet or triangle set: index into [`Scene::morphs`].
     Coordinate(u32),
     /// A Text whose `string` events re-lay it out into the vertex buffer of [`Scene::morphs`]`[morph]`,
@@ -547,6 +568,7 @@ impl Animation {
                         d.node += offsets.nodes;
                         Behaviour::Drag(d)
                     }
+                    Behaviour::GeoLod { index } => Behaviour::GeoLod { index: index + offsets.geo_lods },
                     Behaviour::Pick(p) => {
                         let mut p = p.clone();
                         p.node += offsets.nodes;
@@ -583,6 +605,9 @@ impl Animation {
                         Target::Displacer { skin: skin + offsets.skins, index: *index }
                     }
                     Target::Motion(m) => Target::Motion(m + offsets.motions),
+                    Target::GeoLocation { nodes, system, coords } => {
+                        Target::GeoLocation { nodes: shift(nodes, offsets.nodes), system: *system, coords: *coords }
+                    }
                     Target::Text { morph, layout, capacity } => {
                         Target::Text { morph: morph + offsets.morphs, layout: layout.clone(), capacity: *capacity }
                     }
@@ -606,6 +631,7 @@ pub(crate) struct Offsets {
     pub skins: u32,
     pub motions: u32,
     pub draws: u32,
+    pub geo_lods: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -831,7 +857,7 @@ impl Scene {
             )
         });
         if !steps {
-            return self.advance_with(t, host);
+            return self.advance_inner(t, host, true);
         }
         let mut changes = Changes::default();
         let frames = (t.max(0.0) * 60.0).ceil() as u64;
@@ -840,7 +866,7 @@ impl Scene {
                 Some(h) => Some(&mut **h),
                 None => None,
             };
-            changes.merge(self.advance_with((k as f64 / 60.0).min(t), h));
+            changes.merge(self.advance_inner((k as f64 / 60.0).min(t), h, true));
         }
         changes
     }
@@ -848,12 +874,21 @@ impl Scene {
     /// [`Scene::advance`] with a host for the scene's Scripts. Without one,
     /// events routed to a Script are dropped.
     pub fn advance_with(&mut self, t: f64, host: Option<&mut dyn ScriptHost>) -> Changes {
+        self.advance_inner(t, host, false)
+    }
+
+    /// [`Scene::advance_with`]; `wait`: a still, whose streamed GeoLOD tiles are loaded before it goes on.
+    fn advance_inner(&mut self, t: f64, host: Option<&mut dyn ScriptHost>, wait: bool) -> Changes {
+        let (geo, levels) = if self.geo_lods.is_empty() { Default::default() } else { self.step_geo_lods(wait) };
+        let levels: Vec<(u32, Cow<'static, str>, Value)> =
+            levels.into_iter().map(|(n, f, v)| (n, Cow::Borrowed(f), v)).collect();
         let mut anim = std::mem::take(&mut self.animation);
         // A new frame: last frame's MF values are gone.
         anim.pool.lists.clear();
         // HAnimMotions show their frame for this moment first; events may then move the joints further.
         let moved = !self.motions.is_empty() && self.step_motions(LOAD_TIME + t.max(0.0));
-        let mut changes = self.cascade(&mut anim, LOAD_TIME + t.max(0.0), Vec::new(), Vec::new(), None, host);
+        let mut changes = self.cascade(&mut anim, LOAD_TIME + t.max(0.0), Vec::new(), levels, None, host);
+        changes.merge(geo);
         self.animation = anim;
         if moved {
             self.update_worlds();
@@ -1351,6 +1386,17 @@ impl Scene {
                     m.receive(field, v);
                 }
             }
+            Target::GeoLocation { nodes, system, coords } => {
+                if let (Some(c), "geoCoords") = (v.vec3d(), field) {
+                    *coords = c;
+                    let frame = self.geo.unwrap_or(crate::geo::GeoFrame::new(glam::DVec3::ZERO, false));
+                    let m = frame.local_matrix(system.to_geocentric(c));
+                    for &n in nodes.iter() {
+                        self.nodes[n as usize].local = Local::Fixed(m);
+                    }
+                    changes.transforms |= !nodes.is_empty();
+                }
+            }
         }
     }
 
@@ -1599,7 +1645,7 @@ fn deliver(
 /// A behaviour receives one event and answers with zero or more events.
 fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) -> Vec<(&'static str, Value)> {
     match b {
-        Behaviour::RigidBody { .. } | Behaviour::MfFollower(_) => Vec::new(),
+        Behaviour::RigidBody { .. } | Behaviour::MfFollower(_) | Behaviour::GeoLod { .. } => Vec::new(),
         Behaviour::Follower(f) => f.receive(field, v, now),
         Behaviour::Interpolator { key, values } => match (field, v.float()) {
             ("fraction", Some(f)) => match values {
@@ -1631,6 +1677,13 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
         },
         Behaviour::Squad(sq) => match (field, v.float()) {
             ("fraction", Some(f)) => sq.at(f).map(|q| ("value", Value::Rotation(q))).into_iter().collect(),
+            _ => Vec::new(),
+        },
+        Behaviour::GeoInterpolator(g) => match (field, v.float()) {
+            ("fraction", Some(f)) => match g.at(f) {
+                Some((geo, local)) => vec![("geovalue", Value::Vec3d(geo)), ("value", Value::Vec3(local))],
+                None => Vec::new(),
+            },
             _ => Vec::new(),
         },
         Behaviour::NurbsSurface(s) => match (field, v.vec2()) {

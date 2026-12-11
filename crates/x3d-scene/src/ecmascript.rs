@@ -244,6 +244,16 @@ fn json_value(v: Value, pool: &Pool, out: &mut String) {
         Value::Time(t) => json_num(t, out),
         Value::Vec2(v) => json_nums(&v.to_array(), out),
         Value::Vec3(v) => json_nums(&v.to_array(), out),
+        Value::Vec3d(v) => {
+            out.push('[');
+            for (i, x) in v.to_array().into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                json_num(x, out);
+            }
+            out.push(']');
+        }
         Value::Vec4(v) => json_nums(&v.to_array(), out),
         Value::Rotation(q) => json_nums(&axis_angle(q), out),
         Value::Str(_) => json_str(pool.text(v).unwrap_or(""), out),
@@ -447,8 +457,9 @@ fn from_js(ty: &str, v: &JsValue, ctx: &mut Context) -> Option<Out> {
     if let Some(one) = ty.strip_prefix("MF") {
         return mf_from_js(one, v, ctx).map(Out::List);
     }
-    let nums: Vec<f32> = array(ctx, v).iter().map(|x| x.as_number().unwrap_or(0.0) as f32).collect();
-    let n = |i: usize| nums.get(i).copied().unwrap_or(0.0);
+    let wide: Vec<f64> = array(ctx, v).iter().map(|x| x.as_number().unwrap_or(0.0)).collect();
+    let d = |i: usize| wide.get(i).copied().unwrap_or(0.0);
+    let n = |i: usize| d(i) as f32;
     let num = || v.as_number().or_else(|| v.as_boolean().map(|b| f64::from(u8::from(b))));
     Some(Out::Value(match ty {
         "SFBool" => Value::Bool(v.as_boolean().or_else(|| num().map(|x| x != 0.0))?),
@@ -457,7 +468,8 @@ fn from_js(ty: &str, v: &JsValue, ctx: &mut Context) -> Option<Out> {
         "SFTime" => Value::Time(num()?),
         "SFString" => return Some(Out::Text(v.as_string()?.to_std_string_escaped())),
         "SFVec2f" | "SFVec2d" => Value::Vec2(Vec2::new(n(0), n(1))),
-        "SFVec3f" | "SFVec3d" | "SFColor" => Value::Vec3(Vec3::new(n(0), n(1), n(2))),
+        "SFVec3d" => Value::Vec3d(glam::DVec3::new(d(0), d(1), d(2))),
+        "SFVec3f" | "SFColor" => Value::Vec3(Vec3::new(n(0), n(1), n(2))),
         "SFVec4f" | "SFVec4d" | "SFColorRGBA" => Value::Vec4(Vec4::new(n(0), n(1), n(2), n(3))),
         "SFRotation" => {
             let axis = Vec3::new(n(0), n(1), n(2));
@@ -514,6 +526,7 @@ fn to_js(v: Value, pool: &Pool, ctx: &mut Context) -> JsValue {
         Value::Time(t) => t.into(),
         Value::Vec2(v) => list(&v.to_array(), ctx),
         Value::Vec3(v) => list(&v.to_array(), ctx),
+        Value::Vec3d(v) => JsArray::from_iter(v.to_array().map(JsValue::from), ctx).into(),
         Value::Vec4(v) => list(&v.to_array(), ctx),
         Value::Rotation(q) => list(&axis_angle(q), ctx),
         Value::Str(_) => JsString::from(pool.text(v).unwrap_or("")).into(),
