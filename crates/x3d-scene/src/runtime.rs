@@ -465,6 +465,10 @@ pub enum Target {
     /// A Text whose `string` events re-lay it out into the vertex buffer of [`Scene::morphs`]`[morph]`,
     /// `capacity` triangles long.
     Text { morph: u32, layout: Box<crate::text::TextLayout>, capacity: u32 },
+    /// An HAnimDisplacer: displacer `index` of [`Scene::skins`]`[skin]` (its `weight`).
+    Displacer { skin: u32, index: u32 },
+    /// An HAnimMotion: index into [`Scene::motions`].
+    Motion(u32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -551,6 +555,10 @@ impl Animation {
                         Target::Shader(v.iter().map(|(n, i)| (n.clone(), i + offsets.shader_fields)).collect())
                     }
                     Target::Coordinate(m) => Target::Coordinate(m + offsets.morphs),
+                    Target::Displacer { skin, index } => {
+                        Target::Displacer { skin: skin + offsets.skins, index: *index }
+                    }
+                    Target::Motion(m) => Target::Motion(m + offsets.motions),
                     Target::Text { morph, layout, capacity } => {
                         Target::Text { morph: morph + offsets.morphs, layout: layout.clone(), capacity: *capacity }
                     }
@@ -571,6 +579,8 @@ pub(crate) struct Offsets {
     pub switches: u32,
     pub shader_fields: u32,
     pub morphs: u32,
+    pub skins: u32,
+    pub motions: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -802,8 +812,16 @@ impl Scene {
         let mut anim = std::mem::take(&mut self.animation);
         // A new frame: last frame's MF values are gone.
         anim.pool.lists.clear();
-        let changes = self.cascade(&mut anim, LOAD_TIME + t.max(0.0), Vec::new(), Vec::new(), None, host);
+        // HAnimMotions show their frame for this moment first; events may then move the joints further.
+        let moved = !self.motions.is_empty() && self.step_motions(LOAD_TIME + t.max(0.0));
+        let mut changes = self.cascade(&mut anim, LOAD_TIME + t.max(0.0), Vec::new(), Vec::new(), None, host);
         self.animation = anim;
+        if moved {
+            self.update_worlds();
+            self.update_light_worlds();
+            changes.transforms = true;
+            changes.morphs |= self.pose_skins();
+        }
         changes
     }
 
@@ -1104,6 +1122,9 @@ impl Scene {
         if changes.transforms || changes.lights {
             self.update_light_worlds();
         }
+        if (changes.transforms || changes.morphs) && !self.skins.is_empty() {
+            changes.morphs |= self.pose_skins();
+        }
         changes
     }
 
@@ -1250,6 +1271,19 @@ impl Scene {
                 m.vertices = vertices;
                 m.generation += 1;
                 changes.morphs = true;
+            }
+            Target::Displacer { skin, index } => {
+                let (Some(w), Some(skin)) = (v.float(), self.skins.get_mut(*skin as usize)) else { return };
+                if let Some(d) = skin.displacers.get_mut(*index as usize) {
+                    d.weight = w;
+                    skin.dirty = true;
+                    changes.morphs = true; // posed at the end of the cascade
+                }
+            }
+            Target::Motion(m) => {
+                if let Some(m) = self.motions.get_mut(*m as usize) {
+                    m.receive(field, v);
+                }
             }
         }
     }

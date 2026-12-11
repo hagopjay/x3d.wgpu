@@ -385,6 +385,13 @@ struct Loader<'a, 'i> {
     body_ids: HashMap<NodeId, (u32, u32)>,
     /// TransformSensors and their `targetObject` elements, placed once every node is drawn.
     sensor_targets: Vec<(u32, NodeId)>,
+    /// Polygon geometry → its morph in `Scene::morphs` (a skin and a ROUTE may both want one).
+    morph_ids: HashMap<NodeId, u32>,
+    /// The HAnimHumanoids we are inside, each with the joints found so far: (joint, transform node, world).
+    humanoids: Vec<Vec<(Node<'a, 'i>, u32, Mat4)>>,
+    /// HAnimDisplacer → (skin, displacer) in `Scene::skins`; HAnimMotion → `Scene::motions`.
+    displacer_ids: HashMap<NodeId, (u32, u32)>,
+    motion_ids: HashMap<NodeId, u32>,
 }
 
 impl<'a, 'i> Loader<'a, 'i> {
@@ -442,6 +449,10 @@ impl<'a, 'i> Loader<'a, 'i> {
             shader_ids: HashMap::new(),
             body_ids: HashMap::new(),
             sensor_targets: Vec::new(),
+            morph_ids: HashMap::new(),
+            humanoids: Vec::new(),
+            displacer_ids: HashMap::new(),
+            motion_ids: HashMap::new(),
         }
     }
 
@@ -521,7 +532,7 @@ impl<'a, 'i> Loader<'a, 'i> {
         }
         // A Collision's proxy only collides (it is read by the Collision itself).
         let result = elements(n)
-            .filter(|c| c.attribute("containerField") != Some("proxy"))
+            .filter(|c| c.attribute("containerField") != Some("proxy") && !hanim_skips(n, *c))
             .try_for_each(|c| self.visit(c, world, depth + 1));
         self.sensors.truncate(outer);
         self.clips.truncate(outer_clips);
@@ -620,6 +631,11 @@ impl<'a, 'i> Loader<'a, 'i> {
             "LayoutGroup" => self.layout_group(n, world, depth),
             // Read by its Layer or LayoutGroup.
             "Viewport" | "Layout" => Ok(()),
+            "HAnimHumanoid" => self.hanim_humanoid(n, world, depth),
+            "HAnimJoint" | "HAnimSite" => self.hanim_joint(n, world, depth),
+            "HAnimSegment" => self.hanim_segment(n, world, depth),
+            // Read by their joint, segment or humanoid.
+            "HAnimDisplacer" | "HAnimMotion" => Ok(()),
             // Its geometry is drawn by the Shapes that hold it; `tessellationScale` is a hint, not applied.
             "NurbsSet" => Ok(()),
             // A node of the transform tree whose turn follows the viewer (`Scene::face_billboards`).
@@ -1142,6 +1158,177 @@ impl<'a, 'i> Loader<'a, 'i> {
         mesh.rgba_colors = self.child(g, &["ColorRGBA"])?.is_some();
         mesh.label = g.label();
         Ok(Some(mesh))
+    }
+
+    // --- HAnim (hanim.rs) -----------------------------------------------------
+
+    /// A transform node for an HAnim node with Transform's fields (humanoid, joint, site).
+    fn hanim_node(&mut self, n: Node<'a, 'i>, world: Mat4) -> Result<(u32, Mat4)> {
+        let world = world * trs_of(n)?.matrix();
+        let id = self.scene.nodes.len() as u32;
+        self.scene.nodes.push(TransformNode { parent: Some(self.node()), local: Local::Trs(trs_of(n)?), world });
+        self.used_as(n, id);
+        Ok((id, world))
+    }
+
+    fn hanim_joint(&mut self, n: Node<'a, 'i>, world: Mat4, depth: usize) -> Result<()> {
+        let (id, world) = self.hanim_node(n, world)?;
+        if n.has_tag_name("HAnimJoint")
+            && let Some(joints) = self.humanoids.last_mut()
+        {
+            joints.push((n, id, world));
+        }
+        self.node_stack.push(id);
+        let result = self.children(n, world, depth);
+        self.node_stack.pop();
+        result
+    }
+
+    fn hanim_segment(&mut self, n: Node<'a, 'i>, world: Mat4, depth: usize) -> Result<()> {
+        self.children(n, world, depth)?;
+        // A segment's displacers move the points of its own `coord`.
+        let Some(coord) = hanim_field(self, n, "coord", &["Coordinate", "CoordinateDouble"]) else { return Ok(()) };
+        let displacers = self.displacers(n);
+        if displacers.is_empty() {
+            return Ok(());
+        }
+        let rest: Vec<Vec3> = coord.field_or("point", Vec::new())?;
+        let skin = crate::hanim::Skin::new(self.node(), rest, Vec::new());
+        self.add_skin(n, coord, skin, displacers);
+        Ok(())
+    }
+
+    /// The HAnimDisplacers of a joint or segment.
+    fn displacers(&self, n: Node<'a, 'i>) -> Vec<(Node<'a, 'i>, crate::hanim::Displacer)> {
+        elements(n)
+            .filter_map(|c| self.resolve(c).ok())
+            .filter(|c| c.has_tag_name("HAnimDisplacer"))
+            .map(|d| {
+                let indices: Vec<i32> = d.field_or("coordIndex", Vec::new()).unwrap_or_default();
+                let displacer = crate::hanim::Displacer {
+                    indices: indices.into_iter().filter(|&i| i >= 0).map(|i| i as u32).collect(),
+                    displacements: d.field_or("displacements", Vec::new()).unwrap_or_default(),
+                    weight: d.field_or("weight", 0.0).unwrap_or(0.0),
+                };
+                (d, displacer)
+            })
+            .collect()
+    }
+
+    /// Register `skin` (points of Coordinate `coord`) with every polygon geometry under `root` drawn from them.
+    fn add_skin(
+        &mut self,
+        root: Node<'a, 'i>,
+        coord: Node<'a, 'i>,
+        mut skin: crate::hanim::Skin,
+        displacers: Vec<(Node<'a, 'i>, crate::hanim::Displacer)>,
+    ) {
+        const MORPHABLE: &[&str] =
+            &["IndexedFaceSet", "IndexedTriangleSet", "TriangleSet", "IndexedQuadSet", "QuadSet"];
+        let mut geometry: Vec<Node<'a, 'i>> = Vec::new();
+        for g in root.descendants().filter(|g| MORPHABLE.contains(&g.tag_name().name())) {
+            let Ok(g) = self.resolve(g) else { continue };
+            let uses =
+                self.child(g, &["Coordinate", "CoordinateDouble"]).ok().flatten().is_some_and(|c| c.id() == coord.id());
+            if uses && !geometry.iter().any(|h| h.id() == g.id()) {
+                geometry.push(g);
+            }
+        }
+        let def = coord.attribute("DEF").unwrap_or_default();
+        skin.morphs = geometry.into_iter().filter_map(|g| self.morph_geometry(g, def)).collect();
+        if skin.morphs.is_empty() {
+            return;
+        }
+        let index = self.scene.skins.len() as u32;
+        for (k, (d, displacer)) in displacers.into_iter().enumerate() {
+            self.displacer_ids.insert(d.id(), (index, k as u32));
+            skin.displacers.push(displacer);
+        }
+        skin.dirty = true;
+        self.scene.skins.push(skin);
+    }
+
+    /// An HAnimHumanoid: a Transform round its skeleton, its skin bound to the joints, and its motions.
+    fn hanim_humanoid(&mut self, n: Node<'a, 'i>, world: Mat4, depth: usize) -> Result<()> {
+        let (id, world) = self.hanim_node(n, world)?;
+        self.humanoids.push(Vec::new());
+        self.node_stack.push(id);
+        let result = self.children(n, world, depth);
+        self.node_stack.pop();
+        let joints = self.humanoids.pop().unwrap_or_default();
+        result?;
+
+        // The skin: skinCoord's points, moved by the joints that list them.
+        if let Some(coord) = hanim_field(self, n, "skinCoord", &["Coordinate", "CoordinateDouble"]) {
+            let points: Vec<Vec3> = coord.field_or("point", Vec::new())?;
+            let rest = match hanim_field(self, n, "skinBindingCoords", &[]) {
+                Some(b) => Some(b.field_or::<Vec<Vec3>>("point", Vec::new())?).filter(|r| r.len() == points.len()),
+                None => None,
+            }
+            .unwrap_or(points);
+            let inv = world.inverse();
+            let mut bound = Vec::new();
+            let mut displacers = Vec::new();
+            for &(j, node, joint_world) in &joints {
+                let index: Vec<i32> = j.field_or("skinCoordIndex", Vec::new())?;
+                let weight: Vec<f32> = j.field_or("skinCoordWeight", Vec::new())?;
+                let w = |k: usize| match weight.len() {
+                    1 => weight[0],
+                    _ => weight.get(k).copied().unwrap_or(1.0),
+                };
+                let influence: Vec<(u32, f32)> =
+                    index.iter().enumerate().filter(|&(_, &i)| i >= 0).map(|(k, &i)| (i as u32, w(k))).collect();
+                if !influence.is_empty() {
+                    bound.push((node, inv * joint_world, influence));
+                }
+                displacers.extend(self.displacers(j));
+            }
+            if bound.is_empty()
+                && displacers.is_empty()
+                && joints.iter().any(|(j, ..)| j.attribute("skinCoordIndex").is_some())
+            {
+                self.scene.report.warn(format!("{}: no joint binds a skin point", n.label()));
+            }
+            let skin = crate::hanim::Skin::new(id, rest, bound);
+            self.add_skin(n, coord, skin, displacers);
+        }
+
+        // Motions, matched to the joints by name (or DEF), case and underscores aside.
+        let key = |s: &str| {
+            let s = s.to_ascii_lowercase();
+            s.strip_prefix("hanim_").unwrap_or(&s).replace('_', "")
+        };
+        let mut by_name: HashMap<String, u32> = HashMap::new();
+        for &(j, node, _) in &joints {
+            for name in [j.attribute("name"), j.attribute("DEF")].into_iter().flatten() {
+                by_name.entry(key(name)).or_insert(node);
+            }
+        }
+        let enabled: Vec<bool> = n.field_or("motionsEnabled", Vec::new())?;
+        let motions: Vec<_> =
+            elements(n).filter_map(|c| self.resolve(c).ok()).filter(|c| c.has_tag_name("HAnimMotion")).collect();
+        for (k, m) in motions.into_iter().enumerate() {
+            let values: Vec<f32> = m.field_or("values", Vec::new())?;
+            let channels = m.attribute("channels").unwrap_or_default();
+            let names = m.attribute("joints").unwrap_or_default();
+            let mut motion =
+                crate::hanim::Motion::new(channels, names, values, |name| by_name.get(&key(name)).copied());
+            motion.enabled = m.field_or("enabled", true)? && enabled.get(k).copied().unwrap_or(true);
+            motion.looping = m.field_or("loop", false)?;
+            motion.frame_duration = m.field_or("frameDuration", 0.1f64)?.max(1e-6);
+            motion.increment = m.field_or("frameIncrement", 1)?;
+            motion.start_frame = m.field_or("startFrame", 0)?.max(0) as usize;
+            if let Some(end) = m.field::<i32>("endFrame")?.filter(|&e| e > 0) {
+                motion.end_frame = end as usize;
+            }
+            motion.offset = i64::from(m.field_or("frameIndex", 0)?) - motion.start_frame as i64;
+            if motion.frames == 0 {
+                self.scene.report.warn(format!("{}: no frames (values don't fill the channels)", m.label()));
+            }
+            self.motion_ids.insert(m.id(), self.scene.motions.len() as u32);
+            self.scene.motions.push(motion);
+        }
+        Ok(())
     }
 
     // --- NURBS (nurbs.rs) -----------------------------------------------------
@@ -3505,7 +3692,12 @@ impl<'a, 'i> Loader<'a, 'i> {
                         n.field_or("axisRotation", Quat::IDENTITY).unwrap_or(Quat::IDENTITY),
                     ))))
                 }
-                "Transform" => AnimNode::Target(Target::Transform {
+                "HAnimDisplacer" => {
+                    let (skin, index) = *self.displacer_ids.get(&n.id())?;
+                    AnimNode::Target(Target::Displacer { skin, index })
+                }
+                "HAnimMotion" => AnimNode::Target(Target::Motion(*self.motion_ids.get(&n.id())?)),
+                "Transform" | "HAnimHumanoid" | "HAnimJoint" | "HAnimSite" => AnimNode::Target(Target::Transform {
                     nodes: users,
                     visible: self.visibility.get(&n.id()).cloned().unwrap_or_default(),
                 }),
@@ -3515,44 +3707,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                 "DirectionalLight" | "PointLight" | "SpotLight" => AnimNode::Target(Target::Light(users)),
                 "Switch" => AnimNode::Target(Target::Switch(users)),
                 // A Coordinate inside a polygon geometry: its points can be replaced (CoordinateInterpolator).
-                "Coordinate" => {
-                    let g = n.parent_element()?;
-                    let polys = match g.name() {
-                        "IndexedFaceSet" => self.indexed_face_set(g).ok()?,
-                        "IndexedTriangleSet" | "TriangleSet" | "IndexedQuadSet" | "QuadSet" => {
-                            self.triangle_family(g).ok()?
-                        }
-                        other => {
-                            self.scene.report.ignored(&format!("Coordinate events under {other}"));
-                            return None;
-                        }
-                    };
-                    let old = self.mesh_for(g).ok()??;
-                    // Welding merges corners that coincide, and on a moving shape that changes every frame: the vertex
-                    // buffer would change size. A morphing mesh keeps one vertex per corner (normals still follow
-                    // creaseAngle, recomputed from the new points each time).
-                    let mut stable = polys.tessellate_unwelded();
-                    (stable.solid, stable.rgba_colors, stable.label) = (old.solid, old.rgba_colors, old.label.clone());
-                    let mesh = Arc::new(stable);
-                    for d in &mut self.scene.draws {
-                        if Arc::ptr_eq(&d.mesh, &old) {
-                            d.mesh = Arc::clone(&mesh);
-                        }
-                    }
-                    self.meshes.insert(g.id(), Some(Arc::clone(&mesh)));
-                    let points = polys.points.clone();
-                    self.scene.morphs.push(crate::scene::Morph {
-                        def: def.to_owned(),
-                        vertices: mesh.vertices.clone(),
-                        mesh,
-                        polys,
-                        key: Vec::new(),
-                        rows: Vec::new(),
-                        points,
-                        generation: 0,
-                    });
-                    AnimNode::Target(Target::Coordinate(self.scene.morphs.len() as u32 - 1))
-                }
+                "Coordinate" => AnimNode::Target(Target::Coordinate(self.morph_geometry(n.parent_element()?, def)?)),
                 // A Text whose `string` changes: drawn from a fixed-size vertex buffer, rewritten in place.
                 "Text" => {
                     let layout = self.text_layout(n).ok()?;
@@ -3605,6 +3760,49 @@ impl<'a, 'i> Loader<'a, 'i> {
         Some(id)
     }
 
+    /// Make polygon geometry `g` redrawable with new points: its mesh becomes one vertex per corner, and a
+    /// [`crate::scene::Morph`] (returned) re-tessellates it. `def` names the Coordinate, for live readers.
+    fn morph_geometry(&mut self, g: Node<'a, 'i>, def: &str) -> Option<u32> {
+        if let Some(&m) = self.morph_ids.get(&g.id()) {
+            return Some(m);
+        }
+        let polys = match g.name() {
+            "IndexedFaceSet" => self.indexed_face_set(g).ok()?,
+            "IndexedTriangleSet" | "TriangleSet" | "IndexedQuadSet" | "QuadSet" => self.triangle_family(g).ok()?,
+            other => {
+                self.scene.report.ignored(&format!("Coordinate events under {other}"));
+                return None;
+            }
+        };
+        let old = self.mesh_for(g).ok()??;
+        // Welding merges corners that coincide, and on a moving shape that changes every frame: the vertex
+        // buffer would change size. A morphing mesh keeps one vertex per corner (normals still follow
+        // creaseAngle, recomputed from the new points each time).
+        let mut stable = polys.tessellate_unwelded();
+        (stable.solid, stable.rgba_colors, stable.label) = (old.solid, old.rgba_colors, old.label.clone());
+        let mesh = Arc::new(stable);
+        for d in &mut self.scene.draws {
+            if Arc::ptr_eq(&d.mesh, &old) {
+                d.mesh = Arc::clone(&mesh);
+            }
+        }
+        self.meshes.insert(g.id(), Some(Arc::clone(&mesh)));
+        let points = polys.points.clone();
+        self.scene.morphs.push(crate::scene::Morph {
+            def: def.to_owned(),
+            vertices: mesh.vertices.clone(),
+            mesh,
+            polys,
+            key: Vec::new(),
+            rows: Vec::new(),
+            points,
+            generation: 0,
+        });
+        let id = self.scene.morphs.len() as u32 - 1;
+        self.morph_ids.insert(g.id(), id);
+        Some(id)
+    }
+
     fn finish(mut self) -> Scene {
         for (sensor, target) in std::mem::take(&mut self.sensor_targets) {
             // A Transform's users are its transform nodes; the first instance is the one watched.
@@ -3613,6 +3811,8 @@ impl<'a, 'i> Loader<'a, 'i> {
                 e.kind = EnvKind::Transform { target: node };
             }
         }
+        // Skins with displacers or binding coordinates start posed.
+        self.scene.pose_skins();
         let s = &mut self.scene;
         for (i, a) in s.animation.nodes.iter().enumerate() {
             if let AnimNode::Behaviour(Behaviour::RigidBody { collection, body }) = a {
@@ -3646,6 +3846,42 @@ struct Indices<'x> {
     color: &'x [i32],
     normal: &'x [i32],
     tex: &'x [i32],
+}
+
+/// The child an HAnim node holds in field `field` (by containerField, or by node name when one of `names`).
+fn hanim_field<'a, 'i>(l: &Loader<'a, 'i>, n: Node<'a, 'i>, field: &str, names: &[&str]) -> Option<Node<'a, 'i>> {
+    let by_field = elements(n).find(|c| c.attribute("containerField") == Some(field));
+    let by_name =
+        || elements(n).find(|c| c.attribute("containerField").is_none() && names.contains(&c.tag_name().name()));
+    l.resolve(by_field.or_else(by_name)?).ok()
+}
+
+/// Children of an HAnim node that are not drawn where they stand: the humanoid's lists of joints, segments and
+/// sites (USEs of nodes in the skeleton), its skin points, motions and displacers, a segment's `coord`.
+fn hanim_skips(parent: Node<'_, '_>, c: Node<'_, '_>) -> bool {
+    let p = parent.tag_name().name();
+    if !p.starts_with("HAnim") {
+        return false;
+    }
+    let field = c.attribute("containerField").unwrap_or_default();
+    let name = c.tag_name().name();
+    matches!(
+        field,
+        "joints"
+            | "segments"
+            | "sites"
+            | "skinCoord"
+            | "skinNormal"
+            | "skinBindingCoords"
+            | "skinBindingNormals"
+            | "motions"
+            | "displacers"
+            | "coord"
+    ) || matches!(name, "HAnimDisplacer" | "HAnimMotion" | "Coordinate" | "CoordinateDouble" | "Normal")
+        || (p == "HAnimHumanoid"
+            && c.attribute("USE").is_some()
+            && matches!(name, "HAnimJoint" | "HAnimSegment" | "HAnimSite")
+            && !matches!(field, "skeleton" | "viewpoints"))
 }
 
 /// Extrusion's points (19775-1 13.3.5), shared with NurbsSweptSurface: `cross` (m points) placed at each of the
