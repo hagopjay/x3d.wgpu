@@ -13,6 +13,15 @@ use x3d_render::{Gpu, RenderSettings, Shot, ToneMap, render_scene};
 
 const SIZE: (u32, u32) = (192, 108);
 
+/// Goldens allowed a larger per-pixel step than their adapter's row (the share of bad pixels stays the
+/// adapter's), with the reason. Each pixel of a ray-marched volume sums a hundred or so trilinear samples
+/// of 8-bit voxels; another Mesa or LLVM build rounds the filter weights differently, which moves some
+/// pixels by a few levels. A wrong picture still fails: a style that flips is off by far more than 8.
+const PER_GOLDEN_MAX_DELTA: &[(&str, u8, &str)] = &[
+    ("34_volume_styles", 8, "ray-marched volumes sum ~100 filtered 8-bit samples per pixel"),
+    ("35_volume_segments_iso", 8, "ray-marched volumes sum ~100 filtered 8-bit samples per pixel"),
+];
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -89,7 +98,14 @@ fn sample_scenes_match_their_goldens() {
         }
         let golden =
             image::open(&golden_path).unwrap_or_else(|e| panic!("{name}: {e} (X3D_BLESS=1 makes it)")).to_rgba8();
-        let d = diff::diff(&golden, &got, tol.max_delta).expect("same size");
+        let max_delta = match PER_GOLDEN_MAX_DELTA.iter().find(|(n, ..)| *n == name) {
+            Some((_, d, why)) if *d > tol.max_delta => {
+                writeln!(report, "{name}: max_delta {d} instead of {} ({why})", tol.max_delta).unwrap();
+                *d
+            }
+            _ => tol.max_delta,
+        };
+        let d = diff::diff(&golden, &got, max_delta).expect("same size");
         let ok = tol.accepts(&d);
         writeln!(
             report,
@@ -103,7 +119,7 @@ fn sample_scenes_match_their_goldens() {
         .unwrap();
         if !ok {
             got.save(out.join(format!("{name}.got.png"))).unwrap();
-            diff::heatmap(&golden, &got, tol.max_delta).save(out.join(format!("{name}.diff.png"))).unwrap();
+            diff::heatmap(&golden, &got, max_delta).save(out.join(format!("{name}.diff.png"))).unwrap();
             failed.push(name);
         }
     }

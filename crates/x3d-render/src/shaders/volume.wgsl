@@ -113,7 +113,10 @@ fn shade(r: u32, base: vec4f, s: f32, g: vec3f, tc: vec3f, v: vec3f) -> vec4f {
     let gm = clamp(length(g) * 2.0, 0.0, 1.0);
     // Surface normal (towards lower intensity), in the box's space.
     let n = normalize(-g / max(u.dims.xyz, vec3f(1e-6)) + vec3f(1e-9));
-    let has_n = gm > 1e-3;
+    // How much to trust that normal. In nearly flat regions the gradient is 8-bit rounding noise, and its
+    // direction would flip with any filtering difference between GPUs: styles that read the normal fade
+    // in with the gradient instead of switching on at a threshold.
+    let nw = smoothstep(0.02, 0.08, gm);
     let l = u.light.xyz;
     let run = u.runs[r];
     for (var k = run.x; k < run.x + run.y; k++) {
@@ -130,39 +133,37 @@ fn shade(r: u32, base: vec4f, s: f32, g: vec3f, tc: vec3f, v: vec3f) -> vec4f {
                 c.a *= op.p.x + op.p.y * pow(gm, op.p.z);
             }
             case 3u: {
-                if has_n {
-                    let cs = abs(dot(n, v));
-                    if acos(clamp(cs, 0.0, 1.0)) >= HALF_PI - op.p.x {
-                        c = vec4f(mix(op.c1.rgb, c.rgb, cs), c.a);
-                    }
-                }
+                let cs = abs(dot(n, v));
+                // Past 90° − threshold from the view; the step is eased over 0.3 rad so no pixel sits on an edge.
+                let on = smoothstep(-0.15, 0.15, acos(clamp(cs, 0.0, 1.0)) - (HALF_PI - op.p.x)) * nw;
+                c = vec4f(mix(c.rgb, mix(op.c1.rgb, c.rgb, cs), on), c.a);
             }
             case 4u: {
-                let cs = select(1.0, abs(dot(n, v)), has_n);
+                let cs = mix(1.0, abs(dot(n, v)), nw);
                 c.a *= op.p.x + op.p.y * pow(1.0 - cs, op.p.z);
             }
             case 5u: {
-                if has_n {
-                    let f = (1.0 + dot(n, l)) * 0.5;
-                    c = vec4f(mix(op.c1.rgb, op.c2.rgb, f), c.a);
-                }
+                let f = (1.0 + dot(n, l)) * 0.5;
+                c = vec4f(mix(c.rgb, mix(op.c1.rgb, op.c2.rgb, f), nw), c.a);
             }
             case 6u: {
-                if has_n {
-                    let steps = f32(max(op.k.w, 1u));
-                    let angle = acos(clamp(abs(dot(n, v)), 0.0, 1.0));
-                    let band = min(floor(angle / HALF_PI * steps), steps - 1.0);
-                    c = vec4f(mix(op.c2.rgb, op.c1.rgb, band / max(steps - 1.0, 1.0)), c.a);
-                }
+                let steps = f32(max(op.k.w, 1u));
+                let x = acos(clamp(abs(dot(n, v)), 0.0, 1.0)) / HALF_PI * steps;
+                // Bands with eased edges (a quarter of a band wide), so a pixel on a boundary does not flip.
+                let band = min(floor(x) + smoothstep(0.75, 1.0, fract(x)), steps - 1.0);
+                let toon = mix(op.c2.rgb, op.c1.rgb, band / max(steps - 1.0, 1.0));
+                c = vec4f(mix(c.rgb, toon, nw), c.a);
             }
             case 7u: {
                 // p: shininess, alpha, lighting, material; c1 diffuse, c2 specular, c3 emissive.
                 let diffuse = select(c.rgb, op.c1.rgb, op.p.w > 0.5);
-                if op.p.z > 0.5 && has_n {
+                if op.p.z > 0.5 {
                     let ndl = max(dot(n, l), 0.0);
                     let h = normalize(l + v);
                     let spec = pow(max(dot(n, h), 0.0), max(op.p.x * 128.0, 1.0));
-                    c = vec4f(op.c3.rgb + diffuse * (0.2 + 0.8 * ndl) * u.light.w + op.c2.rgb * spec * u.light.w, c.a);
+                    let lit = op.c3.rgb + diffuse * (0.2 + 0.8 * ndl) * u.light.w + op.c2.rgb * spec * u.light.w;
+                    // Where there is no surface to light, the material's own colour.
+                    c = vec4f(mix(op.c3.rgb + diffuse, lit, nw), c.a);
                 } else if op.p.w > 0.5 {
                     c = vec4f(op.c3.rgb + diffuse, c.a);
                 }
