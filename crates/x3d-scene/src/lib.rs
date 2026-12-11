@@ -41,6 +41,7 @@ pub mod layering;
 pub mod multitex;
 pub mod navigate;
 pub mod net;
+pub mod nurbs;
 mod parse;
 pub mod physics;
 pub mod pointer;

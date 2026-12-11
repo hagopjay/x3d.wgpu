@@ -620,6 +620,8 @@ impl<'a, 'i> Loader<'a, 'i> {
             "LayoutGroup" => self.layout_group(n, world, depth),
             // Read by its Layer or LayoutGroup.
             "Viewport" | "Layout" => Ok(()),
+            // Its geometry is drawn by the Shapes that hold it; `tessellationScale` is a hint, not applied.
+            "NurbsSet" => Ok(()),
             // A node of the transform tree whose turn follows the viewer (`Scene::face_billboards`).
             "Billboard" => {
                 let axis = n.field_or("axisOfRotation", Vec3::Y)?;
@@ -1116,6 +1118,12 @@ impl<'a, 'i> Loader<'a, 'i> {
             "Polyline2D" => geometry2d::polyline(&g.field_or::<Vec<Vec2>>("lineSegments", Vec::new())?),
             "Polypoint2D" => geometry2d::polypoint(&g.field_or::<Vec<Vec2>>("point", Vec::new())?),
             "Text" => self.text_layout(g)?.mesh(false),
+            "NurbsCurve" | "NurbsPatchSurface" | "NurbsTrimmedSurface" | "NurbsSweptSurface" | "NurbsSwungSurface" => {
+                match self.nurbs_geometry(g)? {
+                    Some(mesh) => mesh,
+                    None => return Ok(None),
+                }
+            }
             "PointSet" => {
                 let points = self.points(g)?;
                 let colors = self.colors(g)?;
@@ -1134,6 +1142,190 @@ impl<'a, 'i> Loader<'a, 'i> {
         mesh.rgba_colors = self.child(g, &["ColorRGBA"])?.is_some();
         mesh.label = g.label();
         Ok(Some(mesh))
+    }
+
+    // --- NURBS (nurbs.rs) -----------------------------------------------------
+
+    /// A NurbsCurve, NurbsPositionInterpolator or NurbsOrientationInterpolator's curve (3D control points).
+    fn nurbs_curve(&self, c: Node<'a, 'i>) -> Result<Option<crate::nurbs::Curve>> {
+        let points = self.points(c)?;
+        let weights: Vec<f32> = c.field_or("weight", Vec::new())?;
+        let knots: Vec<f32> = c.field_or("knot", Vec::new())?;
+        Ok(crate::nurbs::Curve::new(&points, &weights, &knots, c.field_or("order", 3)?, c.field_or("closed", false)?))
+    }
+
+    /// A 2D control curve (ContourPolyline2D or NurbsCurve2D) as a polyline.
+    fn control_curve_2d(&self, c: Node<'a, 'i>) -> Result<Vec<Vec2>> {
+        let c = self.resolve(c)?;
+        let points: Vec<Vec2> = match c.field::<Vec<Vec2>>("controlPoint")? {
+            Some(p) => p,
+            None => c.field_or("point", Vec::new())?,
+        };
+        if c.has_tag_name("ContourPolyline2D") {
+            return Ok(points);
+        }
+        let p3: Vec<Vec3> = points.iter().map(|p| p.extend(0.0)).collect();
+        let weights: Vec<f32> = c.field_or("weight", Vec::new())?;
+        let knots: Vec<f32> = c.field_or("knot", Vec::new())?;
+        let Some(curve) =
+            crate::nurbs::Curve::new(&p3, &weights, &knots, c.field_or("order", 3)?, c.field_or("closed", false)?)
+        else {
+            return Ok(points);
+        };
+        let n = crate::nurbs::segments(c.field_or("tessellation", 0)?, points.len());
+        Ok(curve.sample(n).into_iter().map(Vec3::truncate).collect())
+    }
+
+    /// The surface of a NurbsPatchSurface, NurbsTrimmedSurface or NurbsSurfaceInterpolator (or, with 2D
+    /// control points, a NurbsTextureCoordinate).
+    fn nurbs_surface(&self, g: Node<'a, 'i>) -> Result<Option<crate::nurbs::Surface>> {
+        let points: Vec<Vec3> = if g.has_tag_name("NurbsTextureCoordinate") {
+            g.field_or::<Vec<Vec2>>("controlPoint", Vec::new())?.into_iter().map(|p| p.extend(0.0)).collect()
+        } else {
+            self.points(g)?
+        };
+        let (weights, u_knot, v_knot): (Vec<f32>, Vec<f32>, Vec<f32>) =
+            (g.field_or("weight", Vec::new())?, g.field_or("uKnot", Vec::new())?, g.field_or("vKnot", Vec::new())?);
+        let desc = crate::nurbs::SurfaceDesc {
+            points: &points,
+            weights: &weights,
+            u_dimension: g.field_or("uDimension", 0)?,
+            v_dimension: g.field_or("vDimension", 0)?,
+            u_knot: &u_knot,
+            v_knot: &v_knot,
+            u_order: g.field_or("uOrder", 3)?,
+            v_order: g.field_or("vOrder", 3)?,
+            u_closed: g.field_or("uClosed", false)?,
+            v_closed: g.field_or("vClosed", false)?,
+        };
+        Ok(crate::nurbs::Surface::new(&desc))
+    }
+
+    /// NURBS geometry, tessellated now. `None` (with a warning) when its control points don't add up.
+    fn nurbs_geometry(&mut self, g: Node<'a, 'i>) -> Result<Option<Mesh>> {
+        use crate::nurbs::{Patch, segments};
+        let warn = |s: &mut Self, why: &str| {
+            s.scene.report.warn(format!("{}: {why}; not drawn", g.label()));
+            Ok(None)
+        };
+        match g.name() {
+            "NurbsCurve" => {
+                let Some(curve) = self.nurbs_curve(g)? else { return warn(self, "fewer than 2 control points") };
+                let n = segments(g.field_or("tessellation", 0)?, self.points(g)?.len());
+                let points = curve.sample(n);
+                let line: Vec<u32> = (0..points.len() as u32).collect();
+                Ok(Some(geometry::polylines(&points, &[line], &geometry::Binding::None)))
+            }
+            "NurbsPatchSurface" | "NurbsTrimmedSurface" => {
+                let Some(surface) = self.nurbs_surface(g)? else {
+                    return warn(self, "uDimension × vDimension must match the control points (at least 2 × 2)");
+                };
+                let (du, dv) = surface.dims();
+                let tex = match self.child(g, &["NurbsTextureCoordinate", "TextureCoordinate"])? {
+                    Some(t) if t.has_tag_name("NurbsTextureCoordinate") => self.nurbs_surface(t)?,
+                    Some(t) => {
+                        // Plain texture coordinates, one per control point: a surface of the same shape.
+                        let st: Vec<Vec2> = t.field_or("point", Vec::new())?;
+                        let pts: Vec<Vec3> = st.iter().map(|p| p.extend(0.0)).collect();
+                        let (u_knot, v_knot): (Vec<f32>, Vec<f32>) =
+                            (g.field_or("uKnot", Vec::new())?, g.field_or("vKnot", Vec::new())?);
+                        crate::nurbs::Surface::new(&crate::nurbs::SurfaceDesc {
+                            points: &pts,
+                            u_dimension: du as i32,
+                            v_dimension: dv as i32,
+                            u_knot: &u_knot,
+                            v_knot: &v_knot,
+                            u_order: g.field_or("uOrder", 3)?,
+                            v_order: g.field_or("vOrder", 3)?,
+                            ..Default::default()
+                        })
+                    }
+                    None => None,
+                };
+                let mut trim = Vec::new();
+                for c in elements(g) {
+                    let c = self.resolve(c)?;
+                    if c.has_tag_name("Contour2D") {
+                        let mut ring: Vec<Vec2> = Vec::new();
+                        for part in elements(c) {
+                            for p in self.control_curve_2d(part)? {
+                                if ring.last().is_none_or(|q| q.distance_squared(p) > 1e-12) {
+                                    ring.push(p);
+                                }
+                            }
+                        }
+                        if ring.len() > 1 && ring[0].distance_squared(ring[ring.len() - 1]) < 1e-12 {
+                            ring.pop();
+                        }
+                        trim.push(ring);
+                    }
+                }
+                let (u_segments, v_segments) = crate::nurbs::fit_grid(
+                    segments(g.field_or("uTessellation", 0)?, du),
+                    segments(g.field_or("vTessellation", 0)?, dv),
+                );
+                let patch = Patch { surface, tex, u_segments, v_segments, ccw: g.field_or("ccw", true)?, trim };
+                Ok(Some(patch.mesh()))
+            }
+            "NurbsSweptSurface" | "NurbsSwungSurface" => {
+                let swept = g.has_tag_name("NurbsSweptSurface");
+                let mut curves_2d = Vec::new();
+                let mut trajectory = None;
+                for c in elements(g) {
+                    let c = self.resolve(c)?;
+                    match c.name() {
+                        "ContourPolyline2D" | "NurbsCurve2D" => curves_2d.push((c.attribute("containerField"), c)),
+                        "NurbsCurve" => trajectory = Some(c),
+                        _ => {}
+                    }
+                }
+                let field = |name: &str, nth: usize| {
+                    curves_2d.iter().find(|(f, _)| *f == Some(name)).or_else(|| curves_2d.get(nth)).map(|&(_, c)| c)
+                };
+                let (rows, cols, points) = if swept {
+                    let (Some(cross), Some(path)) = (field("crossSectionCurve", 0), trajectory) else {
+                        return warn(self, "needs a crossSectionCurve and a trajectoryCurve");
+                    };
+                    let cross = self.control_curve_2d(cross)?;
+                    let Some(curve) = self.nurbs_curve(path)? else {
+                        return warn(self, "its trajectoryCurve has too few points");
+                    };
+                    if cross.len() < 2 {
+                        return warn(self, "its crossSectionCurve has too few points");
+                    }
+                    let cross = crate::nurbs::thin(&cross, crate::nurbs::MAX_GRID / 2);
+                    let along = segments(path.field_or("tessellation", 0)?, self.points(path)?.len());
+                    let spine = curve.sample(along.min(crate::nurbs::MAX_GRID / cross.len() - 1).max(1));
+                    let (points, ..) = extrude(&cross, &spine, &[Vec2::ONE], &[Quat::IDENTITY]);
+                    (spine.len(), cross.len(), points)
+                } else {
+                    let (Some(profile), Some(path)) = (field("profileCurve", 0), field("trajectoryCurve", 1)) else {
+                        return warn(self, "needs a profileCurve and a trajectoryCurve");
+                    };
+                    let (profile, path) = (self.control_curve_2d(profile)?, self.control_curve_2d(path)?);
+                    if profile.len() < 2 || path.len() < 2 {
+                        return warn(self, "its curves have too few points");
+                    }
+                    let (rows, cols) = crate::nurbs::fit_grid(path.len() - 1, profile.len() - 1);
+                    let (profile, path) = (crate::nurbs::thin(&profile, cols + 1), crate::nurbs::thin(&path, rows + 1));
+                    (path.len(), profile.len(), crate::nurbs::swung(&profile, &path))
+                };
+                let id = |i: usize, j: usize| (i * cols + j) as u32;
+                let faces = (0..rows - 1)
+                    .flat_map(|i| (0..cols - 1).map(move |j| (i, j)))
+                    .map(|(i, j)| vec![id(i, j), id(i, j + 1), id(i + 1, j + 1), id(i + 1, j)])
+                    .collect();
+                let polys = Polygons {
+                    points,
+                    faces,
+                    ccw: g.field_or("ccw", true)?,
+                    crease_angle: std::f32::consts::PI,
+                    ..Default::default()
+                };
+                Ok(Some(polys.tessellate()))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// A node a Script field holds, with what is inside it (a few levels down, at most `budget` nodes).
@@ -1388,52 +1580,7 @@ impl<'a, 'i> Loader<'a, 'i> {
         if n < 2 || m < 2 {
             return Err(g.invalid("an Extrusion needs at least 2 spine and 2 crossSection points"));
         }
-        let closed = spine[0].distance_squared(spine[n - 1]) < 1e-12;
-        let cross_closed = cross[0].distance_squared(cross[m - 1]) < 1e-12;
-        let around = |i: usize| -> (Vec3, Vec3) {
-            match i {
-                0 if closed => (spine[n - 2], spine[1]),
-                _ if i == n - 1 && closed => (spine[n - 2], spine[1]),
-                0 => (spine[0], spine[1]),
-                _ if i == n - 1 => (spine[n - 2], spine[n - 1]),
-                _ => (spine[i - 1], spine[i + 1]),
-            }
-        };
-        let ys: Vec<Vec3> = (0..n).map(|i| around(i).1 - around(i).0).map(|v| v.normalize_or(Vec3::Y)).collect();
-        // z = the normal of the plane through three neighbouring spine points; straight stretches borrow one.
-        let mut zs: Vec<Option<Vec3>> = (0..n)
-            .map(|i| {
-                let inner = closed || (i > 0 && i + 1 < n);
-                let (a, b) = around(i);
-                let z = (b - spine[i]).cross(a - spine[i]);
-                (inner && z.length_squared() > 1e-12 * (b - a).length_squared().powi(2)).then(|| z.normalize())
-            })
-            .collect();
-        if let Some(first) = zs.iter().flatten().next().copied() {
-            let mut last = first;
-            for z in &mut zs {
-                let mut v = z.unwrap_or(last);
-                if v.dot(last) < 0.0 {
-                    v = -v;
-                }
-                (*z, last) = (Some(v), v);
-            }
-        } else {
-            let z = Quat::from_rotation_arc(Vec3::Y, ys[0]) * Vec3::Z; // a straight spine: turn the default frame
-            zs.fill(Some(z));
-        }
-        let pick = |i: usize| if scale.len() == 1 { scale[0] } else { scale.get(i).copied().unwrap_or(Vec2::ONE) };
-        let spun = |i: usize| if turn.len() == 1 { turn[0] } else { turn.get(i).copied().unwrap_or(Quat::IDENTITY) };
-        let mut points = Vec::with_capacity(n * m);
-        for i in 0..n {
-            let (y, z) = (ys[i], zs[i].expect("filled above"));
-            let x = y.cross(z).normalize_or(Vec3::X);
-            let frame = glam::Mat3::from_cols(x, y, x.cross(y));
-            for c in &cross {
-                let s = pick(i);
-                points.push(spine[i] + frame * (spun(i) * Vec3::new(c.x * s.x, 0.0, c.y * s.y)));
-            }
-        }
+        let (points, closed, cross_closed) = extrude(&cross, &spine, &scale, &turn);
         let id = |i: usize, j: usize| (i * m + j) as u32;
         let mut faces: Vec<Vec<u32>> = (0..n - 1)
             .flat_map(|i| (0..m - 1).map(move |j| (i, j)))
@@ -3192,6 +3339,22 @@ impl<'a, 'i> Loader<'a, 'i> {
                     let (kind, damper) = crate::follow::kind_of(name)?;
                     AnimNode::Behaviour(Behaviour::Follower(Box::new(self.follower(n, kind, damper)?)))
                 }
+                // A NURBS curve sampled finely, keyed by its parameter: set_fraction is a knot value (27.4.5).
+                "NurbsPositionInterpolator" | "NurbsOrientationInterpolator" => {
+                    let curve = self.nurbs_curve(n).ok()??;
+                    let (key, points) = curve.keyed(257);
+                    let values = if n.has_tag_name("NurbsPositionInterpolator") {
+                        KeyValues::Vec3(points)
+                    } else {
+                        // The tangent as a turn of +Z (as X_ITE does), from the first knot towards the last.
+                        let turn = |&t: &f32| Quat::from_rotation_arc(Vec3::Z, curve.tangent(t).normalize_or(Vec3::Z));
+                        KeyValues::Rotation(key.iter().map(turn).collect())
+                    };
+                    AnimNode::Behaviour(Behaviour::Interpolator { key, values })
+                }
+                "NurbsSurfaceInterpolator" => {
+                    AnimNode::Behaviour(Behaviour::NurbsSurface(Box::new(self.nurbs_surface(n).ok()??)))
+                }
                 "SplinePositionInterpolator" | "SplinePositionInterpolator2D" | "SplineScalarInterpolator" => {
                     let (values, velocity, dims): (Vec<Vec4>, Vec<Vec4>, u8) = match n.name() {
                         "SplineScalarInterpolator" => {
@@ -3483,6 +3646,59 @@ struct Indices<'x> {
     color: &'x [i32],
     normal: &'x [i32],
     tex: &'x [i32],
+}
+
+/// Extrusion's points (19775-1 13.3.5), shared with NurbsSweptSurface: `cross` (m points) placed at each of the
+/// n `spine` points, row by row; and whether the spine and the cross-section are closed.
+fn extrude(cross: &[Vec2], spine: &[Vec3], scale: &[Vec2], turn: &[Quat]) -> (Vec<Vec3>, bool, bool) {
+    let (n, m) = (spine.len(), cross.len());
+    let closed = spine[0].distance_squared(spine[n - 1]) < 1e-12;
+    let cross_closed = cross[0].distance_squared(cross[m - 1]) < 1e-12;
+    let around = |i: usize| -> (Vec3, Vec3) {
+        match i {
+            0 if closed => (spine[n - 2], spine[1]),
+            _ if i == n - 1 && closed => (spine[n - 2], spine[1]),
+            0 => (spine[0], spine[1]),
+            _ if i == n - 1 => (spine[n - 2], spine[n - 1]),
+            _ => (spine[i - 1], spine[i + 1]),
+        }
+    };
+    let ys: Vec<Vec3> = (0..n).map(|i| around(i).1 - around(i).0).map(|v| v.normalize_or(Vec3::Y)).collect();
+    // z = the normal of the plane through three neighbouring spine points; straight stretches borrow one.
+    let mut zs: Vec<Option<Vec3>> = (0..n)
+        .map(|i| {
+            let inner = closed || (i > 0 && i + 1 < n);
+            let (a, b) = around(i);
+            let z = (b - spine[i]).cross(a - spine[i]);
+            (inner && z.length_squared() > 1e-12 * (b - a).length_squared().powi(2)).then(|| z.normalize())
+        })
+        .collect();
+    if let Some(first) = zs.iter().flatten().next().copied() {
+        let mut last = first;
+        for z in &mut zs {
+            let mut v = z.unwrap_or(last);
+            if v.dot(last) < 0.0 {
+                v = -v;
+            }
+            (*z, last) = (Some(v), v);
+        }
+    } else {
+        let z = Quat::from_rotation_arc(Vec3::Y, ys[0]) * Vec3::Z; // a straight spine: turn the default frame
+        zs.fill(Some(z));
+    }
+    let pick = |i: usize| if scale.len() == 1 { scale[0] } else { scale.get(i).copied().unwrap_or(Vec2::ONE) };
+    let spun = |i: usize| if turn.len() == 1 { turn[0] } else { turn.get(i).copied().unwrap_or(Quat::IDENTITY) };
+    let mut points = Vec::with_capacity(n * m);
+    for i in 0..n {
+        let (y, z) = (ys[i], zs[i].expect("filled above"));
+        let x = y.cross(z).normalize_or(Vec3::X);
+        let frame = glam::Mat3::from_cols(x, y, x.cross(y));
+        for c in cross {
+            let s = pick(i);
+            points.push(spine[i] + frame * (spun(i) * Vec3::new(c.x * s.x, 0.0, c.y * s.y)));
+        }
+    }
+    (points, closed, cross_closed)
 }
 
 /// `coordIndex` → faces of non-negative indices.
