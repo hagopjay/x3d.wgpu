@@ -811,6 +811,8 @@ pub struct Scene {
     pub skins: Vec<crate::hanim::Skin>,
     /// HAnimMotions, played onto their joints by [`Scene::step_motions`].
     pub motions: Vec<crate::hanim::Motion>,
+    /// Scenes Scripts made with `Browser.createX3DFromString`, and where they were added ([`crate::browser`]).
+    pub created: Vec<crate::browser::Created>,
     /// Scripts with Wasm code (project extension), run by a `ScriptHost`.
     pub scripts: Vec<ScriptDecl>,
     /// PROTO instance fields as an SAI client sees them: (instance DEF, field) →
