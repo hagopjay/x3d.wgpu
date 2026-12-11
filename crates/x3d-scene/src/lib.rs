@@ -30,6 +30,7 @@ pub mod access;
 pub mod browser;
 pub mod cubemap;
 pub mod dds;
+pub mod dis;
 #[cfg(feature = "ecmascript")]
 pub mod ecmascript;
 pub mod envsense;

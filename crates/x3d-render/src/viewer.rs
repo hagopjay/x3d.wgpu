@@ -118,7 +118,7 @@ pub fn run(opts: ViewerOptions) -> Result<()> {
         Arc::new(Mutex::new(std::iter::once(opts.scene.clone()).chain(opts.shader.clone()).collect::<Vec<_>>()));
     spawn_watcher(Arc::clone(&watched), event_loop.create_proxy());
 
-    let mut app = App { opts, scene, watched, state: None, failure: None, physics: None, scripts: None };
+    let mut app = App { opts, scene, watched, state: None, failure: None, physics: None, scripts: None, dis: None };
     event_loop.run_app(&mut app)?;
     // 🦀 Errors inside callbacks can't be returned through winit, so we
     // park the first one and return it here.
@@ -169,6 +169,8 @@ struct App {
     physics: Option<x3d_physics::Physics>,
     /// The scene's Scripts, loaded on the first frame.
     scripts: Option<crate::scripts::Scripts>,
+    /// UDP for the scene's DIS nodes, opened on the first frame.
+    dis: Option<crate::disnet::DisNet>,
 }
 
 /// Everything that exists only while we have a window.
@@ -410,6 +412,7 @@ impl App {
                 self.scene = scene;
                 self.physics = None;
                 self.scripts = None;
+                self.dis = None;
                 if path != self.opts.scene {
                     let mut w = self.watched.lock().expect("watch list lock");
                     w.retain(|p| *p != self.opts.scene);
@@ -808,7 +811,10 @@ impl ApplicationHandler<UserEvent> for App {
                 // Animation: run the event graph to "now", push what changed.
                 let t = s.clock.now();
                 let physics = self.physics.get_or_insert_with(|| x3d_physics::Physics::new(&self.scene));
-                let animated = !self.scene.animation.is_empty() || !physics.is_empty() || self.scene.has_geo_lods();
+                let animated = !self.scene.animation.is_empty()
+                    || !physics.is_empty()
+                    || self.scene.has_geo_lods()
+                    || self.scene.has_dis();
                 // Walking or flying: move by the keys held since the last frame.
                 let mut walking = false;
                 if let Some(w) = &mut s.input.walker {
@@ -838,7 +844,28 @@ impl ApplicationHandler<UserEvent> for App {
                     let turned = self.scene.set_view(s.camera.viewer(aspect), s.config.width, s.config.height);
                     let dir = self.opts.scene.parent();
                     let scripts = self.scripts.get_or_insert_with(|| crate::scripts::Scripts::new(&self.scene, dir));
+                    if self.dis.is_none() && self.scene.has_dis() {
+                        let wall = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0.0, |d| d.as_secs_f64());
+                        self.scene.dis_set_clock(wall, t);
+                        match crate::disnet::DisNet::open(&self.scene) {
+                            Ok(net) => {
+                                for n in &net.notes {
+                                    log::warn!("{n}");
+                                }
+                                self.dis = Some(net);
+                            }
+                            Err(e) => log::warn!("DIS: no network: {e}"),
+                        }
+                    }
+                    if let Some(net) = &mut self.dis {
+                        net.receive(&mut self.scene);
+                    }
                     let mut changes = scripts.advance(&mut self.scene, t);
+                    if let Some(net) = &mut self.dis {
+                        net.send(&mut self.scene);
+                    }
                     changes.transforms |= turned;
                     if physics.step_to(&mut self.scene, t) {
                         changes.transforms = true;

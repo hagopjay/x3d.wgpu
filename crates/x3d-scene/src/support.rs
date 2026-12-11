@@ -209,6 +209,7 @@ pub fn static_support(name: &str) -> Support {
     if CONDITIONAL.contains(&name)
         || crate::picking::PICK_SENSORS.contains(&name)
         || matches!(name, "GeoTouchSensor" | "GeoProximitySensor")
+        || crate::dis::DIS_NODES.contains(&name) && name != "EspduTransform"
     {
         Support::Conditional
     } else if DRAWN.contains(&name)
@@ -219,6 +220,7 @@ pub fn static_support(name: &str) -> Support {
         || crate::volume::VOLUME_NODES.contains(&name)
         || crate::texture3d::TEXTURE3D_NODES.contains(&name)
         || name == "PickableGroup"
+        || name == "EspduTransform"
         || crate::sound::is_sound_node(name)
         || crate::physics::PHYSICS_NODES.contains(&name)
         || name.starts_with("CAD") && matches!(name, "CADAssembly" | "CADLayer" | "CADPart" | "CADFace")
@@ -253,5 +255,7 @@ mod tests {
             assert_eq!(static_support(handled), Support::Drawn, "{handled}");
         }
         assert_eq!(static_support("MultiTextureTransform"), Support::Conditional);
+        assert_eq!(static_support("EspduTransform"), Support::Drawn);
+        assert_eq!(static_support("SignalPdu"), Support::Conditional);
     }
 }

@@ -27,6 +27,8 @@ pub mod cull;
 pub mod custom;
 pub mod deform;
 pub mod diff;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod disnet;
 pub mod environment;
 pub mod gauss;
 pub mod glass;

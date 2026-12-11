@@ -535,6 +535,12 @@ pub enum Target {
     Motion(u32),
     /// An HAnimPose: index into [`Scene::poses`].
     Pose(u32),
+    /// An EspduTransform: index into [`Scene::dis`]`.espdus` (it moves its own transform nodes).
+    Espdu(u32),
+    /// A TransmitterPdu, SignalPdu or ReceiverPdu: index into [`Scene::dis`]`.radios`.
+    DisRadio(u32),
+    /// A DISEntityManager: index into [`Scene::dis`]`.managers` (a source of `addedEntities`, `removedEntities`).
+    DisManager(u32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -640,6 +646,9 @@ impl Animation {
                     Target::Motion(m) => Target::Motion(m + offsets.motions),
                     Target::Pose(p) => Target::Pose(p + offsets.poses),
                     Target::Movie(m) => Target::Movie(m + offsets.movies),
+                    Target::Espdu(i) => Target::Espdu(i + offsets.espdus),
+                    Target::DisRadio(i) => Target::DisRadio(i + offsets.radios),
+                    Target::DisManager(i) => Target::DisManager(i + offsets.dis_managers),
                     Target::GeoLocation { nodes, system, coords } => {
                         Target::GeoLocation { nodes: shift(nodes, offsets.nodes), system: *system, coords: *coords }
                     }
@@ -669,6 +678,9 @@ pub(crate) struct Offsets {
     pub draws: u32,
     pub geo_lods: u32,
     pub movies: u32,
+    pub espdus: u32,
+    pub radios: u32,
+    pub dis_managers: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -923,14 +935,20 @@ impl Scene {
             geo.materials |= moved;
             levels.extend(sent);
         }
-        let levels: Vec<(u32, Cow<'static, str>, Value)> =
+        let mut levels: Vec<(u32, Cow<'static, str>, Value)> =
             levels.into_iter().map(|(n, f, v)| (n, Cow::Borrowed(f), v)).collect();
+        let dis = if self.dis.is_empty() { None } else { Some(self.step_dis(LOAD_TIME + t.max(0.0))) };
         let mut anim = std::mem::take(&mut self.animation);
         // A new frame: last frame's MF values are gone.
         anim.pool.lists.clear();
+        if let Some((moved, events)) = dis {
+            geo.merge(moved);
+            levels.extend(
+                events.into_iter().map(|(n, f, v)| (n, Cow::Borrowed(f), crate::dis::to_value(v, &mut anim.pool))),
+            );
+        }
         // HAnimMotions show their frame for this moment first; events may then move the joints further.
         let mut moved = !self.motions.is_empty() && self.step_motions(LOAD_TIME + t.max(0.0));
-        let mut levels = levels;
         if !self.poses.is_empty() {
             let (posed, active) = self.step_poses(LOAD_TIME + t.max(0.0));
             moved |= posed;
@@ -1466,6 +1484,41 @@ impl Scene {
                     m.receive(field, v);
                 }
             }
+            Target::Espdu(i) => {
+                let (text, list) = (pool.text(v), pool.get(v));
+                let Some(e) = self.dis.espdus.get_mut(*i as usize) else { return };
+                if field == "visible" {
+                    return;
+                }
+                if e.set(field, v, text, list) {
+                    for &n in &e.nodes {
+                        if let Local::Trs(trs) = &mut self.nodes[n as usize].local {
+                            trs.translation = e.translation;
+                            trs.rotation = e.rotation;
+                        }
+                    }
+                    changes.transforms |= !e.nodes.is_empty();
+                } else {
+                    for &n in &e.nodes {
+                        if let Local::Trs(trs) = &mut self.nodes[n as usize].local {
+                            let ok = match field {
+                                "scale" => v.vec3().map(|x| trs.scale = x),
+                                "center" => v.vec3().map(|x| trs.center = x),
+                                "scaleOrientation" => v.rotation().map(|x| trs.scale_orientation = x),
+                                _ => None,
+                            };
+                            changes.transforms |= ok.is_some();
+                        }
+                    }
+                }
+            }
+            Target::DisRadio(i) => {
+                let (text, list) = (pool.text(v), pool.get(v));
+                if let Some(r) = self.dis.radios.get_mut(*i as usize) {
+                    r.set(field, v, text, list);
+                }
+            }
+            Target::DisManager(_) => {}
             Target::GeoLocation { nodes, system, coords } => {
                 if let (Some(c), "geoCoords") = (v.vec3d(), field) {
                     *coords = c;

@@ -17,6 +17,7 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use roxmltree::{Document, Node, NodeId};
 
+mod dis_load;
 mod geo_load;
 
 use crate::envsense::{EnvKind, EnvSensor, KeySensor, StringSensor};
@@ -176,6 +177,7 @@ fn parse_inner(xml: &str, opts: &LoadOptions, dir: Option<&Path>, state: &mut In
         }
     }
     loader.count_silent_drops(scene_el);
+    loader.finish_dis(&doc);
     let mut scene = loader.finish();
     // The tiles the first viewpoint needs are loaded now, so a still shows them; later ones stream.
     if scene.has_geo_lods() {
@@ -485,6 +487,10 @@ struct Loader<'a, 'i> {
     program_fields: HashMap<NodeId, Vec<(String, u32)>>,
     /// MovieTexture → its index in `Scene::movies` and its atlas.
     movie_ids: HashMap<NodeId, (u32, TextureRef)>,
+    /// EspduTransform, radio PDU node, DISEntityManager → its index in `Scene::dis`.
+    espdu_ids: HashMap<NodeId, u32>,
+    radio_ids: HashMap<NodeId, u32>,
+    manager_ids: HashMap<NodeId, u32>,
 }
 
 impl<'a, 'i> Loader<'a, 'i> {
@@ -570,6 +576,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             geo_lod_ids: HashMap::new(),
             program_fields: HashMap::new(),
             movie_ids: HashMap::new(),
+            espdu_ids: HashMap::new(),
+            radio_ids: HashMap::new(),
+            manager_ids: HashMap::new(),
             pickables: Vec::new(),
             draw_pick: HashMap::new(),
             pick_sensors: Vec::new(),
@@ -937,6 +946,14 @@ impl<'a, 'i> Loader<'a, 'i> {
             // Read by its parent group (`children`), which hands it to its siblings.
             "ClipPlane" | "LocalFog" => Ok(()),
             "Inline" => self.inline(n, world),
+            "EspduTransform" => self.espdu_transform(n, world, depth),
+            "TransmitterPdu" | "SignalPdu" | "ReceiverPdu" => {
+                self.radio_pdu(n, crate::dis::runtime::RadioKind::of(name).expect("matched"));
+                Ok(())
+            }
+            "DISEntityManager" => self.entity_manager(n),
+            // Read by its DISEntityManager.
+            "DISEntityTypeMapping" => Ok(()),
             "RigidBodyCollection" => self.rigid_body_collection(n, world),
             "CollisionSensor" => self.collision_sensor(n),
             // A CollisionCollection or CollisionSpace counts where a collection's `collider` or a
@@ -4131,21 +4148,36 @@ impl<'a, 'i> Loader<'a, 'i> {
             self.scene.report.ignored("Inline load='false' (--load-all-inlines loads it)");
             return Ok(());
         }
-        let Some(dir) = self.dir else {
+        if self.dir.is_none() {
             self.scene.report.unsupported("Inline (no folder: the scene was parsed from a string)");
             return Ok(());
-        };
+        }
         let urls: Vec<String> = n.field_or("url", Vec::new())?;
+        let Some((child, name)) = self.load_child(n, &urls)? else { return Ok(()) };
+        let scopes = self.scopes.clone();
+        let clips = self.clips.clone();
+        let anchor = self.anchors.last().copied();
+        let sensors = self.nearest_sensors();
+        self.scene.splice(&child, world, self.node(), (&scopes, &clips, anchor, self.layer), &sensors, &name);
+        Ok(())
+    }
+
+    /// The scene in the first of `urls` that is a file next to this one (cached; a cycle is refused).
+    fn load_child(&mut self, n: Node<'a, 'i>, urls: &[String]) -> Result<Option<(Arc<Scene>, String)>> {
+        let Some(dir) = self.dir else {
+            self.scene.report.unsupported(&format!("{} url (no folder: the scene was parsed from a string)", n.name()));
+            return Ok(None);
+        };
         let found = urls.iter().filter(|u| !u.contains("://")).map(|u| dir.join(u)).find(|p| p.is_file());
         let Some(path) = found else {
             self.scene.report.warn(format!("{}: no file among {urls:?}", n.label()));
-            return Ok(());
+            return Ok(None);
         };
         let path = path.canonicalize().unwrap_or(path);
         let name = path.file_name().map_or_else(|| path.display().to_string(), |f| f.to_string_lossy().into_owned());
         if self.inline.stack.contains(&path) {
             self.scene.report.warn(format!("{name}: Inline cycle; not loaded again"));
-            return Ok(());
+            return Ok(None);
         }
         let child = match self.inline.cache.get(&path) {
             Some(scene) => Arc::clone(scene),
@@ -4163,18 +4195,13 @@ impl<'a, 'i> Loader<'a, 'i> {
                     }
                     Err(e) if !self.opts.strict => {
                         self.scene.report.warn(format!("{name}: {e}"));
-                        return Ok(());
+                        return Ok(None);
                     }
                     Err(e) => return Err(e),
                 }
             }
         };
-        let scopes = self.scopes.clone();
-        let clips = self.clips.clone();
-        let anchor = self.anchors.last().copied();
-        let sensors = self.nearest_sensors();
-        self.scene.splice(&child, world, self.node(), (&scopes, &clips, anchor, self.layer), &sensors, &name);
-        Ok(())
+        Ok(Some((child, name)))
     }
 
     // --- Environment -------------------------------------------------------
@@ -5090,6 +5117,11 @@ impl<'a, 'i> Loader<'a, 'i> {
                 "HAnimPose" => AnimNode::Target(Target::Pose(*self.pose_ids.get(&n.id())?)),
                 "GeoLOD" => AnimNode::Behaviour(Behaviour::GeoLod { index: *self.geo_lod_ids.get(&n.id())? }),
                 "MovieTexture" => AnimNode::Target(Target::Movie(self.movie_ids.get(&n.id())?.0)),
+                "EspduTransform" => AnimNode::Target(Target::Espdu(*self.espdu_ids.get(&n.id())?)),
+                "TransmitterPdu" | "SignalPdu" | "ReceiverPdu" => {
+                    AnimNode::Target(Target::DisRadio(*self.radio_ids.get(&n.id())?))
+                }
+                "DISEntityManager" => AnimNode::Target(Target::DisManager(*self.manager_ids.get(&n.id())?)),
                 "GeoLocation" => AnimNode::Target(Target::GeoLocation {
                     nodes: users,
                     system: self.geo_system(n),

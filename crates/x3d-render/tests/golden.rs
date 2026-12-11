@@ -88,7 +88,15 @@ fn sample_scenes_match_their_goldens() {
     );
     let mut failed = Vec::new();
     for (name, path, settings) in cases() {
-        let scene = x3d_scene::load(&path).unwrap();
+        let mut scene = x3d_scene::load(&path).unwrap();
+        if scene.has_dis() {
+            // DIS scenes: 20 s of the scripted exercise on a virtual clock, so the tracks are mid-flight.
+            use x3d_scene::dis::exercise::{Exercise, Sender, play};
+            scene.advance(0.0);
+            play(&mut scene, &mut Sender::new(Exercise::standard()), 20.0, 0.05, |s, t| {
+                s.advance_to(t);
+            });
+        }
         let shot = Shot { size: SIZE, msaa: 4, settings, viewpoint: None };
         let got = render_scene(&gpu, &scene, &shot).unwrap();
         let golden_path = dir.join(format!("{name}.png"));

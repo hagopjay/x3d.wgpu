@@ -944,6 +944,8 @@ pub struct Scene {
     pub geo: Option<crate::geo::GeoFrame>,
     /// MovieTextures, played by their materials' texture matrices ([`crate::movie`]).
     pub movies: Vec<crate::movie::Movie>,
+    /// DIS: EspduTransforms, radio PDU nodes and DISEntityManagers ([`crate::dis`]).
+    pub dis: crate::dis::Dis,
     /// GeoLODs: streamed terrain tiles ([`crate::geolod`]).
     pub geo_lods: Vec<crate::geolod::GeoLod>,
     /// How many pixels of screen-space error make a GeoLOD without a `range` load its children (0: the default, 2).
@@ -1169,6 +1171,9 @@ impl Scene {
             geo_lods: self.geo_lods.len() as u32,
             movies: self.movies.len() as u32,
             poses: self.poses.len() as u32,
+            espdus: self.dis.espdus.len() as u32,
+            radios: self.dis.radios.len() as u32,
+            dis_managers: self.dis.managers.len() as u32,
         };
         let shader_offset = self.shaders.len() as u32;
         // The child's root hangs under the Inline's node; its other nodes keep
@@ -1296,6 +1301,7 @@ impl Scene {
             ..l.transformed(&m)
         }));
         self.animation.absorb(&child.animation, &o);
+        self.dis.absorb(&child.dis, o.nodes, o.switches, anim_offset);
         let (_, rotation, _) = m.to_scale_rotation_translation();
         self.viewpoints.extend(child.viewpoints.iter().map(|v| Viewpoint {
             position: m.transform_point3(v.position),

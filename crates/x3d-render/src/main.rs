@@ -64,6 +64,10 @@ enum Command {
         /// Truth mode: path trace this many samples per pixel instead of rasterizing (needs compute).
         #[arg(long, default_value_t = 0)]
         truth: u32,
+        /// Feed the scripted DIS exercise (what `dis-send` sends) into the scene's DIS nodes up to `--time`,
+        /// on a virtual clock: a reproducible still of a DIS scene without a network.
+        #[arg(long)]
+        exercise: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -237,6 +241,24 @@ enum Command {
         budget: bool,
         #[arg(long, value_enum, default_value_t = Profile::Auto)]
         profile: Profile,
+    },
+    /// Send the scripted DIS exercise (31 invented tracks over all nine dead-reckoning algorithms) over UDP,
+    /// for `view` on a scene with a DISEntityManager, or any other DIS application.
+    DisSend {
+        /// Multicast group, broadcast address (ending .255) or host.
+        #[arg(long, default_value = "239.1.2.3")]
+        address: String,
+        #[arg(long, default_value_t = 3000)]
+        port: u16,
+        /// Stop after this many seconds (default: run until stopped).
+        #[arg(long)]
+        seconds: Option<f64>,
+        /// Send every track at this rate (Hz) instead of by the 1 m / 3° thresholds.
+        #[arg(long)]
+        rate: Option<f64>,
+        /// How many of the 31 tracks.
+        #[arg(long, default_value_t = 31)]
+        tracks: usize,
     },
 }
 
@@ -588,7 +610,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Render { file, output, viewpoint, sheet, time, truth, common } => {
+        Command::Render { file, output, viewpoint, sheet, time, truth, exercise, common } => {
             let t0 = Instant::now();
             let mut scene = x3d_scene::load_with(&file, &common.load_options())
                 .with_context(|| format!("loading {}", file.display()))?;
@@ -606,7 +628,14 @@ fn main() -> Result<()> {
                 scene.bind_viewpoint(i);
                 scripts.advance(&mut scene, 0.0);
             }
-            scripts.advance_to(&mut scene, time);
+            if exercise {
+                let mut sender = x3d_scene::dis::exercise::Sender::new(x3d_scene::dis::exercise::Exercise::standard());
+                x3d_scene::dis::exercise::play(&mut scene, &mut sender, time, 0.05, |s, t| {
+                    scripts.advance_to(s, t);
+                });
+            } else {
+                scripts.advance_to(&mut scene, time);
+            }
             for line in scripts.log() {
                 eprintln!("{line}");
             }
@@ -859,6 +888,9 @@ fn main() -> Result<()> {
                 None => println!("{text}"),
             }
             Ok(())
+        }
+        Command::DisSend { address, port, seconds, rate, tracks } => {
+            x3d_render::disnet::send_exercise(&address, port, seconds, rate, tracks)
         }
         Command::Adapters { backend, budget, profile } => {
             let adapters = x3d_render::gpu::list_adapters(backend);

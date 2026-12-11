@@ -22,8 +22,8 @@ fn sensors_that_do_not_run_are_counted() {
 
 #[test]
 fn nodes_the_loader_already_reports_are_not_counted_twice() {
-    let s = scene("<EspduTransform/>");
-    assert_eq!(s.report.unsupported.get("EspduTransform"), Some(&1));
+    let s = scene("<FutureNode/>");
+    assert_eq!(s.report.unsupported.get("FutureNode"), Some(&1));
 }
 
 #[test]
