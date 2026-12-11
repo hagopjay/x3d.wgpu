@@ -431,6 +431,28 @@ pub fn scene_position(e: &Exercise, location: DVec3) -> Vec3 {
     e.frame.to_scene(location).as_vec3()
 }
 
+/// Plays the exercise into a scene on a virtual clock where DIS time is scene time: every `dt` seconds from 0
+/// to `until`, the PDUs due then go to the scene's inbox and `advance` moves the scene to that moment. For
+/// stills, goldens and `x3d-view render --exercise`, which need the same picture on every run.
+pub fn play(
+    scene: &mut crate::Scene,
+    sender: &mut Sender,
+    until: f64,
+    dt: f64,
+    mut advance: impl FnMut(&mut crate::Scene, f64),
+) {
+    scene.dis_set_clock(0.0, 0.0);
+    let dt = dt.max(1e-3);
+    let steps = (until.max(0.0) / dt).ceil().min(1e6) as u64;
+    for k in 0..=steps {
+        let t = (k as f64 * dt).min(until.max(0.0));
+        for bytes in sender.step(t) {
+            scene.dis_receive(&bytes, None);
+        }
+        advance(scene, t);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

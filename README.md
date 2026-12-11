@@ -69,7 +69,8 @@ warnings:
 | Command | Does |
 |---|---|
 | `view FILE [--shader scene.wgsl]` | Window. Edits to the `.x3d` **and** the shader hot-reload on save; a broken shader is rejected (with naga's line-numbered error) and the last good one keeps running. Drop another `.x3d` on the window to open it. |
-| `render FILE -o out.png [--sheet] [--time 8] [--viewpoint 2]` | Headless PNG. `--time` runs the animation to that second first. `--sheet` renders the debug views in a grid. |
+| `render FILE -o out.png [--sheet] [--time 8] [--viewpoint 2] [--exercise]` | Headless PNG. `--time` runs the animation to that second first. `--sheet` renders the debug views in a grid. `--exercise` feeds the scripted DIS exercise into the scene's DIS nodes up to `--time` on a virtual clock (a reproducible still without a network). |
+| `dis-send [--address 239.1.2.3] [--port 3000] [--seconds S] [--rate HZ] [--tracks 31]` | Sends the scripted DIS exercise over UDP: 31 invented air, sea and land tracks over all nine dead-reckoning algorithms, each speaking by the IEEE 1278.1 thresholds (1 m, 3°) with a 5 s heartbeat, or at `--rate`. Pair it with `view scenes/27_dis_scope.x3d --bloom 0.35`, a tactical scope (sweep, sonar pings, flowing data lanes, glowing wakes) whose DISEntityManager spawns a glyph per entity and retires it when it goes quiet. |
 | `info FILE [--shapes]` | Loss report, bounds, viewpoints, routes, per-shape triangle counts. |
 | `shaders FILE [--show]` | Lists each ComposedShader and whether it compiles; `--show` prints the translated GLSL. |
 | `adapters [--backend vulkan] [--budget] [--profile weak]` | Lists the GPUs wgpu can see; `--budget` prints every setting this GPU gets and the limit or feature it came from. |

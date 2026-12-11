@@ -64,6 +64,10 @@ enum Command {
         /// Truth mode: path trace this many samples per pixel instead of rasterizing (needs compute).
         #[arg(long, default_value_t = 0)]
         truth: u32,
+        /// Feed the scripted DIS exercise (what `dis-send` sends) into the scene's DIS nodes up to `--time`,
+        /// on a virtual clock: a reproducible still of a DIS scene without a network.
+        #[arg(long)]
+        exercise: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -606,7 +610,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Render { file, output, viewpoint, sheet, time, truth, common } => {
+        Command::Render { file, output, viewpoint, sheet, time, truth, exercise, common } => {
             let t0 = Instant::now();
             let mut scene = x3d_scene::load_with(&file, &common.load_options())
                 .with_context(|| format!("loading {}", file.display()))?;
@@ -624,7 +628,14 @@ fn main() -> Result<()> {
                 scene.bind_viewpoint(i);
                 scripts.advance(&mut scene, 0.0);
             }
-            scripts.advance_to(&mut scene, time);
+            if exercise {
+                let mut sender = x3d_scene::dis::exercise::Sender::new(x3d_scene::dis::exercise::Exercise::standard());
+                x3d_scene::dis::exercise::play(&mut scene, &mut sender, time, 0.05, |s, t| {
+                    scripts.advance_to(s, t);
+                });
+            } else {
+                scripts.advance_to(&mut scene, time);
+            }
             for line in scripts.log() {
                 eprintln!("{line}");
             }
