@@ -59,6 +59,9 @@ pub fn fields_of(nodes: &[AnimNode], node: u32) -> &'static [(&'static str, &'st
             ],
             Target::Displacer { .. } => &[("weight", "SFFloat")],
             Target::GeoLocation { .. } => &[("geoCoords", "SFVec3d")],
+            Target::Movie(_) => {
+                &[("loop", "SFBool"), ("speed", "SFFloat"), ("startTime", "SFTime"), ("stopTime", "SFTime")]
+            }
             Target::Motion(_) => &[("enabled", "SFBool"), ("loop", "SFBool"), ("frameIndex", "SFInt32")],
             Target::Visible(_) | Target::Shader(_) => &[],
         },
@@ -146,6 +149,16 @@ impl Scene {
                     v(Value::Float(self.skins.get(*skin as usize)?.displacers.get(*index as usize)?.weight))
                 }
                 Target::GeoLocation { coords, .. } if field == "geoCoords" => v(Value::Vec3d(*coords)),
+                Target::Movie(m) => {
+                    let m = self.movies.get(*m as usize)?;
+                    match field {
+                        "loop" => v(Value::Bool(m.looping)),
+                        "speed" => v(Value::Float(m.speed as f32)),
+                        "startTime" => v(Value::Time(m.start)),
+                        "stopTime" => v(Value::Time(m.stop)),
+                        _ => None,
+                    }
+                }
                 Target::Motion(m) => {
                     let m = self.motions.get(*m as usize)?;
                     match field {

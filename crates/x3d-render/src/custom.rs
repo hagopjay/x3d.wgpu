@@ -53,6 +53,8 @@ pub struct Compiled {
     pub fragment: naga::Module,
     pub block: Block,
     pub translated: glsl::Translated,
+    /// The entry points: `main` for GLSL; a WGSL module's `@vertex` and `@fragment` functions.
+    pub entries: (String, String),
 }
 
 /// Where a program's pipelines draw: colour and depth formats, MSAA count,
@@ -68,11 +70,52 @@ pub struct Target<'a> {
 /// Translate + parse + validate + reflect. `sprites`: drawn on a PointSet.
 /// The error text is ready to print (naga's errors point at the line).
 pub fn compile(src: &ShaderSource, sprites: bool) -> Result<Compiled, String> {
+    if src.wgsl {
+        return compile_wgsl(src, sprites);
+    }
     let t = glsl::translate(&src.vertex, &src.fragment, sprites).map_err(|e| e.to_string())?;
     let vertex = parse(naga::ShaderStage::Vertex, &t.vertex).map_err(|e| format!("vertex shader:\n{e}"))?;
     let fragment = parse(naga::ShaderStage::Fragment, &t.fragment).map_err(|e| format!("fragment shader:\n{e}"))?;
     let block = reflect(&vertex)?;
-    Ok(Compiled { vertex, fragment, block, translated: t })
+    Ok(Compiled { vertex, fragment, block, translated: t, entries: ("main".into(), "main".into()) })
+}
+
+/// A WGSL shader (`language='WGSL'`, a project extension): the modules are used as written. They take the
+/// same inputs as translated GLSL: `@group(0) @binding(0) var<uniform>` a struct whose members are filled by
+/// name (the shader's fields and X_ITE's built-ins, `x3d_ModelViewMatrix`, `x3d_ProjectionMatrix`, …), and
+/// vertex attributes 0 position, 1 normal, 2 colour, 3 texture coordinate; the colour goes to location 0.
+fn compile_wgsl(src: &ShaderSource, sprites: bool) -> Result<Compiled, String> {
+    if sprites {
+        return Err("WGSL shaders on points (sprites) are not supported; use GLSL".into());
+    }
+    let parse = |code: &str, what: &str| -> Result<naga::Module, String> {
+        let module = naga::front::wgsl::parse_str(code).map_err(|e| format!("{what}:\n{}", e.emit_to_string(code)))?;
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .map_err(|e| format!("{what}:\n{}", e.emit_to_string(code)))?;
+        Ok(module)
+    };
+    let entry = |m: &naga::Module, stage: naga::ShaderStage, what: &str| -> Result<String, String> {
+        let mut points = m.entry_points.iter().filter(|e| e.stage == stage);
+        match (points.next(), points.next()) {
+            (Some(e), None) => Ok(e.name.clone()),
+            (None, _) => Err(format!("{what}: no {stage:?} entry point")),
+            (Some(_), Some(_)) => Err(format!("{what}: more than one {stage:?} entry point")),
+        }
+    };
+    let vertex = parse(&src.vertex, "vertex module")?;
+    let fragment = parse(&src.fragment, "fragment module")?;
+    let entries = (
+        entry(&vertex, naga::ShaderStage::Vertex, "vertex module")?,
+        entry(&fragment, naga::ShaderStage::Fragment, "fragment module")?,
+    );
+    let block = match reflect(&vertex)? {
+        b if b.members.is_empty() => reflect(&fragment)?,
+        b => b,
+    };
+    let uniforms = block.members.iter().map(|m| (format!("{:?}", m.kind), m.name.clone())).collect();
+    let translated = glsl::Translated { vertex: src.vertex.clone(), fragment: src.fragment.clone(), uniforms };
+    Ok(Compiled { vertex, fragment, block, translated, entries })
 }
 
 fn parse(stage: naga::ShaderStage, code: &str) -> Result<naga::Module, String> {
@@ -239,6 +282,7 @@ pub struct Program {
     pub label: String,
     vertex: wgpu::ShaderModule,
     fragment: wgpu::ShaderModule,
+    entries: (String, String),
     pub block: Block,
     layout: wgpu::PipelineLayout,
     bind_layout: wgpu::BindGroupLayout,
@@ -289,6 +333,7 @@ impl Program {
             label,
             vertex,
             fragment,
+            entries: compiled.entries,
             block: compiled.block,
             layout,
             bind_layout,
@@ -368,7 +413,7 @@ impl Program {
             layout: Some(&self.layout),
             vertex: wgpu::VertexState {
                 module: &self.vertex,
-                entry_point: Some("main"),
+                entry_point: Some(&self.entries.0),
                 compilation_options: Default::default(),
                 buffers: &[Some(vertex_layout)],
             },
@@ -388,7 +433,7 @@ impl Program {
             multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
                 module: &self.fragment,
-                entry_point: Some("main"),
+                entry_point: Some(&self.entries.1),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,

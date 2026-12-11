@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile='Immersive' version='4.0'>
+<head>
+  <component name='Shaders' level='1'/>
+  <meta name='title' content='41_shader_nodes.x3d'/>
+  <meta name='description' content='The shader nodes: a WGSL ComposedShader (project extension) with a time field, a GLSL ProgramShader whose ShaderProgram carries its own field, and a WGSL PackagedShader in one module, behind a Cg PackagedShader the browser passes over.'/>
+</head>
+<Scene>
+  <Viewpoint position='0 0.3 7' orientation='1 0 0 -0.04' description='Three shaders'/>
+  <Background skyColor='0.08 0.09 0.12'/>
+  <TimeSensor DEF='Clock' cycleInterval='8' loop='true'/>
+  <ScalarInterpolator DEF='Ramp' key='0 1' keyValue='0 8'/>
+  <ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Ramp' toField='set_fraction'/>
+  <ROUTE fromNode='Ramp' fromField='value_changed' toNode='Plasma' toField='time'/>
+  <ROUTE fromNode='Ramp' fromField='value_changed' toNode='Bands' toField='set_phase'/>
+
+  <!-- WGSL ComposedShader: plasma bands moving with `time`. -->
+  <Transform translation='-2.4 0 0' rotation='1 1 0 0.5'>
+    <Shape>
+      <Appearance>
+        <Material/>
+        <ComposedShader DEF='Plasma' language='WGSL'>
+          <field name='time' type='SFFloat' accessType='inputOutput' value='1.3'/>
+          <ShaderPart type='VERTEX'><![CDATA[
+struct X3D { x3d_ProjectionMatrix: mat4x4f, x3d_ModelViewMatrix: mat4x4f, time: f32 }
+@group(0) @binding(0) var<uniform> u: X3D;
+struct Out { @builtin(position) clip: vec4f, @location(0) p: vec3f }
+@vertex fn vs(@location(0) p: vec3f) -> Out {
+    return Out(u.x3d_ProjectionMatrix * u.x3d_ModelViewMatrix * vec4f(p, 1.0), p);
+}
+]]></ShaderPart>
+          <ShaderPart type='FRAGMENT'><![CDATA[
+struct X3D { x3d_ProjectionMatrix: mat4x4f, x3d_ModelViewMatrix: mat4x4f, time: f32 }
+@group(0) @binding(0) var<uniform> u: X3D;
+@fragment fn fs(@location(0) p: vec3f) -> @location(0) vec4f {
+    let v = sin(p.x * 6.0 + u.time) + sin(p.y * 5.0 - u.time * 1.3) + sin((p.x + p.z) * 4.0 + u.time * 0.7);
+    let c = 0.5 + 0.5 * cos(vec3f(0.0, 2.1, 4.2) + v * 1.6);
+    return vec4f(c, 1.0);
+}
+]]></ShaderPart>
+        </ComposedShader>
+      </Appearance>
+      <Box size='1.6 1.6 1.6'/>
+    </Shape>
+  </Transform>
+
+  <!-- GLSL ProgramShader: toon bands; the fragment ShaderProgram has its own `phase` field. -->
+  <Transform translation='0 0 0'>
+    <Shape>
+      <Appearance>
+        <Material/>
+        <ProgramShader language='GLSL'>
+          <ShaderProgram type='VERTEX'><![CDATA[#version 300 es
+precision highp float;
+uniform mat4 x3d_ProjectionMatrix;
+uniform mat4 x3d_ModelViewMatrix;
+uniform mat3 x3d_NormalMatrix;
+in vec4 x3d_Vertex;
+in vec3 x3d_Normal;
+out vec3 n;
+void main() {
+  n = normalize(x3d_NormalMatrix * x3d_Normal);
+  gl_Position = x3d_ProjectionMatrix * x3d_ModelViewMatrix * x3d_Vertex;
+}
+]]></ShaderProgram>
+          <ShaderProgram DEF='Bands' type='FRAGMENT'>
+            <field name='phase' type='SFFloat' accessType='inputOutput' value='0.6'/>
+            <field name='ink' type='SFColor' accessType='inputOutput' value='0.95 0.45 0.2'/>
+            <![CDATA[#version 300 es
+precision highp float;
+uniform float phase;
+uniform vec3 ink;
+in vec3 n;
+out vec4 color;
+void main() {
+  float d = max(dot(normalize(n), normalize(vec3(0.4 * cos(phase), 0.6, 0.7))), 0.0);
+  float band = floor(d * 4.0) / 3.0;
+  color = vec4(ink * (0.25 + 0.75 * band), 1.0);
+}
+]]></ShaderProgram>
+        </ProgramShader>
+      </Appearance>
+      <Sphere radius='1'/>
+    </Shape>
+  </Transform>
+
+  <!-- PackagedShader: a Cg effect first (not run here), then one WGSL module with both stages. -->
+  <Transform translation='2.4 0 0' rotation='1 0 0 0.4'>
+    <Shape>
+      <Appearance>
+        <Material/>
+        <PackagedShader language='Cg' url='"rim.cgfx"'/>
+        <PackagedShader language='WGSL'>
+          <field name='rim' type='SFColor' value='0.3 0.8 1'/>
+          <![CDATA[
+struct X3D { x3d_ProjectionMatrix: mat4x4f, x3d_ModelViewMatrix: mat4x4f, x3d_NormalMatrix: mat3x3f, rim: vec3f }
+@group(0) @binding(0) var<uniform> u: X3D;
+struct Out { @builtin(position) clip: vec4f, @location(0) n: vec3f, @location(1) eye: vec3f }
+@vertex fn vertex_main(@location(0) p: vec3f, @location(1) n: vec3f) -> Out {
+    let e = u.x3d_ModelViewMatrix * vec4f(p, 1.0);
+    return Out(u.x3d_ProjectionMatrix * e, u.x3d_NormalMatrix * n, -e.xyz);
+}
+@fragment fn fragment_main(i: Out) -> @location(0) vec4f {
+    let f = 1.0 - max(dot(normalize(i.n), normalize(i.eye)), 0.0);
+    return vec4f(vec3f(0.05, 0.06, 0.1) + u.rim * pow(f, 2.0), 1.0);
+}
+]]></PackagedShader>
+      </Appearance>
+      <Cone bottomRadius='0.9' height='1.8'/>
+    </Shape>
+  </Transform>
+</Scene>
+</X3D>

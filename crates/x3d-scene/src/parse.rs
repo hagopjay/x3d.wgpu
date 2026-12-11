@@ -181,6 +181,14 @@ fn parse_inner(xml: &str, opts: &LoadOptions, dir: Option<&Path>, state: &mut In
     if scene.has_geo_lods() {
         scene.step_geo_lods(true);
     }
+    // MovieTextures show their frame for the moment of loading.
+    if !scene.movies.is_empty() {
+        scene.step_movies(crate::runtime::LOAD_TIME);
+        // Their first events go out with the first frame.
+        for m in &mut scene.movies {
+            (m.announce, m.active) = (true, false);
+        }
+    }
     // A first placement for Layouts and screen text; hosts call `set_viewport` with the real window.
     if scene.has_layouts() {
         scene.set_viewport(1280, 720);
@@ -432,6 +440,10 @@ struct Loader<'a, 'i> {
     geo_speed: Option<f32>,
     /// GeoLOD node → its index in `Scene::geo_lods`.
     geo_lod_ids: HashMap<NodeId, u32>,
+    /// ShaderProgram → its own fields (they live in its ProgramShader's entry in `Scene::shaders`).
+    program_fields: HashMap<NodeId, Vec<(String, u32)>>,
+    /// MovieTexture → its index in `Scene::movies` and its atlas.
+    movie_ids: HashMap<NodeId, (u32, TextureRef)>,
 }
 
 impl<'a, 'i> Loader<'a, 'i> {
@@ -502,6 +514,8 @@ impl<'a, 'i> Loader<'a, 'i> {
             pick_draws: HashMap::new(),
             geo_speed: None,
             geo_lod_ids: HashMap::new(),
+            program_fields: HashMap::new(),
+            movie_ids: HashMap::new(),
             pickables: Vec::new(),
             draw_pick: HashMap::new(),
             pick_sensors: Vec::new(),
@@ -2313,6 +2327,13 @@ impl<'a, 'i> Loader<'a, 'i> {
         }
         let material = self.material(appearance, mesh)?;
         let id = self.scene.materials.len() as u32;
+        // A MovieTexture plays through this material's texture matrix.
+        if let Some(movie) = appearance
+            .and_then(|a| elements(a).find_map(|c| self.resolve(c).ok().filter(|c| c.has_tag_name("MovieTexture"))))
+            .and_then(|m| self.movie_ids.get(&m.id()).map(|(i, _)| *i))
+        {
+            self.scene.movies[movie as usize].materials.push((id, material.texture_matrix));
+        }
         self.scene.materials.push(material);
         self.material_ids.insert(key, id);
         if let Some(app) = appearance {
@@ -2345,15 +2366,6 @@ impl<'a, 'i> Loader<'a, 'i> {
         let Some(app) = appearance else {
             return Ok(Material::UNLIT_WHITE);
         };
-
-        for c in elements(app) {
-            match c.name() {
-                "ProgramShader" | "PackagedShader" => {
-                    self.scene.report.unsupported(&format!("{} (custom shaders)", c.name()));
-                }
-                _ => {}
-            }
-        }
 
         let m = self.child(app, &["Material", "UnlitMaterial", "PhysicalMaterial", "TwoSidedMaterial"])?;
         let mut out = match m {
@@ -2390,13 +2402,30 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
         }
         out.texture_matrix = self.texture_matrix(app)?;
-        // X3D lists shaders in order of preference: take the first GLSL one.
-        let shaders: Vec<_> = elements(app).filter(|c| c.has_tag_name("ComposedShader")).collect();
-        for c in shaders {
-            let c = self.resolve(c)?;
-            if c.attribute("language").unwrap_or("GLSL") == "GLSL" {
-                out.shader = self.composed_shader(c)?;
-                break;
+        // X3D lists shaders in order of preference: take the first one in a language we run.
+        let shaders: Vec<_> = elements(app)
+            .filter_map(|c| self.resolve(c).ok())
+            .filter(|c| matches!(c.name(), "ComposedShader" | "ProgramShader" | "PackagedShader"))
+            .collect();
+        let mut skipped = Vec::new();
+        for c in &shaders {
+            let language = c.attribute("language").unwrap_or("").trim().trim_matches('"').to_ascii_uppercase();
+            let runs = match c.name() {
+                "PackagedShader" => language == "WGSL",
+                _ => matches!(language.as_str(), "" | "GLSL" | "WGSL"),
+            };
+            if runs {
+                out.shader = self.composed_shader(*c)?;
+                if out.shader.is_some() {
+                    break;
+                }
+            } else {
+                skipped.push(format!("{} language='{language}'", c.name()));
+            }
+        }
+        if out.shader.is_none() {
+            for s in skipped {
+                self.scene.report.unsupported(&s);
             }
         }
         // Line width / point size (X3D: a multiple of the 1 px nominal size).
@@ -2546,30 +2575,51 @@ impl<'a, 'i> Loader<'a, 'i> {
         Ok(t)
     }
 
-    /// A ComposedShader → an entry in `Scene::shaders` (once per node, so a
-    /// USE'd shader shares its fields).
+    /// A ComposedShader (ShaderParts), ProgramShader (ShaderPrograms, each with fields of its own) or
+    /// PackagedShader (one WGSL module) → an entry in `Scene::shaders` (once per node, so a USE'd shader
+    /// shares its fields).
     fn composed_shader(&mut self, n: Node<'a, 'i>) -> Result<Option<u32>> {
         if let Some(&id) = self.shader_ids.get(&n.id()) {
             return Ok(Some(id));
         }
+        let wgsl = n.attribute("language").is_some_and(|l| l.trim().trim_matches('"').eq_ignore_ascii_case("WGSL"));
         let mut vertex = None;
         let mut fragment = None;
-        let parts: Vec<_> = elements(n).filter(|p| p.has_tag_name("ShaderPart")).collect();
+        let mut fields = Vec::new();
+        if n.has_tag_name("PackagedShader") {
+            let module = self.shader_part_source(n)?;
+            vertex.clone_from(&module);
+            fragment = module;
+        }
+        let kind = if n.has_tag_name("ProgramShader") { "ShaderProgram" } else { "ShaderPart" };
+        let parts: Vec<_> = elements(n).filter_map(|p| self.resolve(p).ok()).filter(|p| p.has_tag_name(kind)).collect();
         for part in parts {
-            let part = self.resolve(part)?;
             let source = self.shader_part_source(part)?;
-            match part.attribute("type").unwrap_or("VERTEX") {
+            match part.attribute("type").unwrap_or("VERTEX").trim().trim_matches('"') {
                 "VERTEX" => vertex = source,
                 "FRAGMENT" => fragment = source,
-                other => self.scene.report.unsupported(&format!("ShaderPart type='{other}'")),
+                other => self.scene.report.unsupported(&format!("{kind} type='{other}'")),
+            }
+            // A ShaderProgram's own fields join the shader's; ROUTEs to the program reach them.
+            if kind == "ShaderProgram" {
+                let first = fields.len();
+                self.shader_fields_of(part, &mut fields);
+                self.program_fields.insert(part.id(), fields[first..].to_vec());
             }
         }
         let (Some(vertex), Some(fragment)) = (vertex, fragment) else {
             self.scene.report.warn(format!("{}: needs a VERTEX and a FRAGMENT part", n.label()));
             return Ok(None);
         };
-        // `<field name='time' type='SFTime' value='0'/>`: uniforms that events can set.
-        let mut fields = Vec::new();
+        self.shader_fields_of(n, &mut fields);
+        let id = self.scene.shaders.len() as u32;
+        self.scene.shaders.push(ShaderSource { label: n.label(), wgsl, vertex, fragment, fields });
+        self.shader_ids.insert(n.id(), id);
+        Ok(Some(id))
+    }
+
+    /// `<field name='time' type='SFTime' value='0'/>` children: uniforms that events can set.
+    fn shader_fields_of(&mut self, n: Node<'a, 'i>, fields: &mut Vec<(String, u32)>) {
         for f in elements(n).filter(|f| f.has_tag_name("field")) {
             let Some(name) = f.attribute("name") else { continue };
             let value = f.attribute("value").unwrap_or("");
@@ -2591,10 +2641,6 @@ impl<'a, 'i> Loader<'a, 'i> {
             fields.push((name.to_owned(), self.scene.shader_fields.len() as u32));
             self.scene.shader_fields.push(parsed.unwrap_or(Value::Float(0.0)));
         }
-        let id = self.scene.shaders.len() as u32;
-        self.scene.shaders.push(ShaderSource { label: n.label(), vertex, fragment, fields });
-        self.shader_ids.insert(n.id(), id);
-        Ok(Some(id))
     }
 
     /// A ShaderPart's GLSL: inline text (CDATA), a `data:` url, or a file.
@@ -2634,6 +2680,9 @@ impl<'a, 'i> Loader<'a, 'i> {
                 self.scene.report.ignored("MultiTexture cube map stage outside Appearance.texture");
             }
             return Ok(base);
+        }
+        if el.has_tag_name("MovieTexture") {
+            return self.movie_texture(el);
         }
         if !el.has_tag_name("ImageTexture") {
             self.scene.report.unsupported(&format!("{} (only ImageTexture and PixelTexture so far)", el.name()));
@@ -2678,6 +2727,54 @@ impl<'a, 'i> Loader<'a, 'i> {
             inline: None,
             nearest: false,
         }))
+    }
+
+    /// MovieTexture: its frames decoded into an atlas, played by texture matrix ([`crate::movie`]).
+    fn movie_texture(&mut self, el: Node<'a, 'i>) -> Result<Option<TextureRef>> {
+        if let Some((_, t)) = self.movie_ids.get(&el.id()) {
+            return Ok(Some(t.clone()));
+        }
+        let urls: Vec<String> = el.field_or("url", Vec::new())?;
+        let bytes = urls.iter().find_map(|u| data_url_bytes(u)).or_else(|| {
+            let dir = self.dir?;
+            urls.iter()
+                .filter(|u| !u.contains("://") && !u.starts_with("data:"))
+                .map(|u| dir.join(u))
+                .find_map(|p| std::fs::read(p).ok())
+        });
+        let Some(bytes) = bytes else {
+            self.scene.report.warn(format!("{}: no movie file among {urls:?}", el.label()));
+            return Ok(None);
+        };
+        let Some(atlas) = crate::movie::decode(&bytes) else {
+            self.scene
+                .report
+                .approximated("MovieTexture video (only animated GIF and APNG are decoded; drawn untextured)");
+            return Ok(None);
+        };
+        if atlas.dropped > 0 {
+            self.scene.report.approximated("MovieTexture with more frames than fit one texture (some dropped)");
+        }
+        let repeat = el.field_or("repeatS", true)? || el.field_or("repeatT", true)?;
+        let Some(texture) = inline_png(&atlas.image, "movie", repeat) else { return Ok(None) };
+        let index = self.scene.movies.len() as u32;
+        self.scene.movies.push(crate::movie::Movie {
+            materials: Vec::new(),
+            cols: atlas.cols,
+            rows: atlas.rows,
+            ends: atlas.ends,
+            looping: el.field_or("loop", false)?,
+            speed: f64::from(el.field_or("speed", 1.0f32)?),
+            start: el.field_or("startTime", 0.0f64)?,
+            stop: el.field_or("stopTime", 0.0f64)?,
+            pause: el.field_or("pauseTime", 0.0f64)?,
+            resume: el.field_or("resumeTime", 0.0f64)?,
+            active: false,
+            shown: None,
+            announce: true,
+        });
+        self.movie_ids.insert(el.id(), (index, texture.clone()));
+        Ok(Some(texture))
     }
 
     /// `PixelTexture`: `image="width height components pixel…"`, one integer per pixel (hex allowed):
@@ -4299,6 +4396,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                 }
                 "HAnimMotion" => AnimNode::Target(Target::Motion(*self.motion_ids.get(&n.id())?)),
                 "GeoLOD" => AnimNode::Behaviour(Behaviour::GeoLod { index: *self.geo_lod_ids.get(&n.id())? }),
+                "MovieTexture" => AnimNode::Target(Target::Movie(self.movie_ids.get(&n.id())?.0)),
                 "GeoLocation" => AnimNode::Target(Target::GeoLocation {
                     nodes: users,
                     system: self.geo_system(n),
@@ -4373,10 +4471,11 @@ impl<'a, 'i> Loader<'a, 'i> {
                     let morph = self.scene.morphs.len() as u32 - 1;
                     AnimNode::Target(Target::Text { morph, layout: Box::new(layout), capacity: capacity as u32 })
                 }
-                "ComposedShader" => {
+                "ComposedShader" | "ProgramShader" | "PackagedShader" => {
                     let id = *self.shader_ids.get(&n.id())?;
                     AnimNode::Target(Target::Shader(self.scene.shaders[id as usize].fields.clone()))
                 }
+                "ShaderProgram" => AnimNode::Target(Target::Shader(self.program_fields.get(&n.id())?.clone())),
                 "TextureTransform" => {
                     let (materials, fields) = self.texture_transforms.get(&n.id()).cloned()?;
                     AnimNode::Target(Target::TextureTransform { materials, fields })
