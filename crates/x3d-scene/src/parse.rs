@@ -339,6 +339,8 @@ struct Loader<'a, 'i> {
     scopes: Vec<u32>,
     /// The ClipPlanes that cut what we are inside right now ([`Scene::clip_planes`]).
     clips: Vec<u32>,
+    /// Each GeneratedCubeMapTexture node's [`crate::scene::GeneratedCube::id`].
+    generated_cubes: HashMap<roxmltree::NodeId, u32>,
     /// The ViewpointGroups we are inside: (description, displayed).
     viewpoint_groups: Vec<(String, bool)>,
     /// The Anchors we are inside ([`Scene::anchors`]), innermost last.
@@ -417,6 +419,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             lod: Vec::new(),
             scopes: Vec::new(),
             clips: Vec::new(),
+            generated_cubes: HashMap::new(),
             viewpoint_groups: Vec::new(),
             anchors: Vec::new(),
             layer: 0,
@@ -482,8 +485,10 @@ impl<'a, 'i> Loader<'a, 'i> {
         // that light reaches only draws inside this group.
         let scoped = elements(n).filter_map(|c| self.resolve(c).ok()).any(|c| {
             let default_global = !c.has_tag_name("DirectionalLight");
-            matches!(c.name(), "DirectionalLight" | "PointLight" | "SpotLight")
-                && !c.field_or("global", default_global).unwrap_or(default_global)
+            matches!(
+                c.name(),
+                "DirectionalLight" | "PointLight" | "SpotLight" | "TextureProjector" | "TextureProjectorParallel"
+            ) && !c.field_or("global", default_global).unwrap_or(default_global)
         });
         if scoped {
             self.scopes.push(self.scene.light_scopes);
@@ -677,6 +682,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             "ParticleSystem" => self.particle_system(n),
             "GaussianSplats" => self.gaussian_splats(n),
             "DirectionalLight" | "PointLight" | "SpotLight" => self.light(n, world),
+            "TextureProjector" | "TextureProjectorParallel" => self.projector(n),
             "EnvironmentLight" => self.environment_light(n),
             "Viewpoint" | "OrthoViewpoint" => self.viewpoint(n, world),
             // Viewpoints in a group: listed under its description (or hidden with it); the group's
@@ -2261,10 +2267,18 @@ impl<'a, 'i> Loader<'a, 'i> {
     fn reflection(&mut self, el: Node<'a, 'i>) -> Result<Option<crate::scene::Reflection>> {
         use crate::scene::Reflection;
         if el.has_tag_name("GeneratedCubeMapTexture") {
-            self.scene
-                .report
-                .approximated("GeneratedCubeMapTexture (reflects the Background, not the shapes around it)");
-            return Ok(Some(Reflection::Background));
+            // 🦀 One counter for the whole process: Inlined files are parsed by their own parsers,
+            // and their cubes must not be mistaken for ours.
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let id = *self
+                .generated_cubes
+                .entry(el.id())
+                .or_insert_with(|| NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            let size: i32 = el.field_or("size", 128)?;
+            let size = (size.clamp(8, 1024) as u32).next_power_of_two().min(1024);
+            let update =
+                crate::scene::CubeUpdate::parse(el.attribute("update").unwrap_or("NONE").trim_matches('"').trim());
+            return Ok(Some(Reflection::Generated(crate::scene::GeneratedCube { id, size, update })));
         }
         Ok(self.cube_map(el)?.map(|c| Reflection::Faces(Box::new(c))))
     }
@@ -2501,6 +2515,57 @@ impl<'a, 'i> Loader<'a, 'i> {
             layer: self.layer,
         });
         self.used_as(n, id);
+        Ok(())
+    }
+
+    /// TextureProjector / TextureProjectorParallel (see [`crate::projector`]).
+    fn projector(&mut self, n: Node<'a, 'i>) -> Result<()> {
+        use crate::projector::{Projector, Volume};
+        let d = Projector::default();
+        let volume = if n.has_tag_name("TextureProjectorParallel") {
+            Volume::Parallel { rect: n.field_or("fieldOfView", glam::Vec4::new(-1.0, -1.0, 1.0, 1.0))? }
+        } else {
+            Volume::Perspective { field_of_view: n.field_or("fieldOfView", std::f32::consts::FRAC_PI_4)? }
+        };
+        let mut texture = None;
+        for c in elements(n) {
+            if c.attribute("containerField").unwrap_or("texture") == "texture" && is_texture(c.name()) {
+                let c = self.resolve(c)?;
+                if is_cube_map(c.name()) {
+                    self.scene.report.ignored(&format!("{} as a projector's texture (a 2D one is needed)", c.name()));
+                } else {
+                    texture = self.texture(c)?;
+                }
+                break;
+            }
+        }
+        if texture.is_none() {
+            self.scene.report.warn(format!("{}: no texture to project", n.label()));
+        }
+        let global = n.field_or("global", true)?;
+        // TextureProjectorParallel spells it `shadowsIntensity` in 19775-1 v4.0; read either.
+        let shadow_intensity = match n.attribute("shadowsIntensity") {
+            Some(_) => n.field_or("shadowsIntensity", 1.0f32)?,
+            None => n.field_or("shadowIntensity", 1.0f32)?,
+        };
+        self.scene.projectors.push(Projector {
+            volume,
+            location: n.field_or("location", d.location)?,
+            direction: n.field_or("direction", d.direction)?,
+            up: n.field_or("upVector", d.up)?,
+            near: n.field_or("nearDistance", d.near)?,
+            far: n.field_or("farDistance", d.far)?,
+            color: n.field_or("color", d.color)?,
+            intensity: n.field_or("intensity", d.intensity)?,
+            ambient_intensity: n.field_or("ambientIntensity", d.ambient_intensity)?,
+            on: n.field_or("on", true)?,
+            scope: if global { None } else { self.scopes.last().copied() },
+            shadows: n.field_or("shadows", false)?,
+            shadow_intensity: shadow_intensity.clamp(0.0, 1.0),
+            texture,
+            node: self.node(),
+            layer: self.layer,
+        });
         Ok(())
     }
 

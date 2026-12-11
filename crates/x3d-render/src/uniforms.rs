@@ -23,6 +23,26 @@ pub const MAX_LIGHTS: usize = 16;
 pub const MAX_CLIP_PLANES: usize = 8;
 /// X3D layers with their own camera and depth slice (layer 0 and up to 7 of a LayerSet).
 pub const MAX_LAYERS: usize = 8;
+/// TextureProjectors a frame shows (more are left out, and reported).
+pub const MAX_PROJECTORS: usize = 4;
+
+/// One TextureProjector or TextureProjectorParallel, placed in the world (see `projectors.rs`).
+/// A draw's `light_mask[3]` bit *i* says projector *i* reaches it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct GpuProjector {
+    /// World → projector clip space (x, y in −1..1, z in 0..1).
+    pub view_proj: [[f32; 4]; 4],
+    /// Colour × intensity; w = 1 when on.
+    pub color: [f32; 4],
+    /// Where it stands; w = 0 perspective, 1 parallel.
+    pub origin: [f32; 4],
+    /// Which way it shines; w = shadowIntensity.
+    pub direction: [f32; 4],
+    /// x: its shadow matrix (−1 = it is not stopped by what it meets), y: its layer of the picture array.
+    pub params: [f32; 4],
+}
+const _: () = assert!(size_of::<GpuProjector>() == 128);
 
 /// One X3D layer's camera (see `x3d_scene::layering`): a draw's `light_mask[2]` says which.
 #[repr(C)]
@@ -136,6 +156,10 @@ pub struct FrameUniform {
     pub clip_planes: [[f32; 4]; MAX_CLIP_PLANES],
     /// X3D layers (see [`GpuLayer`]).
     pub layers: [GpuLayer; MAX_LAYERS],
+    /// TextureProjectors (see [`GpuProjector`]).
+    pub projectors: [GpuProjector; MAX_PROJECTORS],
+    /// x: how many of `projectors` are in use.
+    pub projector_count: [u32; 4],
 }
 const _: () = assert!(
     size_of::<FrameUniform>()
@@ -152,6 +176,8 @@ const _: () = assert!(
             + 16 * 2
             + 16 * MAX_CLIP_PLANES
             + 144 * MAX_LAYERS
+            + 128 * MAX_PROJECTORS
+            + 16
 );
 
 /// Per-draw data: matrices + material. Bound at group 1 with a dynamic offset.
@@ -190,6 +216,12 @@ pub mod texture_bits {
     pub const REFLECTION: u32 = 32;
     /// …or added to it.
     pub const REFLECT_ADD: u32 = 64;
+}
+
+/// Bits in `light_mask[3]`.
+pub mod draw_bits {
+    /// Bits 0–3: TextureProjector *i* reaches this draw.
+    pub const PROJECTORS: u32 = 0xF;
 }
 
 impl DrawUniform {

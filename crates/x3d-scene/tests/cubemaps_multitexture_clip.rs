@@ -23,10 +23,13 @@ fn an_image_cube_map_is_cut_into_six_faces() {
 }
 
 #[test]
-fn a_generated_cube_map_reflects_the_background_and_says_so() {
+fn a_generated_cube_map_is_drawn_live() {
     let s = demo();
-    assert_eq!(s.draws[1].material.textures.reflection, Some(Reflection::Background));
-    assert!(s.report.approximated.keys().any(|k| k.starts_with("GeneratedCubeMapTexture")), "{}", s.report);
+    let Some(Reflection::Generated(g)) = s.draws[1].material.textures.reflection else {
+        panic!("{:?}", s.draws[1].material.textures.reflection)
+    };
+    assert_eq!((g.size, g.update), (128, x3d_scene::CubeUpdate::Always));
+    assert!(s.report.approximated.is_empty(), "{}", s.report);
     assert!(s.report.unsupported.is_empty() && s.report.ignored.is_empty(), "{}", s.report);
 }
 
@@ -91,6 +94,6 @@ fn a_cube_map_stage_of_a_multi_texture_becomes_a_reflection() {
     .unwrap();
     let t = &s.draws[0].material.textures;
     assert!(t.base.is_some());
-    assert_eq!(t.reflection, Some(Reflection::Background));
+    assert!(matches!(t.reflection, Some(Reflection::Generated(_))), "{:?}", t.reflection);
     assert!(t.reflect_add);
 }

@@ -28,6 +28,24 @@ pub struct GpuTexture {
     pub bytes: u64,
 }
 
+/// A GeneratedCubeMapTexture's six faces, drawn into by the renderer (see `reflect.rs`).
+#[derive(Debug)]
+pub struct GeneratedTarget {
+    pub size: u32,
+    /// Each face as a render attachment (GPU order +X −X +Y −Y +Z −Z).
+    pub faces: [wgpu::TextureView; 6],
+    /// Depth for drawing a face.
+    pub depth: wgpu::TextureView,
+    /// The cube the surfaces sample.
+    pub cube: Arc<GpuTexture>,
+    /// It holds a picture of the scene (not only the Background it starts with).
+    pub rendered: bool,
+}
+
+/// The texture format of a generated cube: display-encoded, as the scene shader writes to a
+/// non-sRGB target and as the Background cube holds it.
+pub const GENERATED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
 /// One material's textures, ready to bind at group 2.
 #[derive(Debug)]
 pub struct MaterialTextures {
@@ -51,8 +69,11 @@ pub struct TextureCache {
     white_cube: Arc<GpuTexture>,
     /// Cube maps by their six faces.
     cubes: HashMap<x3d_scene::CubeMap, Option<Arc<GpuTexture>>>,
-    /// What a GeneratedCubeMapTexture reflects: the Background ([`TextureCache::set_background`]).
+    /// The Background as a cube ([`TextureCache::set_background`]): what [`Reflection::Background`]
+    /// shows, and what a GeneratedCubeMapTexture holds until the renderer first draws into it.
     background: Option<(Background, Arc<GpuTexture>)>,
+    /// GeneratedCubeMapTextures by [`x3d_scene::GeneratedCube::id`].
+    generated: HashMap<u32, GeneratedTarget>,
     /// 🦀 `Option` remembers failures too, so a missing file warns once.
     images: HashMap<PathBuf, Option<Arc<GpuTexture>>>,
     sets: HashMap<Textures, Arc<MaterialTextures>>,
@@ -124,6 +145,7 @@ impl TextureCache {
             white_cube,
             cubes: HashMap::new(),
             background: None,
+            generated: HashMap::new(),
             images: HashMap::new(),
             sets: HashMap::new(),
         }
@@ -137,6 +159,7 @@ impl TextureCache {
     pub fn bytes(&self) -> u64 {
         self.images.values().flatten().map(|t| t.bytes).sum::<u64>()
             + self.cubes.values().flatten().map(|t| t.bytes).sum::<u64>()
+            + self.generated.values().map(|t| t.cube.bytes).sum::<u64>()
     }
 
     /// The scene's Background, for surfaces that reflect it (GeneratedCubeMapTexture). Call before
@@ -154,9 +177,98 @@ impl TextureCache {
         self.sets.retain(|t, _| t.reflection != Some(Reflection::Background));
     }
 
+    /// The Background cube (see [`TextureCache::set_background`]).
+    pub fn background_cube(&self) -> Option<&GpuTexture> {
+        self.background.as_ref().map(|(_, c)| c.as_ref())
+    }
+
+    /// A GeneratedCubeMapTexture's faces, once a material has asked for it.
+    pub fn generated_mut(&mut self, id: u32) -> Option<&mut GeneratedTarget> {
+        self.generated.get_mut(&id)
+    }
+
+    /// Forget the GeneratedCubeMapTextures a new scene no longer has (and the sets that bind them).
+    pub fn keep_generated(&mut self, keep: &[u32]) {
+        self.generated.retain(|id, _| keep.contains(id));
+        self.sets.retain(|t, _| match &t.reflection {
+            Some(Reflection::Generated(g)) => keep.contains(&g.id),
+            _ => true,
+        });
+    }
+
+    fn generated_cube(&mut self, g: &x3d_scene::GeneratedCube) -> Arc<GpuTexture> {
+        if let Some(t) = self.generated.get(&g.id) {
+            return Arc::clone(&t.cube);
+        }
+        let size = g.size;
+        let extent = wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 6 };
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("GeneratedCubeMapTexture"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: GENERATED_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        // Until the scene is drawn into it: the Background, as the approximation showed it.
+        if let Some((b, _)) = &self.background {
+            let pano = b.panorama.each_ref().map(|t| t.as_ref().and_then(|t| crate::environment::open(t).ok()));
+            for (f, texels) in crate::sky::background_texels(b, &pano, size).iter().enumerate() {
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 0, y: 0, z: f as u32 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    texels,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(4 * size),
+                        rows_per_image: Some(size),
+                    },
+                    wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+                );
+            }
+        }
+        let faces = std::array::from_fn(|f| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: f as u32,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        });
+        let depth = self
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("GeneratedCubeMapTexture depth"),
+                size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::renderer::DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::Cube),
+            ..Default::default()
+        });
+        let cube = Arc::new(GpuTexture { view, has_alpha: false, bytes: u64::from(size * size * 4 * 6) });
+        self.generated.insert(g.id, GeneratedTarget { size, faces, depth, cube: Arc::clone(&cube), rendered: false });
+        cube
+    }
+
     fn cube(&mut self, r: &Reflection) -> Option<Arc<GpuTexture>> {
         let map = match r {
             Reflection::Background => return self.background.as_ref().map(|(_, c)| Arc::clone(c)),
+            Reflection::Generated(g) => return Some(self.generated_cube(g)),
             Reflection::Faces(map) => map.as_ref(),
         };
         if let Some(c) = self.cubes.get(map) {

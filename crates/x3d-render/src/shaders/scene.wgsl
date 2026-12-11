@@ -47,6 +47,17 @@ struct Frame {
     cluster_z: vec4f,           // near, far, ln(far / near) of the depth slices
     clip_planes: array<vec4f, 8>, // X3D ClipPlanes, world space: keep a·x + b·y + c·z + d ≥ 0
     layers: array<LayerCam, 8>,   // X3D layers; a draw's light_mask.z says which
+    projectors: array<ProjectorGpu, 4>, // TextureProjector(Parallel); a draw's light_mask.w bits 0–3 say which reach it
+    projector_count: vec4u,     // x = how many are in use
+}
+
+// A TextureProjector or TextureProjectorParallel, placed in the world (projectors.rs).
+struct ProjectorGpu {
+    view_proj: mat4x4f,         // world → projector clip space
+    color: vec4f,               // colour × intensity, w = 1 when on
+    origin: vec4f,              // where it stands, w = 0 perspective / 1 parallel
+    direction: vec4f,           // which way it shines, w = shadowIntensity
+    params: vec4f,              // x = its shadow matrix (−1 = none), y = its layer in projector_maps
 }
 
 // One X3D layer: its own camera into its viewport, and its slice of the depth range.
@@ -71,6 +82,7 @@ struct Draw {
     light_mask: vec4u,          // x: bit i = scene light i reaches this draw (X3D light scoping)
                                 // y: bit i = clip plane i cuts it
                                 // z: its X3D layer (0 outside a LayerSet)
+                                // w: bits 0–3 = TextureProjector i reaches it
     line: vec4f,                // x: line width / point size in pixels
     khr: vec4f,                 // PhysicalMaterial: ior, clearcoat, clearcoat roughness, 0
     sheen: vec4f,               // KHR_materials_sheen: colour, roughness
@@ -86,6 +98,8 @@ struct Draw {
 // EnvironmentLight: the GGX-prefiltered cube (mip = roughness) and its sampler.
 @group(0) @binding(4) var env_cube: texture_cube<f32>;
 @group(0) @binding(5) var env_sampler: sampler;
+// TextureProjector pictures, one layer each (a white 1×1 array when the scene has none).
+@group(0) @binding(8) var projector_maps: texture_2d_array<f32>;
 // Clustered lighting (cluster.rs): every light past the 16 in `frame.lights`, and per froxel of a
 // 16 × 9 × 24 view grid a count and the indices of the ones that reach it. Needs storage buffers
 // in the fragment stage, so the WebGL2 build drops these `#cluster` blocks.
@@ -379,6 +393,40 @@ fn vs_shadow(@location(0) position: vec3f, @builtin(instance_index) inst: u32) -
     return frame.shadow_mats[shadow_pass.index.x] * draw.model * vec4f(position, 1.0);
 }
 
+// --- TextureProjector (X3D 4, component 43) ---------------------------------
+//
+// 🎨 Each projector is a camera that shines its picture: a surface inside its volume and facing it
+// takes the picture's colour there (× color × intensity), multiplied into what it already shows
+// (X_ITE's reading). With shadows, the projector's own depth map stops the picture at the first
+// surface it meets — the spot-light shadow path, with the projector's matrix.
+fn projected(p: vec3f, n: vec3f) -> vec3f {
+    var tint = vec3f(1.0);
+    let mask = draw.light_mask.w & 15u;
+    if mask == 0u { return tint; }
+    for (var i = 0u; i < min(frame.projector_count.x, 4u); i++) {
+        if ((mask >> i) & 1u) == 0u { continue; }
+        let pr = frame.projectors[i];
+        if pr.color.w < 0.5 { continue; }
+        let s = to_shadow(pr.view_proj, p);
+        if s.w == 0.0 || s.z < 0.0 { continue; }
+        // Only faces turned toward the projector take the picture.
+        let toward = select(normalize(pr.origin.xyz - p), -pr.direction.xyz, pr.origin.w > 0.5);
+        if dot(n, toward) <= 0.0 { continue; }
+        var lit = 1.0;
+        let m = i32(pr.params.x);
+        if m >= 4 {
+            let q = to_shadow(frame.shadow_mats[m], p + n * length(pr.origin.xyz - p) * frame.shadow_maps.y * 2.0);
+            if q.w > 0.0 {
+                lit = mix(1.0, pcf(local_shadows, m - 4, q.xy, q.z - frame.shadow.z * 0.1, frame.shadow_maps.y),
+                          pr.direction.w);
+            }
+        }
+        let picture = textureSampleLevel(projector_maps, env_sampler, s.xy, i32(pr.params.y), 0.0);
+        tint *= mix(vec3f(1.0), picture.rgb * pr.color.rgb, picture.a * lit);
+    }
+    return tint;
+}
+
 // --- X3D classic lighting (ISO/IEC 19775-1, 17.2.2.4 "Lighting equations") --
 //
 //   colour = emissive + Σ_lights  on · attenuation · spot · lightColour ·
@@ -661,6 +709,32 @@ const VIEW_OBJECT_ID: u32 = 7u;
 
 @fragment
 fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    return shade(in, front);
+}
+
+// Weighted-blended order-independent transparency (oit.rs): instead of blending over what is
+// behind, add colour × coverage × weight into one target and multiply (1 − coverage) into another;
+// a full-screen pass then lays the weighted average over the opaque picture.
+struct OitOut {
+    @location(0) accum: vec4f,
+    @location(1) reveal: vec4f,
+}
+
+@fragment
+fn fs_oit(in: VsOut, @builtin(front_facing) front: bool) -> OitOut {
+    let c = shade(in, front);
+    let a = clamp(c.a, 0.0, 1.0);
+    // McGuire & Bavoil 2013, equation 7: nearer layers count for more.
+    let z = max(in.view_depth, 0.0);
+    let w = a * clamp(10.0 / (1e-5 + pow(z / 5.0, 2.0) + pow(z / 200.0, 6.0)), 1e-2, 3e3);
+    var out: OitOut;
+    out.accum = vec4f(c.rgb * a, a) * w;
+    out.reveal = vec4f(a);
+    return out;
+}
+
+// Everything a fragment of a shape shows: textures, lighting, projectors, clipping, fog, debug views.
+fn shade(in: VsOut, front: bool) -> vec4f {
     draw = draws[in.inst];
     // Texture sampling and derivatives must happen in *uniform control flow*
     // (every pixel of a 2×2 quad together), so do them all first, before
@@ -750,6 +824,9 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f 
         }
         base_shown = select(base, emissive, unlit);
     }
+
+    // TextureProjectors tint what they reach (display values, as `rgb` is here).
+    rgb *= projected(in.world_pos, n);
 
     // A layer is drawn only inside its Viewport.
     if draw.light_mask.z != 0u {

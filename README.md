@@ -31,7 +31,7 @@ see [below](#a-hard-one-giza-v21)) and the **animated, custom-shaded Gobbler 3**
 | Geometry | Box, Sphere, Cylinder, Cone, IndexedFaceSet, (Indexed)TriangleSet / FanSet / StripSet, (Indexed)QuadSet, ElevationGrid, IndexedLineSet, LineSet, PointSet, **Geometry2D** (Arc2D, ArcClose2D, Circle2D, Disk2D, Polyline2D, Polypoint2D, Rectangle2D, TriangleSet2D) |
 | Text | **Text** and **FontStyle**: glyph outlines from bundled DejaVu subsets (SERIF, SANS, TYPEWRITER, plain and bold; ITALIC by slant; [`fonts/LICENSE`](crates/x3d-scene/fonts/LICENSE)) filled into two-sided triangles with holes; `size`, `spacing`, `justify` (major and minor: FIRST / BEGIN / MIDDLE / END), `horizontal`, `leftToRight`, `topToBottom`, `length`, `maxExtent`; **`string` events** (from a StringSensor or a Script) rewrite the text in place. **ScreenFontStyle**: `pointSize` points tall on the screen (96 pixels per inch) wherever the text stands, facing the screen. Pairs are **kerned** (the fonts keep DejaVu's `kern` table); `textBounds` and `lineBounds` are readable from Scripts. Not yet: right-to-left shaping. See `scenes/20_text.x3d` |
 | Appearance | Material (Blinn-Phong), **PhysicalMaterial (GGX metallic-roughness, plus the glTF extensions `KHR_materials_ior`, `_specular`, `_clearcoat`, `_sheen` and `_emissive_strength` carried as MetadataSets, see `scenes/15_khr_materials.x3d`)**, UnlitMaterial, TwoSidedMaterial (front) |
-| Textures | **ImageTexture** (PNG/JPEG, mipmapped, 16× anisotropic), **PixelTexture** (grey, grey+alpha, RGB, RGBA; sharp blocks when magnified, as X_ITE draws it), Box faces map the picture upright in the X3D 4 slots: base/diffuse, normal (no tangents needed), metallicRoughness, occlusion, emissive; Appearance.texture; **MultiTexture** (its stages blended once at load into one picture by `mode`, with separate colour / alpha modes, `source` FACTOR, `function` COMPLEMENT / ALPHAREPLICATE; every stage uses the first texture coordinates); **cube map reflections**: ComposedCubeMapTexture, ImageCubeMapTexture (a horizontal or vertical cross, a strip, or a 2:1 panorama, cut apart at load; not DDS / KTX) and GeneratedCubeMapTexture (approximated: it reflects the Background, not the shapes around it) on a surface show along the reflected view ray, multiplied into its colour (added from an ADD MultiTexture stage); see `scenes/22_reflections_clipping.x3d` |
+| Textures | **ImageTexture** (PNG/JPEG, mipmapped, 16× anisotropic), **PixelTexture** (grey, grey+alpha, RGB, RGBA; sharp blocks when magnified, as X_ITE draws it), Box faces map the picture upright in the X3D 4 slots: base/diffuse, normal (no tangents needed), metallicRoughness, occlusion, emissive; Appearance.texture; **MultiTexture** (its stages blended once at load into one picture by `mode`, with separate colour / alpha modes, `source` FACTOR, `function` COMPLEMENT / ALPHAREPLICATE; every stage uses the first texture coordinates); **cube map reflections**: ComposedCubeMapTexture, ImageCubeMapTexture (a horizontal or vertical cross, a strip, or a 2:1 panorama, cut apart at load; not DDS / KTX) and **GeneratedCubeMapTexture drawn live** (six 90° passes from the centre of the shapes that use it, those shapes left out, the Background first; `update` ALWAYS every frame, NEXT_FRAME_ONLY and NONE once; `size` up to 1024; layer 0, built-in shading; `reflect.rs`) on a surface show along the reflected view ray, multiplied into its colour (added from an ADD MultiTexture stage); see `scenes/22_reflections_clipping.x3d` and `scenes/25_reflect_project_oit.x3d`. **TextureProjector** and **TextureProjectorParallel** (X3D 4): the picture multiplies what a surface inside the projector's volume and facing it shows (× `color` × `intensity`, X_ITE's reading), `global` / scoped like lights, up to 4; with `shadows='true'` and `--shadows`, the projector takes a spot-light shadow-map layer and stops at the first surface it meets (`projectors.rs`). `upVector` defaults to 0 1 0, as X_ITE reads the erratum |
 | Texture coordinates | TextureCoordinate (+ `texCoordIndex`), TextureCoordinateGenerator `COORD`, MultiTextureCoordinate (first set), X3D's default bounding-box mapping; TextureTransform, TextureTransform3D, TextureTransformMatrix3D |
 | Per-vertex | Coordinate, Color, ColorRGBA, Normal, `creaseAngle`, `ccw`, `solid`, `colorPerVertex`, `normalPerVertex`, index fields |
 | Lights | DirectionalLight, PointLight, SpotLight: X3D attenuation, radius, beam, and **scoping** (`global='false'` lights only light their own group). 16 in the frame uniform (with shadows and scoping); with compute, any further global point and spot lights (up to 4096) go through **clustered lighting**: a 16 × 9 × 24 log-depth froxel grid built by a compute pass (`cluster.rs`, `scenes/12_many_lights.x3d` has 240). WebGL2 keeps the 16 |
@@ -51,14 +51,10 @@ Everything else is **counted, never silently dropped**. `x3d-view info` prints t
 loss report (the same idea as x3d.lab's `EXPECTED_LOSS`):
 
 ```text
-shapes 2  meshes 2  triangles 2220  line segments 0  points 0  lights 0  viewpoints 1  routes 2
-skipped (not supported yet):
-      1 × Text
-approximated:
-      1 × GeneratedCubeMapTexture (reflects the Background, not the shapes around it)
+shapes 3  meshes 3  triangles 2376  line segments 0  points 0  lights 0  viewpoints 1  routes 2
 warnings:
-  - ImageTexture (line 17): no texture file among ["brick.png"]
-  - Inline (line 31): no file among ["other_scene.x3d"]
+  - ImageTexture (line 20): no texture file among ["brick.png"]
+  - Inline (line 34): no file among ["other_scene.x3d"]
 ```
 
 ## Commands
@@ -78,7 +74,7 @@ Shared options: `--backend auto|vulkan|metal|dx12|gl`, `--size 1920x1080`, `--ms
 `--view lit|normals|depth|base-color|lighting-only|facing|uv`, `--color-mode display|linear`,
 `--exposure 1.0`, `--wireframe`, `--headlight true|false`, `--no-cull`, `--segments 48`, `--strict`,
 `--load-all-inlines`, `--line-scale 1.0`, `--hide-lines`, `--hide-points`,
-`--tone-map off|aces|agx`, `--bloom 0.15`, `--bloom-threshold 0.8`, `--shadows`, `--cull off|cpu|gpu|occlusion` (`occlusion`: GPU frustum culling plus two-phase Hi-Z occlusion culling, `occlusion.rs`),
+`--tone-map off|aces|agx`, `--bloom 0.15`, `--bloom-threshold 0.8`, `--shadows`, `--oit` (weighted-blended order-independent transparency instead of sorting transparent shapes, `oit.rs`), `--cull off|cpu|gpu|occlusion` (`occlusion`: GPU frustum culling plus two-phase Hi-Z occlusion culling, `occlusion.rs`),
 `--profile auto|weak` (`weak` emulates a WebGL2-class GPU: downlevel limits, no optional features),
 `--ibl single|split|multi` (EnvironmentLight energy model), `--encode srgb|gamma22` (`gamma22` = X_ITE's output curve).
 
@@ -91,7 +87,7 @@ Tab    next Viewpoint      F  frame everything    R  reset to the first Viewpoin
 W      wireframe           H  headlight on/off    C  colour mode (display ↔ linear)
 B      back-face culling   L  lines               P  points
 + / -  exposure             [ / ]  thinner/thicker lines and points    Space  pause/run animation
-T      tone map (off · ACES · AgX)   G  bloom (glow)   O  sun shadows
+T      tone map (off · ACES · AgX)   G  bloom (glow)   O  sun shadows   I  order-independent transparency
 S      save screenshot     F5 reload              Esc quit
 N      navigation: examine · walk · fly (arrows move and turn, PgUp/PgDn fly up/down, drag to look)
 ```
@@ -144,6 +140,10 @@ How the shaders get through (`glsl.rs`, `custom.rs`): loose `uniform`s are gathe
 `gl_PointCoord` are rewritten so points become instanced sprites, then naga parses, validates
 and *reflects* the result, so the Rust side knows every field's byte offset. A shape is blended
 only if X_ITE would blend it: a transparent material, a texture with alpha, or `ColorRGBA`.
+Blended shapes are sorted back to front by their centres; with `--oit` (key **I**, web option
+`oit`) they are instead averaged by McGuire and Bavoil's weighted-blended order-independent
+transparency (`oit.rs`), so shapes that pass through each other blend evenly. It needs float
+render targets (not WebGL2); ComposedShader shapes stay sorted.
 
 Not run yet: ParticleSystem (counted in `info`).
 

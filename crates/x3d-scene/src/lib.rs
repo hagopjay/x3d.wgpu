@@ -45,6 +45,7 @@ mod parse;
 pub mod physics;
 pub mod pointer;
 pub mod probe;
+pub mod projector;
 pub mod proto;
 pub mod report;
 pub mod runtime;
@@ -64,9 +65,9 @@ pub use error::{Error, Result};
 pub use parse::{LoadOptions, load, load_with, parse_str, parse_str_with};
 pub use report::{Report, Stats};
 pub use scene::{
-    Aabb, Anchor, Background, ClipPlane, CubeMap, Draw, Environment, Fog, Light, LightKind, Link, LodTag, Material,
-    Mesh, ParticleSystem, Pbr, Reflection, Scene, ScriptBind, ScriptDecl, ScriptField, ShaderSource, SplatCloud,
-    SwitchGuard, TextureRef, Textures, Topology, Vertex, Viewpoint,
+    Aabb, Anchor, Background, ClipPlane, CubeMap, CubeUpdate, Draw, Environment, Fog, GeneratedCube, Light, LightKind,
+    Link, LodTag, Material, Mesh, ParticleSystem, Pbr, Reflection, Scene, ScriptBind, ScriptDecl, ScriptField,
+    ShaderSource, SplatCloud, SwitchGuard, TextureRef, Textures, Topology, Vertex, Viewpoint,
 };
 
 /// SH coefficients above degree 0 for a degree (0, 3, 8 or 15).
