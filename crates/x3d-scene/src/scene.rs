@@ -781,6 +781,10 @@ pub struct Scene {
     pub clip_planes: Vec<ClipPlane>,
     /// X3D 4 TextureProjector and TextureProjectorParallel (see [`crate::projector`]).
     pub projectors: Vec<crate::projector::Projector>,
+    /// Every distinct 3D texture (PixelTexture3D, ComposedTexture3D, ImageTexture3D); DEF/USE share an index.
+    pub textures_3d: Vec<crate::texture3d::Texture3D>,
+    /// VolumeData, SegmentedVolumeData and IsoSurfaceVolumeData (see [`crate::volume`]).
+    pub volumes: Vec<crate::volume::Volume>,
     /// X3D `Anchor`s (see [`Draw::anchor`]).
     pub anchors: Vec<Anchor>,
     /// X3D Layering: layer 0 (outside the LayerSet) then the LayerSet's layers; empty without one.
@@ -1044,6 +1048,31 @@ impl Scene {
             ..p.clone()
         }));
         self.anchors.extend(child.anchors.iter().cloned());
+        let tex3d_offset = self.textures_3d.len() as u32;
+        self.textures_3d.extend(child.textures_3d.iter().cloned());
+        self.volumes.extend(child.volumes.iter().map(|v| {
+            let mut ops = v.ops.clone();
+            for op in &mut ops {
+                if let crate::volume::StyleOp::Blended { voxels, .. } = op {
+                    *voxels += tex3d_offset;
+                }
+            }
+            let kind = match &v.kind {
+                crate::volume::Kind::Segmented { ids, enabled } => {
+                    crate::volume::Kind::Segmented { ids: ids.map(|i| i + tex3d_offset), enabled: enabled.clone() }
+                }
+                k => k.clone(),
+            };
+            crate::volume::Volume {
+                node: v.node + o.nodes,
+                layer,
+                voxels: v.voxels + tex3d_offset,
+                kind,
+                ops,
+                ..v.clone()
+            }
+        }));
+        self.particles.extend(child.particles.iter().map(|p| ParticleSystem { node: p.node + o.nodes, ..p.clone() }));
         let layout_offset = self.layouts.len() as u32;
         self.layouts.extend(child.layouts.iter().map(|b| crate::layering::LayoutBox {
             node: b.node + o.nodes,

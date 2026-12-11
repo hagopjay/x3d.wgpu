@@ -367,6 +367,8 @@ struct Loader<'a, 'i> {
     clips: Vec<u32>,
     /// Each GeneratedCubeMapTexture node's [`crate::scene::GeneratedCube::id`].
     generated_cubes: HashMap<roxmltree::NodeId, u32>,
+    /// Each 3D texture node's index in `Scene::textures_3d` (DEF/USE share it).
+    textures_3d: HashMap<NodeId, u32>,
     /// The ViewpointGroups we are inside: (description, displayed).
     viewpoint_groups: Vec<(String, bool)>,
     /// The Anchors we are inside ([`Scene::anchors`]), innermost last.
@@ -465,6 +467,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             scopes: Vec::new(),
             clips: Vec::new(),
             generated_cubes: HashMap::new(),
+            textures_3d: HashMap::new(),
             viewpoint_groups: Vec::new(),
             anchors: Vec::new(),
             layer: 0,
@@ -777,6 +780,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             // An X3DShapeNode: a sibling of Shape with its own Appearance, not a geometry inside one.
             "ParticleSystem" => self.particle_system(n),
             "GaussianSplats" => self.gaussian_splats(n),
+            "VolumeData" | "SegmentedVolumeData" | "IsoSurfaceVolumeData" => self.volume(n),
             "DirectionalLight" | "PointLight" | "SpotLight" => self.light(n, world),
             "TextureProjector" | "TextureProjectorParallel" => self.projector(n),
             "EnvironmentLight" => self.environment_light(n),
@@ -2616,6 +2620,340 @@ impl<'a, 'i> Loader<'a, 'i> {
             inline: Some(bytes.into()),
             nearest: true,
         }))
+    }
+
+    // --- 3D textures and volumes (texture3d.rs, volume.rs) -----------------------
+
+    /// A PixelTexture3D, ComposedTexture3D or ImageTexture3D → its index in `Scene::textures_3d`.
+    /// DEF/USE return the same index. `None` (with a report line) when it can't be read.
+    fn texture3d(&mut self, el: Node<'a, 'i>) -> Result<Option<u32>> {
+        use crate::texture3d as t3;
+        let el = self.resolve(el)?;
+        if let Some(&i) = self.textures_3d.get(&el.id()) {
+            return Ok(Some(i));
+        }
+        let made: std::result::Result<t3::Texture3D, String> = match el.name() {
+            "PixelTexture3D" => {
+                let raw = el.attribute("image").unwrap_or("");
+                let ints: Vec<i64> = raw
+                    .split(|c: char| c.is_ascii_whitespace() || c == ',')
+                    .filter(|t| !t.is_empty())
+                    .filter_map(|t| match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                        Some(h) => i64::from_str_radix(h, 16).ok(),
+                        None => t.parse::<i64>().ok(),
+                    })
+                    .collect();
+                t3::from_pixels(&ints)
+            }
+            "ComposedTexture3D" => {
+                let mut slices = Vec::new();
+                for c in elements(el) {
+                    let c = self.resolve(c)?;
+                    if c.name() == "TextureProperties" || !is_texture(c.name()) {
+                        continue;
+                    }
+                    if let Some(img) = self.texture(c)?.as_ref().and_then(decode) {
+                        slices.push(img);
+                    }
+                }
+                t3::from_slices(&slices).map(|mut t| {
+                    t.nearest = false;
+                    t
+                })
+            }
+            "ImageTexture3D" => {
+                let urls: Vec<String> = el.field_or("url", Vec::new())?;
+                self.image_texture3d(&urls)
+            }
+            other => Err(format!("{other} is not a 3D texture")),
+        };
+        let mut tex = match made {
+            Ok(t) => t,
+            Err(e) => {
+                self.scene.report.warn(format!("{}: {e}", el.label()));
+                return Ok(None);
+            }
+        };
+        tex.label = el.label();
+        tex.repeat = [el.field_or("repeatS", false)?, el.field_or("repeatT", false)?, el.field_or("repeatR", false)?];
+        if let Some(p) = self.child(el, &["TextureProperties"])? {
+            for (k, f) in ["boundaryModeS", "boundaryModeT", "boundaryModeR"].iter().enumerate() {
+                if let Some(mode) = p.attribute(*f) {
+                    tex.repeat[k] = mode == "REPEAT";
+                }
+            }
+            match p.attribute("magnificationFilter") {
+                Some("NEAREST_PIXEL" | "FASTEST") => tex.nearest = true,
+                Some(_) => tex.nearest = false,
+                None => {}
+            }
+        }
+        let i = self.scene.textures_3d.len() as u32;
+        self.scene.textures_3d.push(tex);
+        self.textures_3d.insert(el.id(), i);
+        Ok(Some(i))
+    }
+
+    /// The first of `urls` that is an NRRD (a file next to the scene, or a `data:` url).
+    fn image_texture3d(&mut self, urls: &[String]) -> std::result::Result<crate::texture3d::Texture3D, String> {
+        let mut tried = Vec::new();
+        for u in urls {
+            let (bytes, dir) = if let Some(b) = data_url_bytes(u) {
+                (b, self.dir.map(Path::to_path_buf))
+            } else if u.contains("://") {
+                tried.push(format!("{u} (not fetched)"));
+                continue;
+            } else if let Some(dir) = self.dir {
+                let p = dir.join(u);
+                match std::fs::read(&p) {
+                    Ok(b) => (b, p.parent().map(Path::to_path_buf)),
+                    Err(_) => {
+                        tried.push(format!("{u} (no file)"));
+                        continue;
+                    }
+                }
+            } else {
+                tried.push(format!("{u} (no folder)"));
+                continue;
+            };
+            if !bytes.starts_with(b"NRRD") {
+                tried.push(format!("{u} (only NRRD is read, not DDS or DICOM)"));
+                continue;
+            }
+            let (tex, notes) = crate::texture3d::from_nrrd(&bytes, dir.as_deref())?;
+            if let Some((lo, hi)) = notes.rescaled {
+                self.scene.report.approximated(&format!(
+                    "ImageTexture3D values wider than 8 bits ({u}: {lo}..{hi} scaled to 0..255)"
+                ));
+            }
+            return Ok(tex);
+        }
+        Err(format!("no readable volume among {tried:?}"))
+    }
+
+    /// VolumeData, SegmentedVolumeData or IsoSurfaceVolumeData → `Scene::volumes`.
+    fn volume(&mut self, n: Node<'a, 'i>) -> Result<()> {
+        use crate::volume::{Kind, MAX_OPS, MAX_RUNS, Volume};
+        let field_of = |c: Node<'a, 'i>| -> String {
+            c.attribute("containerField").map_or_else(|| default_container(c.name()).to_owned(), str::to_owned)
+        };
+        let (mut voxels, mut ids, mut styles) = (None, None, Vec::new());
+        for c in elements(n) {
+            let r = self.resolve(c)?;
+            let field = field_of(c);
+            if r.name().ends_with("VolumeStyle") {
+                styles.push(r);
+            } else if crate::texture3d::TEXTURE3D_NODES.contains(&r.name()) {
+                match field.as_str() {
+                    "segmentIdentifiers" => ids = self.texture3d(r)?,
+                    "gradients" => self
+                        .scene
+                        .report
+                        .approximated("IsoSurfaceVolumeData gradients (normals come from the voxels' own differences)"),
+                    _ if voxels.is_none() => voxels = self.texture3d(r)?,
+                    _ => self.scene.report.ignored(&format!("{} as a second voxels texture", r.name())),
+                }
+            } else {
+                self.scene.report.unsupported(&format!("{} in {}", r.name(), n.name()));
+            }
+        }
+        let Some(voxels) = voxels else {
+            self.scene.report.warn(format!("{}: no voxels to draw", n.label()));
+            return Ok(());
+        };
+        let mut ops = Vec::new();
+        let mut runs = Vec::new();
+        let mut transfer = None;
+        let mut kind = match n.name() {
+            "SegmentedVolumeData" => Kind::Segmented { ids, enabled: n.field_or("segmentEnabled", Vec::new())? },
+            "IsoSurfaceVolumeData" => {
+                let values: Vec<f32> = n.field_or("surfaceValues", Vec::new())?;
+                let step = n.field_or("contourStepSize", 0.0f32)?;
+                Kind::Iso {
+                    values: crate::volume::iso_values(&values, step),
+                    tolerance: n.field_or("surfaceTolerance", 0.0f32)?,
+                }
+            }
+            _ => Kind::Plain,
+        };
+        if matches!(kind, Kind::Segmented { ids: None, .. }) {
+            self.scene.report.warn(format!("{}: no segmentIdentifiers (every voxel is segment 0)", n.label()));
+        }
+        // VolumeData takes one style; the other two one per segment or surface.
+        let one = matches!(kind, Kind::Plain);
+        for (i, s) in styles.iter().enumerate() {
+            if one && i > 0 {
+                self.scene.report.ignored("VolumeData renderStyle after the first");
+                break;
+            }
+            if s.name() == "ProjectionVolumeStyle" {
+                if one {
+                    if s.field_or("enabled", true)? {
+                        let mode = match s.attribute("type").unwrap_or("MAX") {
+                            "MIN" => crate::volume::Projection::Min,
+                            "AVERAGE" => crate::volume::Projection::Average,
+                            _ => crate::volume::Projection::Max,
+                        };
+                        kind = Kind::Projection { mode, threshold: s.field_or("intensityThreshold", 0.0f32)? };
+                    }
+                } else {
+                    self.scene.report.ignored(&format!("ProjectionVolumeStyle in {}", n.name()));
+                }
+                continue;
+            }
+            if runs.len() == MAX_RUNS {
+                self.scene.report.ignored(&format!("{} styles past the {MAX_RUNS}th", n.name()));
+                break;
+            }
+            let first = ops.len() as u32;
+            self.style_ops(*s, &mut ops, &mut transfer)?;
+            runs.push((first, ops.len() as u32 - first));
+        }
+        if runs.is_empty() {
+            runs.push((0, 0));
+        }
+        if ops.len() > MAX_OPS {
+            self.scene.report.ignored(&format!("volume style steps past the {MAX_OPS}th"));
+            ops.truncate(MAX_OPS);
+            for r in &mut runs {
+                r.0 = r.0.min(MAX_OPS as u32);
+                r.1 = r.1.min(MAX_OPS as u32 - r.0);
+            }
+        }
+        self.scene.volumes.push(Volume {
+            node: self.node(),
+            layer: self.layer,
+            dimensions: n.field_or("dimensions", Vec3::ONE)?,
+            voxels,
+            kind,
+            ops,
+            runs,
+            transfer,
+            label: n.label(),
+        });
+        Ok(())
+    }
+
+    /// One render style → its ops (a ComposedVolumeStyle: its styles' ops, in order).
+    fn style_ops(
+        &mut self,
+        s: Node<'a, 'i>,
+        ops: &mut Vec<crate::volume::StyleOp>,
+        transfer: &mut Option<TextureRef>,
+    ) -> Result<()> {
+        use crate::volume::{StyleOp, Weight};
+        if !s.field_or("enabled", true)? {
+            return Ok(());
+        }
+        if elements(s).any(|c| c.attribute("containerField") == Some("surfaceNormals")) {
+            self.scene.report.approximated("volume style surfaceNormals (normals come from the voxels)");
+        }
+        let op = match s.name() {
+            "OpacityMapVolumeStyle" => {
+                let mut has = false;
+                for c in elements(s) {
+                    let c = self.resolve(c)?;
+                    if crate::texture3d::TEXTURE3D_NODES.contains(&c.name()) {
+                        self.scene.report.approximated("OpacityMapVolumeStyle 3D transfer function (not applied)");
+                    } else if is_texture(c.name()) {
+                        if let Some(t) = self.texture(c)? {
+                            match transfer {
+                                Some(old) if *old != t => self
+                                    .scene
+                                    .report
+                                    .approximated("a second transfer function in one volume (the first is used)"),
+                                _ => *transfer = Some(t),
+                            }
+                            has = true;
+                        }
+                    }
+                }
+                StyleOp::OpacityMap { transfer: has }
+            }
+            "BoundaryEnhancementVolumeStyle" => StyleOp::Boundary {
+                retained: s.field_or("retainedOpacity", 0.2)?,
+                boundary: s.field_or("boundaryOpacity", 0.9)?,
+                factor: s.field_or("opacityFactor", 2.0)?,
+            },
+            "EdgeEnhancementVolumeStyle" => StyleOp::Edge {
+                color: s.field_or("edgeColor", Vec4::new(0.0, 0.0, 0.0, 1.0))?,
+                threshold: s.field_or("gradientThreshold", 0.4)?,
+            },
+            "SilhouetteEnhancementVolumeStyle" => StyleOp::Silhouette {
+                retained: s.field_or("silhouetteRetainedOpacity", 1.0)?,
+                boundary: s.field_or("silhouetteBoundaryOpacity", 0.0)?,
+                sharpness: s.field_or("silhouetteSharpness", 0.5)?,
+            },
+            "ToneMappedVolumeStyle" => StyleOp::Tone {
+                cool: s.field_or("coolColor", Vec4::new(0.0, 0.0, 1.0, 0.0))?,
+                warm: s.field_or("warmColor", Vec4::new(1.0, 1.0, 0.0, 0.0))?,
+            },
+            "CartoonVolumeStyle" => StyleOp::Cartoon {
+                orthogonal: s.field_or("orthogonalColor", Vec4::ONE)?,
+                parallel: s.field_or("parallelColor", Vec4::new(0.0, 0.0, 0.0, 1.0))?,
+                steps: s.field_or("colorSteps", 4)?.clamp(1, 64) as u32,
+            },
+            "ShadedVolumeStyle" => {
+                if s.field_or("shadows", false)? {
+                    self.scene.report.approximated("ShadedVolumeStyle shadows (not cast inside the volume)");
+                }
+                let m = self.child(s, &["Material", "TwoSidedMaterial", "UnlitMaterial", "PhysicalMaterial"])?;
+                let get = |f: &str, d: Vec3| -> Result<Vec3> { m.map_or(Ok(d), |m| m.field_or(f, d)) };
+                StyleOp::Shaded {
+                    lighting: s.field_or("lighting", false)?,
+                    diffuse: get("diffuseColor", Vec3::splat(0.8))?,
+                    specular: get("specularColor", Vec3::ZERO)?,
+                    emissive: get("emissiveColor", Vec3::ZERO)?,
+                    shininess: m.map_or(Ok(0.2), |m| m.field_or("shininess", 0.2f32))?,
+                    alpha: 1.0 - m.map_or(Ok(0.0), |m| m.field_or("transparency", 0.0f32))?,
+                    material: m.is_some(),
+                }
+            }
+            "ComposedVolumeStyle" => {
+                for c in elements(s) {
+                    let c = self.resolve(c)?;
+                    if c.name() == "ProjectionVolumeStyle" {
+                        self.scene.report.ignored("ProjectionVolumeStyle in a ComposedVolumeStyle");
+                    } else if c.name().ends_with("VolumeStyle") {
+                        self.style_ops(c, ops, transfer)?;
+                    }
+                }
+                return Ok(());
+            }
+            "BlendedVolumeStyle" => {
+                let mut voxels = None;
+                for c in elements(s) {
+                    let r = self.resolve(c)?;
+                    if crate::texture3d::TEXTURE3D_NODES.contains(&r.name()) && voxels.is_none() {
+                        voxels = self.texture3d(r)?;
+                    } else if r.name().ends_with("VolumeStyle") {
+                        self.scene
+                            .report
+                            .approximated("BlendedVolumeStyle renderStyle (the second volume is drawn plain)");
+                    } else if is_texture(r.name()) {
+                        self.scene
+                            .report
+                            .approximated("BlendedVolumeStyle weight transfer functions (TABLE uses the constant)");
+                    }
+                }
+                let Some(voxels) = voxels else {
+                    self.scene.report.warn(format!("{}: no voxels to blend", s.label()));
+                    return Ok(());
+                };
+                let f = |k: &str| Weight::parse(s.attribute(k).unwrap_or("CONSTANT")).unwrap_or(Weight::Constant);
+                StyleOp::Blended {
+                    voxels,
+                    weights: [s.field_or("weightConstant1", 0.5)?, s.field_or("weightConstant2", 0.5)?],
+                    functions: [f("weightFunction1"), f("weightFunction2")],
+                }
+            }
+            other => {
+                self.scene.report.unsupported(other);
+                return Ok(());
+            }
+        };
+        ops.push(op);
+        Ok(())
     }
 
     /// `ComposedCubeMapTexture` → six faces in GPU order (+X −X +Y −Y +Z −Z).

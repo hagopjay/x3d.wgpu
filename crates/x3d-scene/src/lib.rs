@@ -65,6 +65,8 @@ pub mod sound;
 pub mod spz;
 pub mod support;
 pub mod text;
+pub mod texture3d;
+pub mod volume;
 
 // 🦀 Re-exports: users write `x3d_scene::Scene`, not `x3d_scene::scene::Scene`.
 pub use error::{Error, Result};
@@ -75,6 +77,8 @@ pub use scene::{
     Link, LodTag, Material, Mesh, ParticleSystem, Pbr, Reflection, Scene, ScriptBind, ScriptDecl, ScriptField,
     ShaderSource, SplatCloud, SwitchGuard, TextureRef, Textures, Topology, Vertex, Viewpoint,
 };
+pub use texture3d::Texture3D;
+pub use volume::Volume;
 
 /// SH coefficients above degree 0 for a degree (0, 3, 8 or 15).
 pub fn spz_sh_count(degree: u8) -> usize {
