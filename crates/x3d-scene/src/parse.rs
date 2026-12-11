@@ -2195,7 +2195,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                 }
                 "Appearance" => appearance = Some(c),
                 "ForcePhysicsModel" if c.field_or("enabled", true)? => {
-                    force += c.field_or("force", Vec3::new(0.0, -9.8, 0.0))?
+                    force += c.field_or("force", Vec3::new(0.0, -9.8, 0.0))?;
                 }
                 "WindPhysicsModel" if c.field_or("enabled", true)? => {
                     let d: Vec3 = c.field_or("direction", Vec3::X)?;

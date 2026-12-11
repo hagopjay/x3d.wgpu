@@ -148,7 +148,7 @@ fn red_share(i: &image::RgbaImage) -> f32 {
 #[test]
 fn a_large_point_set_is_drawn_by_the_gpu_cloud_and_hidden_by_shapes_in_front() {
     let Some(gpu) = gpu() else { return };
-    assert!(130 * 130 >= x3d_render::points::MIN_POINTS);
+    const { assert!(130 * 130 >= x3d_render::points::MIN_POINTS) };
     let body = format!(
         "{}<Transform translation='0 0 1'><Shape><Appearance><UnlitMaterial emissiveColor='0 1 0'/></Appearance>
            <Box size='0.6 0.6 0.1'/></Shape></Transform>",

@@ -150,7 +150,7 @@ fn op(o: &StyleOp) -> GpuOp {
     let c = |v: glam::Vec4| -> [f32; 4] { v.into() };
     let c3 = |v: Vec3| -> [f32; 4] { v.extend(1.0).into() };
     match *o {
-        StyleOp::OpacityMap { transfer } => GpuOp { k: [1, 0, 0, transfer as u32], p: z, c1: z, c2: z, c3: z },
+        StyleOp::OpacityMap { transfer } => GpuOp { k: [1, 0, 0, u32::from(transfer)], p: z, c1: z, c2: z, c3: z },
         StyleOp::Boundary { retained, boundary, factor } => {
             GpuOp { k: [2, 0, 0, 0], p: [retained, boundary, factor, 0.0], c1: z, c2: z, c3: z }
         }
@@ -166,7 +166,7 @@ fn op(o: &StyleOp) -> GpuOp {
         }
         StyleOp::Shaded { lighting, diffuse, specular, emissive, shininess, alpha, material } => GpuOp {
             k: [7, 0, 0, 0],
-            p: [shininess, alpha, lighting as u32 as f32, material as u32 as f32],
+            p: [shininess, alpha, f32::from(u8::from(lighting)), f32::from(u8::from(material))],
             c1: c3(diffuse),
             c2: c3(specular),
             c3: c3(emissive),
@@ -410,7 +410,7 @@ impl Volumes {
                 _ => &[],
             };
             for (i, (r, slot)) in v.runs.iter().zip(&mut runs).enumerate() {
-                *slot = [r.0, r.1, enabled.get(i).copied().unwrap_or(true) as u32, 0];
+                *slot = [r.0, r.1, u32::from(enabled.get(i).copied().unwrap_or(true)), 0];
             }
             let mut ops = [GpuOp::zeroed(); MAX_OPS];
             for (o, slot) in v.ops.iter().zip(&mut ops) {
