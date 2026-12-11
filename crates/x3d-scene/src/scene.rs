@@ -959,6 +959,8 @@ pub struct Scene {
     pub sounds: Vec<crate::sound::SoundGraph>,
     /// X3D 4 RigidBodyCollections, simulated by a host (the `x3d-physics` crate); see `physics`.
     pub physics: Vec<crate::physics::BodyCollection>,
+    /// X3D 4 CollisionSensors (see [`crate::physics::CollisionSensor`]).
+    pub collision_sensors: Vec<crate::physics::CollisionSensor>,
 }
 
 /// A Coordinate that a CoordinateInterpolator drives (`ROUTE CI.value_changed TO CO.set_point`). The interpolator's

@@ -7,6 +7,11 @@
 //! and `angularVelocity_changed` along any ROUTE that reads the body. The same time always gives
 //! the same state, so `render --time 3` is reproducible.
 //!
+//! A collection's `collider` (CollisionCollection) picks which collidables touch and sets their
+//! bounce and friction; a CollisionSensor watching it gets each step's contacts ([`Physics::contacts`])
+//! and sends `isActive` when they start and stop. A MotorJoint with `autoCalc` turns its bodies with
+//! its torques; without, position motors hold the bodies at its angles.
+//!
 //! ```no_run
 //! let mut scene = x3d_scene::load("scenes/11_physics.x3d")?;
 //! let mut physics = x3d_physics::Physics::new(&scene);
@@ -17,13 +22,21 @@
 use glam::{Quat, Vec3};
 use rapier3d::prelude::*;
 use x3d_scene::Scene;
-use x3d_scene::physics::{ColliderShape, JointKind};
+use x3d_scene::physics::{ColliderShape, Contact, JointKind};
 use x3d_scene::runtime::{Local, Trs, Value};
 
 /// Simulation step, seconds.
 pub const DT: f64 = 1.0 / 60.0;
 /// The most steps one call runs (ten seconds), so a stalled tab does not freeze on return.
 pub const MAX_STEPS_PER_CALL: u32 = 600;
+/// The most contacts a collection reports per step.
+pub const MAX_CONTACTS: usize = 256;
+/// MotorJoint position motors (Rapier's acceleration-based model, so independent of mass): about
+/// critically damped, settling in a quarter second.
+/// How far apart two collidables may be and still touch (metres).
+const TOUCHING: f32 = 0.01;
+const MOTOR_STIFFNESS: f32 = 200.0;
+const MOTOR_DAMPING: f32 = 30.0;
 
 fn v(a: Vec3) -> rapier3d::math::Vector {
     rapier3d::math::Vector::from_array(a.to_array())
@@ -48,11 +61,24 @@ struct World {
     ccd: CCDSolver,
     /// Per X3D body: its Rapier handle, transform node and event-graph node.
     handles: Vec<(RigidBodyHandle, u32, Option<u32>)>,
+    /// A CollisionSensor watches it: gather `contacts` after each step.
+    watched: bool,
+    contacts: Vec<Contact>,
+}
+
+/// A CollisionSensor's state between steps.
+#[derive(Debug, Clone)]
+struct Sensor {
+    world: Option<usize>,
+    enabled: bool,
+    anim: Option<u32>,
+    active: bool,
 }
 
 /// The Rapier worlds of one scene, one per RigidBodyCollection.
 pub struct Physics {
     worlds: Vec<World>,
+    sensors: Vec<Sensor>,
     /// Simulated time, seconds since load.
     pub time: f64,
     /// Steps run so far.
@@ -72,8 +98,23 @@ impl std::fmt::Debug for Physics {
 impl Physics {
     /// Build the worlds from the scene's RigidBodyCollections (as loaded: call it before stepping).
     pub fn new(scene: &Scene) -> Self {
-        let worlds = scene.physics.iter().map(World::new).collect();
-        Self { worlds, time: 0.0, steps: 0 }
+        let sensors: Vec<Sensor> = scene
+            .collision_sensors
+            .iter()
+            .map(|s| Sensor {
+                world: s.collection.map(|c| c as usize),
+                enabled: s.enabled,
+                anim: s.anim,
+                active: false,
+            })
+            .collect();
+        let mut worlds: Vec<World> = scene.physics.iter().map(World::new).collect();
+        for s in sensors.iter().filter(|s| s.enabled) {
+            if let Some(w) = s.world.and_then(|w| worlds.get_mut(w)) {
+                w.watched = true;
+            }
+        }
+        Self { worlds, sensors, time: 0.0, steps: 0 }
     }
 
     /// True when the scene has no rigid bodies (nothing to do each frame).
@@ -111,7 +152,22 @@ impl Physics {
         true
     }
 
-    fn write_back(&self, scene: &mut Scene) {
+    /// CollisionSensor `sensor`'s contacts after the last step (empty when it is disabled or its
+    /// collider belongs to no collection): 19775-1 37.4.4's Contact fields, in the collection's frame.
+    pub fn contacts(&self, sensor: usize) -> &[Contact] {
+        self.sensors
+            .get(sensor)
+            .filter(|s| s.enabled)
+            .and_then(|s| self.worlds.get(s.world?))
+            .map_or(&[], |w| &w.contacts)
+    }
+
+    /// Whether CollisionSensor `sensor` saw contacts at the last step (its `isActive`).
+    pub fn sensor_active(&self, sensor: usize) -> bool {
+        self.sensors.get(sensor).is_some_and(|s| s.active)
+    }
+
+    fn write_back(&mut self, scene: &mut Scene) {
         let mut events = Vec::new();
         for w in &self.worlds {
             for &(h, node, anim) in &w.handles {
@@ -130,6 +186,20 @@ impl Physics {
         }
         scene.update_worlds();
         scene.update_light_worlds();
+        // CollisionSensors: `isActive` when contacts start and stop.
+        let mut sensor_events = Vec::new();
+        for s in &mut self.sensors {
+            let active = s.enabled && s.world.and_then(|w| self.worlds.get(w)).is_some_and(|w| !w.contacts.is_empty());
+            if active != s.active {
+                s.active = active;
+                if let Some(a) = s.anim {
+                    sensor_events.push((a, active));
+                }
+            }
+        }
+        for (a, active) in sensor_events {
+            scene.emit(a, &[("isActive", Value::Bool(active))], self.time);
+        }
         for (a, p, r, lin, ang) in events {
             scene.emit(
                 a,
@@ -163,7 +233,14 @@ impl World {
         let mut bodies = RigidBodySet::new();
         let mut colliders = ColliderSet::new();
         let mut handles = Vec::new();
-        for b in &c.bodies {
+        // The collider: who touches whom, with what bounce and friction (without one: everyone, the defaults).
+        let filter = c.collider.as_ref();
+        let friction = filter.and_then(|f| f.friction).unwrap_or(0.6);
+        let restitution = filter.map_or(0.2, |f| f.bounce);
+        let touches = |col: &x3d_scene::physics::Collider| {
+            filter.is_none_or(|f| f.enabled && col.collidable.iter().any(|id| f.members.contains(id)))
+        };
+        for (bi, b) in c.bodies.iter().enumerate() {
             let builder = if b.fixed { RigidBodyBuilder::fixed() } else { RigidBodyBuilder::dynamic() };
             let rb = builder
                 .pose(rapier3d::math::Pose::from_parts(v(b.position), q(b.orientation)))
@@ -182,11 +259,14 @@ impl World {
                     ColliderShape::Cylinder { radius, height } => ColliderBuilder::cylinder(height * 0.5, radius),
                     ColliderShape::Cone { radius, height } => ColliderBuilder::cone(height * 0.5, radius),
                 };
+                let groups = if touches(col) { InteractionGroups::all() } else { InteractionGroups::none() };
                 let collider = shape
                     .position(rapier3d::math::Pose::from_parts(v(col.translation), q(col.rotation)))
                     .mass(share)
-                    .friction(0.6)
-                    .restitution(0.2)
+                    .friction(friction)
+                    .restitution(restitution)
+                    .collision_groups(groups)
+                    .user_data(((bi as u128) << 32) | u128::from(col.collidable[0]))
                     .build();
                 colliders.insert_with_parent(collider, h, &mut bodies);
             }
@@ -204,6 +284,37 @@ impl World {
             let local = |h: RigidBodyHandle| bodies[h].position().inverse() * v(j.anchor);
             let (a1, a2) = (local(b1), local(b2));
             let data: GenericJoint = match j.kind {
+                // Torques: turn body2 one way and body1 the other, every step (Rapier keeps user torques).
+                JointKind::Motor { axes, auto_calc: true } => {
+                    for a in axes.iter().flatten() {
+                        let t = a.axis * a.torque;
+                        bodies[b2].add_torque(v(t), true);
+                        bodies[b1].add_torque(v(-t), true);
+                    }
+                    continue;
+                }
+                // Angles: a joint that holds nothing in place, with a position motor per axis in a
+                // frame whose X, Y and Z are the motor axes (made square when they are not).
+                JointKind::Motor { axes, auto_calc: false } => {
+                    let first = axes.iter().flatten().next().map_or(Vec3::X, |a| a.axis);
+                    let second = axes[1].map_or_else(|| first.any_orthonormal_vector(), |a| a.axis);
+                    let x = first.normalize_or(Vec3::X);
+                    let y = (second - x * second.dot(x)).normalize_or(x.any_orthonormal_vector());
+                    let basis = Quat::from_mat3(&glam::Mat3::from_cols(x, y, x.cross(y)));
+                    let frame = |h: RigidBodyHandle, anchor| {
+                        let r = Quat::from_array(bodies[h].rotation().to_array());
+                        rapier3d::math::Pose::from_parts(anchor, q(r.inverse() * basis))
+                    };
+                    let mut jb = GenericJointBuilder::new(JointAxesMask::empty())
+                        .local_frame1(frame(b1, a1))
+                        .local_frame2(frame(b2, a2));
+                    for (axis, m) in [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ].into_iter().zip(axes) {
+                        if let Some(m) = m {
+                            jb = jb.motor_position(axis, m.angle, MOTOR_STIFFNESS, MOTOR_DAMPING);
+                        }
+                    }
+                    jb.build()
+                }
                 JointKind::Ball | JointKind::TwoAxis { .. } => {
                     SphericalJointBuilder::new().local_anchor1(a1).local_anchor2(a2).into()
                 }
@@ -239,6 +350,43 @@ impl World {
             soft: SoftBodySet::new(),
             ccd: CCDSolver::new(),
             handles,
+            watched: false,
+            contacts: Vec::new(),
+        }
+    }
+
+    /// The touching points of this step, for the CollisionSensors (at most [`MAX_CONTACTS`]).
+    fn gather_contacts(&mut self) {
+        self.contacts.clear();
+        let unpack = |c: &Collider| ((c.user_data >> 32) as usize, c.user_data as u32);
+        for pair in self.narrow.contact_pairs() {
+            if !pair.has_any_active_contact() {
+                continue;
+            }
+            let (Some(c1), Some(c2)) = (self.colliders.get(pair.collider1), self.colliders.get(pair.collider2)) else {
+                continue;
+            };
+            let ((body1, geometry1), (body2, geometry2)) = (unpack(c1), unpack(c2));
+            for m in pair.manifolds() {
+                // Resting contacts float a hair apart (Rapier's prediction distance): within a centimetre counts.
+                for p in m.points.iter().filter(|p| p.dist <= TOUCHING) {
+                    if self.contacts.len() >= MAX_CONTACTS {
+                        return;
+                    }
+                    let at = *c1.position() * p.local_p1;
+                    self.contacts.push(Contact {
+                        position: Vec3::from_array(at.to_array()),
+                        normal: Vec3::from_array(m.data.normal.to_array()),
+                        depth: (-p.dist).max(0.0),
+                        body1,
+                        body2,
+                        geometry1,
+                        geometry2,
+                        bounce: c1.restitution().max(c2.restitution()),
+                        friction: (c1.friction() * c2.friction()).sqrt(),
+                    });
+                }
+            }
         }
     }
 
@@ -261,5 +409,8 @@ impl World {
             &(),
             &(),
         );
+        if self.watched {
+            self.gather_contacts();
+        }
     }
 }

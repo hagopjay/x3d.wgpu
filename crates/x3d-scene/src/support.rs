@@ -219,7 +219,7 @@ pub fn static_support(name: &str) -> Support {
         || crate::texture3d::TEXTURE3D_NODES.contains(&name)
         || name == "PickableGroup"
         || crate::sound::is_sound_node(name)
-        || crate::physics::PHYSICS_NODES.contains(&name) && !matches!(name, "MotorJoint" | "CollisionSpace")
+        || crate::physics::PHYSICS_NODES.contains(&name)
         || name.starts_with("CAD") && matches!(name, "CADAssembly" | "CADLayer" | "CADPart" | "CADFace")
     {
         Support::Drawn

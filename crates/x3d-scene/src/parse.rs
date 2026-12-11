@@ -447,6 +447,13 @@ struct Loader<'a, 'i> {
     shader_ids: HashMap<NodeId, u32>,
     /// RigidBody node → (collection, body) in `Scene::physics`, for ROUTEs.
     body_ids: HashMap<NodeId, (u32, u32)>,
+    /// Each collidable node's id ([`crate::physics::Collider::collidable`]), by node.
+    collidable_ids: HashMap<NodeId, u32>,
+    /// Each RigidBodyCollection `collider` (a CollisionCollection) and the collection it belongs to.
+    collision_collections: HashMap<NodeId, u32>,
+    /// Each CollisionSensor's index in `Scene::collision_sensors`, and the CollisionCollection it watches.
+    sensor_ids: HashMap<NodeId, u32>,
+    sensor_colliders: Vec<(usize, Option<NodeId>)>,
     /// TransformSensors and their `targetObject` elements, placed once every node is drawn.
     sensor_targets: Vec<(u32, NodeId)>,
     /// Polygon geometry → its morph in `Scene::morphs` (a skin and a ROUTE may both want one).
@@ -539,6 +546,10 @@ impl<'a, 'i> Loader<'a, 'i> {
             anim_ids: HashMap::new(),
             shader_ids: HashMap::new(),
             body_ids: HashMap::new(),
+            collidable_ids: HashMap::new(),
+            collision_collections: HashMap::new(),
+            sensor_ids: HashMap::new(),
+            sensor_colliders: Vec::new(),
             sensor_targets: Vec::new(),
             morph_ids: HashMap::new(),
             humanoids: Vec::new(),
@@ -926,6 +937,10 @@ impl<'a, 'i> Loader<'a, 'i> {
             "ClipPlane" | "LocalFog" => Ok(()),
             "Inline" => self.inline(n, world),
             "RigidBodyCollection" => self.rigid_body_collection(n, world),
+            "CollisionSensor" => self.collision_sensor(n),
+            // A CollisionCollection or CollisionSpace counts where a collection's `collider` or a
+            // CollisionSensor names it; a Contact is what a CollisionSensor sends, nothing to draw.
+            "CollisionCollection" | "CollisionSpace" | "Contact" => Ok(()),
             // A collidable placed in the scene graph draws its shape where it sits (static).
             "CollidableShape" | "CollidableOffset" => self.collidable(n, world, depth, &mut Vec::new()),
             _ if crate::sound::SOUND_ROOTS.contains(&name) => {
@@ -1006,12 +1021,25 @@ impl<'a, 'i> Loader<'a, 'i> {
                     });
                 }
                 "RigidBody" => {}
-                "BallJoint" | "SingleAxisHingeJoint" | "SliderJoint" | "UniversalJoint" | "DoubleAxisHingeJoint" => {
+                "BallJoint"
+                | "SingleAxisHingeJoint"
+                | "SliderJoint"
+                | "UniversalJoint"
+                | "DoubleAxisHingeJoint"
+                | "MotorJoint" => {
                     joints.push(c);
                 }
-                "MotorJoint" => self.scene.report.unsupported("MotorJoint"),
-                // Contacts come from every pair of collidables; a CollisionCollection adds nothing to that yet.
-                "CollisionCollection" | "CollisionSpace" | "CollisionSensor" => {}
+                // The `collider`: which collidables touch, and how (without one, all of them do).
+                "CollisionCollection" if coll.collider.is_none() => {
+                    coll.collider = Some(self.collision_filter(c)?);
+                    self.collision_collections.insert(c.id(), ci);
+                }
+                "CollisionCollection" => {
+                    self.scene.report.approximated(
+                        "a second CollisionCollection in a RigidBodyCollection (the first is its collider)",
+                    );
+                }
+                "CollisionSensor" => self.collision_sensor(c)?,
                 other => self.scene.report.unsupported(&format!("{other} (in a RigidBodyCollection)")),
             }
         }
@@ -1035,6 +1063,24 @@ impl<'a, 'i> Loader<'a, 'i> {
                     min: j.field_or("minSeparation", 0.0f32)?,
                     max: j.field_or("maxSeparation", 1.0f32)?,
                 },
+                "MotorJoint" => {
+                    let enabled = j.field_or("enabledAxes", 1i32)?.clamp(0, 3) as usize;
+                    let mut axes = [None; 3];
+                    for (k, slot) in axes.iter_mut().enumerate().take(enabled) {
+                        let a: Vec3 = j.field_or(&format!("motor{}Axis", k + 1), Vec3::ZERO)?;
+                        if a.length_squared() > 1e-12 {
+                            *slot = Some(crate::physics::MotorAxis {
+                                axis: a.normalize(),
+                                angle: j.field_or(&format!("axis{}Angle", k + 1), 0.0f32)?,
+                                torque: j.field_or(&format!("axis{}Torque", k + 1), 0.0f32)?,
+                            });
+                        }
+                    }
+                    self.scene.report.approximated(
+                        "MotorJoint (motorNAngle / motorNAngleRate are not sent; stops and angle events are not read)",
+                    );
+                    JointKind::Motor { axes, auto_calc: j.field_or("autoCalc", false)? }
+                }
                 _ => JointKind::TwoAxis { axis1: axis("axis1", Vec3::X)?, axis2: axis("axis2", Vec3::Y)? },
             };
             if matches!(j.name(), "UniversalJoint" | "DoubleAxisHingeJoint") {
@@ -1073,6 +1119,7 @@ impl<'a, 'i> Loader<'a, 'i> {
         let node = self.scene.nodes.len() as u32;
         self.scene.nodes.push(TransformNode { parent: Some(self.node()), local: Local::Trs(trs), world });
         self.node_stack.push(node);
+        let id = self.collidable_id(n);
         let mut inner = Vec::new();
         let result = (|| -> Result<()> {
             for c in elements(n) {
@@ -1115,11 +1162,17 @@ impl<'a, 'i> Loader<'a, 'i> {
                                     shape: ColliderShape::Box { size: hi - lo },
                                     translation: (lo + hi) * 0.5,
                                     rotation: Quat::IDENTITY,
+                                    collidable: [id, id],
                                 });
                                 continue;
                             }
                         };
-                        inner.push(Collider { shape, translation: Vec3::ZERO, rotation: Quat::IDENTITY });
+                        inner.push(Collider {
+                            shape,
+                            translation: Vec3::ZERO,
+                            rotation: Quat::IDENTITY,
+                            collidable: [id, id],
+                        });
                     }
                     "CollidableShape" | "CollidableOffset" => self.collidable(c, world, depth + 1, &mut inner)?,
                     other => self.scene.report.unsupported(&format!("{other} (in a {})", n.name())),
@@ -1133,7 +1186,80 @@ impl<'a, 'i> Loader<'a, 'i> {
             shape: c.shape,
             translation: trs.translation + trs.rotation * c.translation,
             rotation: trs.rotation * c.rotation,
+            // The outermost collidable around it ends up second.
+            collidable: [c.collidable[0], id],
         }));
+        Ok(())
+    }
+
+    /// A collidable node's id (DEF/USE share one).
+    fn collidable_id(&mut self, n: Node<'a, 'i>) -> u32 {
+        let next = self.collidable_ids.len() as u32;
+        *self.collidable_ids.entry(n.id()).or_insert(next)
+    }
+
+    /// A CollisionCollection: its collidables (through CollisionSpaces too) and contact parameters.
+    fn collision_filter(&mut self, n: Node<'a, 'i>) -> Result<crate::physics::CollisionFilter> {
+        fn gather<'a, 'i>(l: &mut Loader<'a, 'i>, n: Node<'a, 'i>, depth: usize, out: &mut Vec<u32>) -> Result<()> {
+            for c in elements(n) {
+                let c = l.resolve(c)?;
+                match c.name() {
+                    "CollidableShape" | "CollidableOffset" => {
+                        let id = l.collidable_id(c);
+                        if !out.contains(&id) {
+                            out.push(id);
+                        }
+                    }
+                    "CollisionSpace" if depth < 16 && c.field_or("enabled", true)? => gather(l, c, depth + 1, out)?,
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        let mut members = Vec::new();
+        gather(self, n, 0, &mut members)?;
+        let applied: Vec<String> = n.field_or("appliedParameters", vec!["BOUNCE".to_owned()])?;
+        let has = |p: &str| applied.iter().any(|a| a == p);
+        let friction: Vec2 = n.field_or("frictionCoefficients", Vec2::ZERO)?;
+        if applied
+            .iter()
+            .any(|a| !matches!(a.as_str(), "BOUNCE" | "USER_FRICTION" | "FRICTION_COEFFICIENT-2" | "DEFAULT"))
+        {
+            self.scene.report.approximated(
+                "CollisionCollection appliedParameters past BOUNCE and USER_FRICTION (slip, softness and surface speed are not read)",
+            );
+        }
+        Ok(crate::physics::CollisionFilter {
+            enabled: n.field_or("enabled", true)?,
+            members,
+            bounce: if has("BOUNCE") { n.field_or("bounce", 0.0f32)?.clamp(0.0, 1.0) } else { 0.0 },
+            min_bounce_speed: n.field_or("minBounceSpeed", 0.1f32)?.max(0.0),
+            friction: (has("USER_FRICTION") || has("FRICTION_COEFFICIENT-2")).then(|| friction.x.max(0.0)),
+        })
+    }
+
+    /// A CollisionSensor: an event source for the contacts of the CollisionCollection it holds.
+    fn collision_sensor(&mut self, n: Node<'a, 'i>) -> Result<()> {
+        if self.sensor_ids.contains_key(&n.id()) {
+            return Ok(());
+        }
+        let mut collider = None;
+        for c in elements(n) {
+            let c = self.resolve(c)?;
+            if c.has_tag_name("CollisionCollection") {
+                collider = Some(c.id());
+                break;
+            }
+        }
+        let index = self.scene.collision_sensors.len();
+        self.sensor_ids.insert(n.id(), index as u32);
+        self.sensor_colliders.push((index, collider));
+        self.scene.collision_sensors.push(crate::physics::CollisionSensor {
+            def: n.attribute("DEF").map(str::to_owned),
+            enabled: n.field_or("enabled", true)?,
+            collection: None,
+            anim: None,
+        });
         Ok(())
     }
 
@@ -4750,6 +4876,10 @@ impl<'a, 'i> Loader<'a, 'i> {
                     let &(collection, body) = self.body_ids.get(&n.id())?;
                     AnimNode::Behaviour(Behaviour::RigidBody { collection, body })
                 }
+                "CollisionSensor" => {
+                    let &index = self.sensor_ids.get(&n.id())?;
+                    AnimNode::Behaviour(Behaviour::CollisionSensor { index })
+                }
                 name if crate::follow::mf_kind_of(name).is_some() => {
                     let (kind, damper) = crate::follow::mf_kind_of(name)?;
                     AnimNode::Behaviour(Behaviour::MfFollower(Box::new(self.mf_follower(n, kind, damper)?)))
@@ -5135,12 +5265,28 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
             r.exclude = draws;
         }
+        // CollisionSensors: the collection whose collider each watches.
+        for (i, collider) in std::mem::take(&mut self.sensor_colliders) {
+            let collection = collider.and_then(|c| self.collision_collections.get(&c).copied());
+            if collection.is_none() {
+                self.scene.report.approximated(
+                    "CollisionSensor whose CollisionCollection is no RigidBodyCollection's collider (it reports no contacts)",
+                );
+            }
+            self.scene.collision_sensors[i].collection = collection;
+        }
         // Skins with displacers or binding coordinates start posed.
         self.scene.pose_skins();
         let s = &mut self.scene;
         for (i, a) in s.animation.nodes.iter().enumerate() {
-            if let AnimNode::Behaviour(Behaviour::RigidBody { collection, body }) = a {
-                s.physics[*collection as usize].bodies[*body as usize].anim = Some(i as u32);
+            match a {
+                AnimNode::Behaviour(Behaviour::RigidBody { collection, body }) => {
+                    s.physics[*collection as usize].bodies[*body as usize].anim = Some(i as u32);
+                }
+                AnimNode::Behaviour(Behaviour::CollisionSensor { index }) => {
+                    s.collision_sensors[*index as usize].anim = Some(i as u32);
+                }
+                _ => {}
             }
         }
         let mut stats = s.report.stats;
