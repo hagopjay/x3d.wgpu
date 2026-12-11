@@ -51,7 +51,12 @@ pub fn fields_of(nodes: &[AnimNode], node: u32) -> &'static [(&'static str, &'st
                 &[("translation", "SFVec2f"), ("scale", "SFVec2f"), ("center", "SFVec2f"), ("rotation", "SFFloat")]
             }
             Target::Coordinate(_) => &[("point", "MFVec3f")],
-            Target::Text { .. } => &[("string", "MFString"), ("maxExtent", "SFFloat")],
+            Target::Text { .. } => &[
+                ("string", "MFString"),
+                ("maxExtent", "SFFloat"),
+                ("textBounds", "SFVec2f"),
+                ("lineBounds", "MFVec2f"),
+            ],
             Target::Visible(_) | Target::Shader(_) => &[],
         },
         Some(AnimNode::Behaviour(Behaviour::TimeSensor { .. })) => &[
@@ -137,6 +142,8 @@ impl Scene {
                 Target::Text { layout, .. } => match field {
                     "string" => Some(Field::List(List::Str(layout.strings.clone()))),
                     "maxExtent" => v(Value::Float(layout.max_extent)),
+                    "textBounds" => v(Value::Vec2(layout.bounds().0)),
+                    "lineBounds" => Some(Field::List(List::Vec2(layout.bounds().1))),
                     _ => None,
                 },
                 _ => None,

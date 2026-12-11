@@ -637,6 +637,8 @@ pub struct Viewpoint {
     /// Offered to the user (a viewer's next-viewpoint key, a menu). False inside a ViewpointGroup with
     /// `displayed` FALSE: still bindable by events.
     pub displayed: bool,
+    /// An OrthoViewpoint: its `fieldOfView` box (min x, min y, max x, max y), seen in parallel projection.
+    pub ortho: Option<[f32; 4]>,
 }
 
 impl Default for Viewpoint {
@@ -649,6 +651,7 @@ impl Default for Viewpoint {
             center_of_rotation: Vec3::ZERO,
             def: String::new(),
             displayed: true,
+            ortho: None,
         }
     }
 }
@@ -731,6 +734,8 @@ pub struct Scene {
     pub environment: Option<Environment>,
     /// NavigationInfo `headlight` (true unless a scene turns it off).
     pub headlight: bool,
+    /// The first NavigationInfo's `type`, `speed` and `avatarSize`.
+    pub navigation: crate::navigate::Navigation,
     pub report: Report,
     /// How many LOD nodes the draws' `LodTag`s refer to.
     pub lod_groups: u32,

@@ -91,3 +91,37 @@ fn a_layer_left_out_of_order_is_not_drawn() {
     assert!(close(px(&img, 80, 60), RED), "{:?}", px(&img, 80, 60));
     x3d_render::validation::assert_clean("layer left out");
 }
+
+#[test]
+fn a_layer_has_its_own_background_and_fog() {
+    let Some(gpu) = gpu() else { return };
+    // Layer 1 (left half): a blue Background and nothing else. Layer 2 (right half): a white wall
+    // 50 m away in a green fog with a 10 m range, so it is all fog. Layer 0's red wall shows nowhere
+    // except where neither layer draws (there is no such place), and its own fog stays off.
+    let s = x3d_scene::parse_str(
+        "<X3D><Scene>
+           <NavigationInfo headlight='false'/>
+           <Viewpoint position='0 0 1'/>
+           <Shape><Appearance><UnlitMaterial emissiveColor='1 0 0'/></Appearance><Box size='50 50 0.1'/></Shape>
+           <LayerSet order='0 1 2'>
+             <Layer>
+               <Viewport containerField='viewport' clipBoundary='0 0.5 0 1'/>
+               <Viewpoint position='0 0 5'/>
+               <Background skyColor='0 0 1'/>
+             </Layer>
+             <Layer>
+               <Viewport containerField='viewport' clipBoundary='0.5 1 0 1'/>
+               <Viewpoint position='0 0 50'/>
+               <Fog color='0 1 0' visibilityRange='10'/>
+               <Shape><Appearance><UnlitMaterial emissiveColor='1 1 1'/></Appearance><Box size='500 500 0.1'/></Shape>
+             </Layer>
+           </LayerSet>
+         </Scene></X3D>",
+    )
+    .unwrap();
+    assert!(s.report.is_lossless(), "{}", s.report);
+    let img = render_scene(&gpu, &s, &Shot { size: SIZE, msaa: 1, ..Default::default() }).unwrap();
+    assert!(close(px(&img, 40, 60), BLUE), "layer 1's Background: {:?}", px(&img, 40, 60));
+    assert!(close(px(&img, 120, 60), GREEN), "layer 2's Fog: {:?}", px(&img, 120, 60));
+    x3d_render::validation::assert_clean("layer background and fog");
+}

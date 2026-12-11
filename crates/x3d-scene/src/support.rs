@@ -97,6 +97,7 @@ const DRAWN: &[&str] = &[
     "ViewpointGroup",
     "LoadSensor",
     "Viewpoint",
+    "OrthoViewpoint",
     "NavigationInfo",
     "Background",
     "Fog",
@@ -143,13 +144,8 @@ const DRAWN: &[&str] = &[
     "ROUTE",
 ];
 
-const APPROXIMATED: &[&str] = &[
-    "OrthoViewpoint",
-    "MultiTextureCoordinate",
-    "TextureCoordinateGenerator",
-    "TwoSidedMaterial",
-    "GeneratedCubeMapTexture",
-];
+const APPROXIMATED: &[&str] =
+    &["MultiTextureCoordinate", "TextureCoordinateGenerator", "TwoSidedMaterial", "GeneratedCubeMapTexture"];
 
 const SILENT: &[&str] =
     &["WorldInfo", "ProtoDeclare", "ExternProtoDeclare", "IMPORT", "EXPORT", "IS", "connect", "field", "fieldValue"];

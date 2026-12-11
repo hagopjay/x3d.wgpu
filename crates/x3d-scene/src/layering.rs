@@ -32,11 +32,22 @@ pub struct Layer {
     pub clip: [f32; 4],
     /// X3D `pickable` (pointing-device sensors in layers other than 0 are not run yet).
     pub pickable: bool,
+    /// Its own Background: the first sky colour and 1 − transparency (drawn flat behind it).
+    pub background: Option<glam::Vec4>,
+    /// Its own Fog.
+    pub fog: Option<crate::scene::Fog>,
 }
 
 impl Default for Layer {
     fn default() -> Self {
-        Self { def: String::new(), camera: LayerCamera::Main, clip: [0.0, 1.0, 0.0, 1.0], pickable: true }
+        Self {
+            def: String::new(),
+            camera: LayerCamera::Main,
+            clip: [0.0, 1.0, 0.0, 1.0],
+            pickable: true,
+            background: None,
+            fog: None,
+        }
     }
 }
 
@@ -104,6 +115,25 @@ impl Layer {
         }
     }
 
+    /// Where a flat backdrop for its Background goes: (its world matrix, its side), far down the
+    /// camera's view and wide enough to fill any viewport shape. `None` for the viewer's camera.
+    pub fn backdrop(&self) -> Option<(Mat4, f32)> {
+        const AT: f32 = FAR * 0.5;
+        let (position, orientation, side) = match self.camera {
+            LayerCamera::Main => return None,
+            LayerCamera::Perspective { position, orientation, field_of_view } => {
+                (position, orientation, 2.0 * AT * (field_of_view * 0.5).tan() * 20.0)
+            }
+            LayerCamera::Ortho { position, orientation, field_of_view: f } => {
+                (position, orientation, (f[2] - f[0]).abs().max((f[3] - f[1]).abs()) * 50.0)
+            }
+        };
+        Some((
+            Mat4::from_rotation_translation(orientation, position) * Mat4::from_translation(Vec3::new(0.0, 0.0, -AT)),
+            side,
+        ))
+    }
+
     /// Clip space of its viewport → clip space of the window (x and y squeezed into the rectangle).
     pub fn to_window(&self) -> Mat4 {
         let [l, r, b, t] = self.clip;
@@ -141,7 +171,7 @@ pub fn fov_y(fov: f32, aspect: f32) -> f32 {
 }
 
 /// An OrthoViewpoint's `fieldOfView` box widened (never cut) to `aspect`.
-fn ortho_box(fov: [f32; 4], aspect: f32) -> (Vec2, Vec2) {
+pub fn ortho_box(fov: [f32; 4], aspect: f32) -> (Vec2, Vec2) {
     let lo = Vec2::new(fov[0], fov[1]);
     let hi = Vec2::new(fov[2], fov[3]);
     let (c, mut s) = ((lo + hi) * 0.5, (hi - lo).abs().max(Vec2::splat(1e-6)));

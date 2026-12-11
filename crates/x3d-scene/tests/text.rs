@@ -73,3 +73,26 @@ fn a_newline_in_a_string_event_starts_a_line() {
     let lo = ys.iter().copied().fold(f32::MAX, f32::min);
     assert!(lo < -1.0, "a second line below the first: {lo}");
 }
+
+#[test]
+fn pairs_are_kerned_and_bounds_are_reported() {
+    use x3d_scene::runtime::{AnimNode, Target};
+    let s = scene(
+        r#"<Shape><Text DEF="T" string='"AV" "A"'><FontStyle family='"SANS"' size='2'/></Text></Shape>
+           <Shape><Text DEF="U" string='"V"'><FontStyle family='"SANS"' size='2'/></Text></Shape>
+           <StringSensor DEF="S"/>
+           <ROUTE fromNode="S" fromField="enteredText" toNode="T" toField="string"/>
+           <ROUTE fromNode="S" fromField="enteredText" toNode="U" toField="string"/>"#,
+    );
+    let layout = |def: &str| {
+        let Some(AnimNode::Target(Target::Text { layout, .. })) = s.anim_node(def) else { panic!("{def}") };
+        layout.clone()
+    };
+    let (text, lines) = layout("T").bounds();
+    let v = layout("U").bounds().1[0];
+    assert_eq!(lines.len(), 2);
+    // "AV" is narrower than "A" then "V": DejaVu Sans pulls the pair together.
+    assert!(lines[0].x < lines[1].x + v.x - 0.05, "{lines:?} {v}");
+    assert_eq!(lines[0].y, 2.0);
+    assert!((text.y - 4.0).abs() < 1e-5 && text.x == lines[0].x.max(lines[1].x), "{text}");
+}

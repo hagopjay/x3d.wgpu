@@ -39,6 +39,7 @@ pub mod geometry2d;
 pub mod interp;
 pub mod layering;
 pub mod multitex;
+pub mod navigate;
 pub mod net;
 mod parse;
 pub mod physics;

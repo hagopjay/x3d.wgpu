@@ -698,11 +698,30 @@ impl<'a, 'i> Loader<'a, 'i> {
                     if let Some(&r) = avatar.first() {
                         self.avatar_radius = r.max(0.0);
                     }
+                    let nav = &mut self.scene.navigation;
+                    for (slot, v) in nav.avatar.iter_mut().zip(&avatar) {
+                        *slot = v.max(0.0);
+                    }
+                    nav.speed = n.field_or("speed", 1.0f32)?.max(0.0);
+                    let types: Vec<String> = n.field_or("type", Vec::new())?;
+                    if !types.is_empty() {
+                        nav.types = types.iter().map(|t| t.to_ascii_uppercase()).collect();
+                    }
                 }
                 Ok(())
             }
-            "Background" | "TextureBackground" | "Fog" if self.layer != 0 => {
-                self.scene.report.approximated(&format!("{name} in a Layer (layer 0's is used)"));
+            "Background" | "TextureBackground" if self.layer != 0 => self.layer_background(n),
+            "Fog" if self.layer != 0 => {
+                let l = &mut self.scene.layers[self.layer as usize];
+                let range: f32 = n.field_or("visibilityRange", 0.0)?;
+                if l.fog.is_none() && range > 0.0 {
+                    let kind = n.attribute("fogType").unwrap_or("LINEAR").trim().trim_matches('"').to_ascii_uppercase();
+                    l.fog = Some(Fog {
+                        color: n.field_or("color", Vec3::ONE)?,
+                        exponential: kind.starts_with("EXPONENTIAL"),
+                        visibility_range: range,
+                    });
+                }
                 Ok(())
             }
             "Background" | "TextureBackground" => self.background(n),
@@ -2489,9 +2508,14 @@ impl<'a, 'i> Loader<'a, 'i> {
         if self.layer != 0 {
             return self.layer_viewpoint(n, world);
         }
-        if n.has_tag_name("OrthoViewpoint") {
-            self.scene.report.approximated("OrthoViewpoint (shown in perspective)");
-        }
+        // OrthoViewpoint: `fieldOfView` is a box, not an angle.
+        let ortho = if n.has_tag_name("OrthoViewpoint") {
+            let f: Vec<f32> = n.field_or("fieldOfView", vec![-1.0, -1.0, 1.0, 1.0])?;
+            let get = |i: usize, d: f32| f.get(i).copied().unwrap_or(d);
+            Some([get(0, -1.0), get(1, -1.0), get(2, 1.0), get(3, 1.0)])
+        } else {
+            None
+        };
         let d = Viewpoint::default();
         let (_, rotation, _) = world.to_scale_rotation_translation();
         let index = self.scene.viewpoints.len() as u32;
@@ -2511,7 +2535,8 @@ impl<'a, 'i> Loader<'a, 'i> {
             displayed: self.viewpoint_groups.iter().all(|(_, shown)| *shown),
             position: world.transform_point3(n.field_or("position", d.position)?),
             orientation: rotation * n.field_or("orientation", Quat::IDENTITY)?,
-            field_of_view: n.field_or("fieldOfView", d.field_of_view)?,
+            field_of_view: if ortho.is_some() { d.field_of_view } else { n.field_or("fieldOfView", d.field_of_view)? },
+            ortho,
             center_of_rotation: world.transform_point3(n.field_or("centerOfRotation", Vec3::ZERO)?),
         });
         Ok(())
@@ -2544,7 +2569,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             };
             self.layer = self.scene.layers.len() as u32;
             self.scene.layers.push(layer);
-            let result = self.layer_contents(c, world, depth + 1);
+            let result = self.layer_contents(c, world, depth + 1).and_then(|()| self.layer_backdrop());
             self.layer = 0;
             result?;
         }
@@ -2552,6 +2577,49 @@ impl<'a, 'i> Loader<'a, 'i> {
         let count = self.scene.layers.len() as i32;
         self.scene.layer_order =
             order.into_iter().filter(|&i| i == 0 || (i >= first as i32 && i < count)).map(|i| i as u32).collect();
+        Ok(())
+    }
+
+    /// A Background in a Layer: its first sky colour, drawn flat behind the layer ([`Self::layer_backdrop`]).
+    fn layer_background(&mut self, n: Node<'a, 'i>) -> Result<()> {
+        let l = self.layer as usize;
+        if self.scene.layers[l].background.is_some() {
+            return Ok(());
+        }
+        let sky: Vec<Vec3> = n.field_or("skyColor", vec![Vec3::ZERO])?;
+        let transparency: f32 = n.field_or("transparency", 0.0)?;
+        let pictures = elements(n).next().is_some()
+            || ["frontUrl", "backUrl", "leftUrl", "rightUrl", "topUrl", "bottomUrl"]
+                .iter()
+                .any(|u| n.attribute(*u).is_some());
+        if sky.len() > 1 || pictures || n.attribute("groundColor").is_some() {
+            self.scene.report.approximated("Background in a Layer (its first sky colour, flat)");
+        }
+        let c = sky.first().copied().unwrap_or(Vec3::ZERO);
+        self.scene.layers[l].background = Some(c.extend(1.0 - transparency.clamp(0.0, 1.0)));
+        Ok(())
+    }
+
+    /// The layer's Background as an unlit square far down its camera's view, filling its viewport.
+    fn layer_backdrop(&mut self) -> Result<()> {
+        let layer = self.scene.layers[self.layer as usize].clone();
+        let Some(color) = layer.background.filter(|c| c.w > 0.0) else { return Ok(()) };
+        let Some((m, side)) = layer.backdrop() else {
+            self.scene.report.approximated("Background in a Layer without a camera of its own (not drawn)");
+            return Ok(());
+        };
+        let xml = format!(
+            "<X3D><Scene><Shape><Appearance><UnlitMaterial emissiveColor='{} {} {}' transparency='{}'/></Appearance>\
+             <Rectangle2D size='{side} {side}'/></Shape></Scene></X3D>",
+            color.x,
+            color.y,
+            color.z,
+            1.0 - color.w
+        );
+        let child = parse_str(&xml)?;
+        let id = self.scene.nodes.len() as u32;
+        self.scene.nodes.push(TransformNode { parent: Some(0), local: Local::Fixed(m), world: m });
+        self.scene.splice(&child, m, id, (&[], &[], None, self.layer), &[], "a Layer's Background");
         Ok(())
     }
 
