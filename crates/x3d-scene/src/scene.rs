@@ -965,13 +965,66 @@ pub struct ParticleSystem {
     pub wind: Vec3,
     /// How fast the velocity follows the wind, 1/s (0 = no wind).
     pub drag: f32,
-    /// Bottom of a BoundedPhysicsModel Box (its top is minus this; the sides are not walls here).
-    pub floor: Option<f32>,
     pub size: glam::Vec2,
     pub color: Vec3,
     pub alpha: f32,
     /// (colorKey, colour) pairs over a particle's life; at most 8.
     pub ramp: Vec<(f32, Vec3)>,
+    /// Where particles are born, beyond a point (in the system's own space).
+    pub emitter: EmitterShape,
+    /// BoundedPhysicsModel geometry as triangles (3 points each): particles bounce off them. At most
+    /// [`ParticleSystem::MAX_BOUNDS`] triangles.
+    pub bounds: Vec<Vec3>,
+    pub geometry: ParticleGeometry,
+    /// The Appearance's texture, drawn on each particle.
+    pub texture: Option<TextureRef>,
+    /// (texCoordKey, texture rectangle `min.x min.y max.x max.y`) over a particle's life; at most 8.
+    pub tex_ramp: Vec<(f32, glam::Vec4)>,
+}
+
+impl ParticleSystem {
+    /// Most BoundedPhysicsModel triangles kept (each particle tests each one, each step).
+    pub const MAX_BOUNDS: usize = 256;
+    /// Most emitter segments or triangles kept.
+    pub const MAX_EMITTER: usize = 8192;
+}
+
+/// X3D emitters that are not a single point.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum EmitterShape {
+    /// PointEmitter, ConeEmitter, ExplosionEmitter: at [`ParticleSystem::position`].
+    #[default]
+    Point,
+    /// PolylineEmitter: anywhere along these segments (2 points each), by length.
+    Polyline(Vec<Vec3>),
+    /// SurfaceEmitter: anywhere on these triangles (3 points each), by area, along their normals.
+    Surface(Vec<Vec3>),
+    /// VolumeEmitter: anywhere inside the closed surface these triangles make.
+    Volume(Vec<Vec3>),
+}
+
+/// ParticleSystem `geometryType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ParticleGeometry {
+    /// QUAD and SPRITE: camera-facing squares of `particleSize`.
+    #[default]
+    Quad,
+    Triangle,
+    /// Lines of length `particleSize.y` along the particle's velocity.
+    Line,
+    /// One-pixel points (drawn 2 px across).
+    Point,
+}
+
+impl ParticleGeometry {
+    pub fn code(self) -> u32 {
+        match self {
+            Self::Quad => 0,
+            Self::Triangle => 1,
+            Self::Line => 2,
+            Self::Point => 3,
+        }
+    }
 }
 
 impl Scene {

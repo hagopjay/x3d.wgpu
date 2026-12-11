@@ -878,7 +878,7 @@ impl Renderer {
             });
         }
         if let Some(p) = &mut self.particles {
-            p.set_scene(&self.device, scene);
+            p.set_scene(&self.device, &self.queue, scene);
         }
         if let Some(s) = &mut self.splats {
             s.set_scene(&self.device, &self.queue, scene);
@@ -1672,7 +1672,7 @@ impl Renderer {
         }
         if let Some(p) = &mut self.particles {
             p.prepare(&self.device, if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
-            p.record(&self.queue, &mut encoder, camera, aspect);
+            p.record(&self.queue, &mut encoder, camera, size);
             stats.particles = p.count();
         }
         if let Some(p) = &mut self.points {

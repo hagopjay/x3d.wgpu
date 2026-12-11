@@ -2077,6 +2077,7 @@ impl<'a, 'i> Loader<'a, 'i> {
 
     /// ParticleSystem (19775-1 clause 40): point, cone and explosion emitters; force, wind and bounded physics.
     fn particle_system(&mut self, g: Node<'a, 'i>) -> Result<()> {
+        use crate::scene::{EmitterShape, ParticleGeometry};
         let mut appearance = None;
         let mut p = ParticleSystem {
             node: self.node(),
@@ -2091,49 +2092,132 @@ impl<'a, 'i> Loader<'a, 'i> {
             acceleration: Vec3::ZERO,
             wind: Vec3::ZERO,
             drag: 0.0,
-            floor: None,
             size: g.field_or("particleSize", Vec2::splat(0.02))?,
             color: Vec3::ONE,
             alpha: 1.0,
             ramp: Vec::new(),
+            emitter: EmitterShape::Point,
+            bounds: Vec::new(),
+            geometry: ParticleGeometry::Quad,
+            texture: None,
+            tex_ramp: Vec::new(),
         };
         if !g.field_or("enabled", true)? || p.count == 0 {
             return Ok(());
         }
+        p.geometry = match g.attribute("geometryType").unwrap_or("QUAD") {
+            "TRIANGLE" => ParticleGeometry::Triangle,
+            "LINE" => ParticleGeometry::Line,
+            "POINT" => ParticleGeometry::Point,
+            "GEOMETRY" => {
+                self.scene.report.approximated("ParticleSystem geometryType GEOMETRY (drawn as quads)");
+                ParticleGeometry::Quad
+            }
+            _ => ParticleGeometry::Quad,
+        };
         let mut force = Vec3::ZERO;
         let mut mass = 0.0f32;
+        let mut tex_coords: Option<Vec<Vec2>> = None;
         for c in elements(g) {
             let c = self.resolve(c)?;
             match c.tag_name().name() {
-                kind @ ("ConeEmitter" | "PointEmitter" | "ExplosionEmitter") => {
+                kind @ ("ConeEmitter" | "PointEmitter" | "ExplosionEmitter" | "PolylineEmitter" | "SurfaceEmitter"
+                | "VolumeEmitter") => {
                     p.position = c.field_or("position", Vec3::ZERO)?;
                     p.speed = c.field_or("speed", 0.0)?;
                     p.variation = c.field_or("variation", 0.25)?;
                     mass = c.field_or("mass", 0.0)?;
-                    let d: Vec3 = c.field_or("direction", Vec3::Y)?;
+                    let d: Vec3 =
+                        c.field_or("direction", if kind == "PolylineEmitter" { Vec3::Y } else { Vec3::ZERO })?;
+                    let d = if kind == "ConeEmitter" { c.field_or("direction", Vec3::Y)? } else { d };
                     p.direction = d.normalize_or(Vec3::Y);
                     p.cos_cone = match kind {
                         "ConeEmitter" => c.field_or("angle", std::f32::consts::FRAC_PI_4)?.cos(),
-                        "PointEmitter" if d != Vec3::ZERO => 1.0,
+                        "SurfaceEmitter" => 1.0,
+                        "PointEmitter" | "PolylineEmitter" | "VolumeEmitter" if d != Vec3::ZERO => 1.0,
                         _ => -1.0,
                     };
+                    p.emitter = match kind {
+                        "PolylineEmitter" => {
+                            let pts = self.points(c)?;
+                            let mut segs = Vec::new();
+                            for run in to_faces(&c.field_or("coordIndex", Vec::new())?) {
+                                for w in run.windows(2) {
+                                    if let (Some(a), Some(b)) = (pts.get(w[0] as usize), pts.get(w[1] as usize)) {
+                                        segs.extend([*a, *b]);
+                                    }
+                                }
+                            }
+                            EmitterShape::Polyline(segs)
+                        }
+                        "VolumeEmitter" => {
+                            if !c.field_or("internal", true)? {
+                                self.scene.report.approximated("VolumeEmitter internal='false' (emits inside)");
+                            }
+                            let pts = self.points(c)?;
+                            let mut tris = Vec::new();
+                            for face in to_faces(&c.field_or("coordIndex", Vec::new())?) {
+                                for k in 1..face.len().saturating_sub(1) {
+                                    let get = |i: u32| pts.get(i as usize).copied();
+                                    if let (Some(a), Some(b), Some(d)) = (get(face[0]), get(face[k]), get(face[k + 1]))
+                                    {
+                                        tris.extend([a, b, d]);
+                                    }
+                                }
+                            }
+                            EmitterShape::Volume(tris)
+                        }
+                        "SurfaceEmitter" => {
+                            let mut tris = Vec::new();
+                            for s in elements(c) {
+                                let s = self.resolve(s)?;
+                                if let Some(t) = self.triangles_of(s)? {
+                                    tris.extend(t);
+                                }
+                            }
+                            EmitterShape::Surface(tris)
+                        }
+                        _ => EmitterShape::Point,
+                    };
+                    let (EmitterShape::Polyline(v) | EmitterShape::Surface(v) | EmitterShape::Volume(v)) =
+                        &mut p.emitter
+                    else {
+                        continue;
+                    };
+                    let per = if kind == "PolylineEmitter" { 2 } else { 3 };
+                    if v.is_empty() {
+                        self.scene.report.warn(format!("{}: no shape to emit from (emits at its position)", c.label()));
+                        p.emitter = EmitterShape::Point;
+                    } else if v.len() > ParticleSystem::MAX_EMITTER * per {
+                        self.scene.report.approximated(&format!("{kind} past {} pieces", ParticleSystem::MAX_EMITTER));
+                        v.truncate(ParticleSystem::MAX_EMITTER * per);
+                    }
                 }
                 "Appearance" => appearance = Some(c),
-                "ForcePhysicsModel" => force += c.field_or("force", Vec3::new(0.0, -9.8, 0.0))?,
-                "WindPhysicsModel" => {
+                "ForcePhysicsModel" if c.field_or("enabled", true)? => {
+                    force += c.field_or("force", Vec3::new(0.0, -9.8, 0.0))?
+                }
+                "WindPhysicsModel" if c.field_or("enabled", true)? => {
                     let d: Vec3 = c.field_or("direction", Vec3::X)?;
                     p.wind = d.normalize_or_zero() * c.field_or("speed", 0.1f32)?;
                     p.drag = 0.5;
                 }
-                "BoundedPhysicsModel" => {
+                "BoundedPhysicsModel" if c.field_or("enabled", true)? => {
                     for b in elements(c) {
                         let b = self.resolve(b)?;
-                        if b.has_tag_name("Box") {
-                            let size: Vec3 = b.field_or("size", Vec3::splat(2.0))?;
-                            p.floor = Some(-size.y / 2.0);
+                        if let Some(t) = self.triangles_of(b)? {
+                            p.bounds.extend(t);
                         }
                     }
+                    if p.bounds.len() > ParticleSystem::MAX_BOUNDS * 3 {
+                        self.scene.report.approximated(&format!(
+                            "BoundedPhysicsModel past {} triangles",
+                            ParticleSystem::MAX_BOUNDS
+                        ));
+                        p.bounds.truncate(ParticleSystem::MAX_BOUNDS * 3);
+                    }
                 }
+                "ForcePhysicsModel" | "WindPhysicsModel" | "BoundedPhysicsModel" => {}
                 "Color" | "ColorRGBA" => {
                     let keys: Vec<f32> = g.field_or("colorKey", Vec::new())?;
                     let colors: Vec<Vec3> = if c.has_tag_name("Color") {
@@ -2144,10 +2228,24 @@ impl<'a, 'i> Loader<'a, 'i> {
                     };
                     p.ramp = keys.into_iter().zip(colors).take(8).collect();
                 }
+                "TextureCoordinate" => tex_coords = Some(c.field_or("point", Vec::new())?),
                 other => self.scene.report.unsupported(other),
             }
         }
         p.acceleration = force / if mass > 0.0 { mass } else { 1.0 };
+        // texCoordKey: four texture coordinates (one quad) per key; each becomes the rectangle they span.
+        if let Some(tc) = tex_coords {
+            let keys: Vec<f32> = g.field_or("texCoordKey", Vec::new())?;
+            p.tex_ramp = keys
+                .into_iter()
+                .zip(tc.chunks_exact(4))
+                .take(8)
+                .map(|(k, q)| {
+                    let (lo, hi) = q.iter().fold((Vec2::MAX, Vec2::MIN), |(lo, hi), t| (lo.min(*t), hi.max(*t)));
+                    (k, Vec4::new(lo.x, lo.y, hi.x, hi.y))
+                })
+                .collect();
+        }
         if let Some(a) = appearance {
             for m in elements(a) {
                 let m = self.resolve(m)?;
@@ -2158,11 +2256,24 @@ impl<'a, 'i> Loader<'a, 'i> {
                         p.color = m.field_or("diffuseColor", Vec3::splat(0.8))?;
                     }
                     p.alpha = 1.0 - m.field_or("transparency", 0.0f32)?;
+                } else if is_texture(m.name()) && !crate::texture3d::TEXTURE3D_NODES.contains(&m.name()) {
+                    p.texture = self.texture(m)?;
                 }
             }
         }
         self.scene.particles.push(p);
         Ok(())
+    }
+
+    /// A geometry node's triangles (3 points each, in its own space), for emitters and bounds.
+    fn triangles_of(&mut self, g: Node<'a, 'i>) -> Result<Option<Vec<Vec3>>> {
+        let Some(mesh) = self.build_geometry(g)? else { return Ok(None) };
+        if mesh.topology != Topology::Triangles {
+            self.scene.report.ignored(&format!("{} as a particle emitter or bound (no surface)", g.name()));
+            return Ok(None);
+        }
+        let v = |i: &u32| Vec3::from(mesh.vertices[*i as usize].position);
+        Ok(Some(mesh.indices.iter().map(v).collect()))
     }
 
     fn lines(&mut self, g: Node<'a, 'i>) -> Result<Mesh> {

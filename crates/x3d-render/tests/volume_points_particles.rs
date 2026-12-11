@@ -177,3 +177,36 @@ fn far_away_the_cloud_keeps_fewer_points_but_the_same_look() {
     assert!((thinned / all - 1.0).abs() < 0.3, "the thinned cloud covers about as much: {all} vs {thinned}");
     x3d_render::validation::assert_clean("point lod");
 }
+
+#[test]
+fn a_bounding_box_keeps_surface_emitted_particles_in() {
+    let Some(gpu) = gpu() else { return };
+    if !gpu.budget.gpu_cull {
+        return; // no compute: no particles
+    }
+    let system = |bounded: bool| {
+        let bounds = if bounded {
+            "<BoundedPhysicsModel><Box containerField='geometry' size='1 1 1'/></BoundedPhysicsModel>"
+        } else {
+            ""
+        };
+        scene(
+            6.0,
+            &format!(
+                "<ParticleSystem maxParticles='600' particleLifetime='3' particleSize='0.05 0.05'>
+                   <SurfaceEmitter speed='3'><Sphere containerField='surface' radius='0.2'/></SurfaceEmitter>{bounds}
+                   <Appearance><UnlitMaterial emissiveColor='1 1 1'/></Appearance></ParticleSystem>"
+            ),
+        )
+    };
+    // White pixels outside the box's picture (it spans about 30..66 at this distance), with a margin.
+    let outside = |img: &image::RgbaImage| {
+        img.enumerate_pixels().filter(|(x, y, p)| (*x < 24 || *x > 72 || *y < 24 || *y > 72) && p[0] > 100).count()
+    };
+    let free = render(&gpu, &system(false));
+    let kept = render(&gpu, &system(true));
+    assert!(outside(&free) > 20, "without bounds they fly out: {}", outside(&free));
+    assert_eq!(outside(&kept), 0, "the box keeps them in");
+    assert!(kept.pixels().filter(|p| p[0] > 100).count() > 50, "and they are there");
+    x3d_render::validation::assert_clean("bounded particles");
+}
