@@ -44,6 +44,9 @@ enum Command {
         screenshot: Option<PathBuf>,
         #[arg(long)]
         exit_after: Option<u32>,
+        /// Start in truth mode (the live path tracer; X toggles it).
+        #[arg(long)]
+        truth: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -64,6 +67,12 @@ enum Command {
         /// Truth mode: path trace this many samples per pixel instead of rasterizing (needs compute).
         #[arg(long, default_value_t = 0)]
         truth: u32,
+        /// Truth mode: run the à-trous denoiser over the result (for previews at a few samples per pixel).
+        #[arg(long)]
+        denoise: bool,
+        /// Truth mode: the longest path, in bounces.
+        #[arg(long, default_value_t = 8)]
+        bounces: u32,
         /// Feed the scripted DIS exercise (what `dis-send` sends) into the scene's DIS nodes up to `--time`,
         /// on a virtual clock: a reproducible still of a DIS scene without a network.
         #[arg(long)]
@@ -407,7 +416,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         #[cfg(feature = "window")]
-        Command::View { file, shader, screenshot, exit_after, common } => {
+        Command::View { file, shader, screenshot, exit_after, truth, common } => {
             x3d_render::viewer::run(x3d_render::viewer::ViewerOptions {
                 scene: file,
                 shader,
@@ -419,6 +428,7 @@ fn main() -> Result<()> {
                 load: common.load_options(),
                 screenshot,
                 exit_after,
+                truth,
             })
         }
         Command::Conform { dir, receipt, backend } => {
@@ -610,7 +620,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Render { file, output, viewpoint, sheet, time, truth, exercise, common } => {
+        Command::Render { file, output, viewpoint, sheet, time, truth, denoise, bounces, exercise, common } => {
             let t0 = Instant::now();
             let mut scene = x3d_scene::load_with(&file, &common.load_options())
                 .with_context(|| format!("loading {}", file.display()))?;
@@ -663,9 +673,15 @@ fn main() -> Result<()> {
                     bail!("truth mode needs compute shaders, which {} does not offer", gpu.describe());
                 }
                 let camera = x3d_render::headless::camera_for(&scene, viewpoint);
-                let headlight = shot.settings.headlight.unwrap_or(scene.headlight);
-                let exposure = shot.settings.exposure;
-                x3d_render::pathtrace::render(&gpu, &scene, &camera, shot.size, truth, exposure, headlight)?
+                let options = x3d_render::pathtrace::TruthOptions {
+                    spp: truth,
+                    exposure: shot.settings.exposure,
+                    headlight: shot.settings.headlight.unwrap_or(scene.headlight),
+                    tone_map: shot.settings.tone_map,
+                    denoise,
+                    bounces,
+                };
+                x3d_render::pathtrace::render(&gpu, &scene, &camera, shot.size, &options)?
             } else if sheet {
                 x3d_render::render_sheet(&gpu, &scene, &shot)?
             } else {

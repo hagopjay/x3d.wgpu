@@ -42,6 +42,8 @@ B      back-face culling   L  lines               P  points
 T      tone map (off · ACES · AgX)   G  bloom (glow)   O  sun shadows
 S      save screenshot     F5 reload              Esc quit
 N      navigation: examine · walk · fly (arrows move and turn, PgUp/PgDn fly up/down, drag to look)
+X      truth mode: the path tracer, live (samples pile up while the camera rests; X again rebuilds it)
+Z      truth mode denoiser on/off
 (a scene with a KeySensor or StringSensor gets every key but Esc)";
 
 /// A window key as an X3D KeySensor / StringSensor key.
@@ -96,6 +98,8 @@ pub struct ViewerOptions {
     /// For CI / screenshots: save a PNG here after `exit_after` frames and quit.
     pub screenshot: Option<PathBuf>,
     pub exit_after: Option<u32>,
+    /// Start in truth mode (the live path tracer).
+    pub truth: bool,
 }
 
 #[derive(Debug)]
@@ -190,6 +194,39 @@ struct State {
     shader_error: bool,
     /// Animation clock: seconds of scene time, and whether it's running.
     clock: Clock,
+    /// Truth mode (X): the path tracer instead of the rasterizer.
+    truth: Option<Truth>,
+    denoise: bool,
+}
+
+/// The live path tracer: the scene as it was when truth mode started, re-traced whenever the view changes.
+struct Truth {
+    tracer: crate::pathtrace::PathTracer,
+    blit: crate::pathtrace::Blit,
+    /// What the samples so far were taken with: a change starts over.
+    taken: Option<(glam::Mat4, crate::pathtrace::TruthOptions)>,
+    scene_headlight: bool,
+    /// Samples per frame, adapted to keep the window responsive.
+    per_frame: u32,
+    last: Instant,
+}
+
+/// Samples per pixel after which the live view stops tracing (the picture has converged).
+const TRUTH_MAX_SPP: u32 = 4096;
+
+impl Truth {
+    fn new(gpu: &Gpu, scene: &Scene, camera: &OrbitCamera, format: wgpu::TextureFormat, window: (u32, u32)) -> Self {
+        let size = crate::pathtrace::live_size(&gpu.device, window);
+        let tracer = crate::pathtrace::PathTracer::new(&gpu.device, &gpu.queue, scene, camera.eye(), size);
+        Self {
+            tracer,
+            blit: crate::pathtrace::Blit::new(&gpu.device, format),
+            taken: None,
+            scene_headlight: scene.headlight,
+            per_frame: 1,
+            last: Instant::now(),
+        }
+    }
 }
 
 /// 🦀 A tiny state machine: running from an instant, or paused at a time.
@@ -340,6 +377,8 @@ impl App {
         let camera = camera_for(&self.scene, None);
         let mode = self.scene.navigation.mode();
         let walker = (mode != Mode::Examine).then(|| Walker::new(camera.eye(), camera.forward(), mode));
+        let truth = (self.opts.truth && gpu.budget.gpu_cull)
+            .then(|| Truth::new(&gpu, &self.scene, &camera, format, (config.width, config.height)));
         Ok(State {
             window,
             surface,
@@ -355,6 +394,8 @@ impl App {
             last_cpu_ms: 0.0,
             shader_error,
             clock: Clock::Running { since: Instant::now(), offset: 0.0 },
+            truth,
+            denoise: true,
         })
     }
 
@@ -402,6 +443,10 @@ impl App {
                 if let Some(s) = &mut self.state {
                     scene.advance(s.clock.now());
                     s.renderer.set_scene(&scene);
+                    if s.truth.is_some() {
+                        let window = (s.config.width, s.config.height);
+                        s.truth = Some(Truth::new(&s.gpu, &scene, &s.camera, s.config.format, window));
+                    }
                     if path != self.opts.scene {
                         // A different file: start from its own viewpoint.
                         s.camera = camera_for(&scene, None);
@@ -487,6 +532,23 @@ impl App {
                 "l" => s.settings.show_lines = !s.settings.show_lines,
                 "p" => s.settings.show_points = !s.settings.show_points,
                 "f" => s.camera = OrbitCamera::framing(self.scene.bounds()),
+                "x" => {
+                    if s.truth.is_some() {
+                        s.truth = None;
+                        println!("truth mode off");
+                    } else if !s.gpu.budget.gpu_cull {
+                        println!("truth mode needs compute shaders, which {} does not offer", s.gpu.describe());
+                    } else {
+                        let window = (s.config.width, s.config.height);
+                        let t = Truth::new(&s.gpu, &self.scene, &s.camera, s.config.format, window);
+                        println!("truth mode: path tracing at {}×{}", t.tracer.size().0, t.tracer.size().1);
+                        s.truth = Some(t);
+                    }
+                }
+                "z" => {
+                    s.denoise = !s.denoise;
+                    println!("truth mode denoiser {}", if s.denoise { "on" } else { "off" });
+                }
                 "n" => {
                     // Examine, then walk, then fly, then examine again.
                     let next = match s.input.walker.map(|w| w.mode) {
@@ -551,6 +613,10 @@ fn load_shader(renderer: &mut Renderer, path: &Path) -> Result<(), ()> {
 
 /// Render the current view off-screen at window size and save it.
 fn screenshot(s: &mut State, path: &Path) -> Result<()> {
+    if let Some(t) = &s.truth {
+        crate::headless::read_texture(&s.gpu, &t.tracer.output)?.save(path)?;
+        return Ok(());
+    }
     let size = (s.config.width, s.config.height);
     let target = Offscreen::new(&s.gpu.device, size, s.config.format);
     s.renderer.render(&target.view, size, &s.camera, &s.settings);
@@ -559,6 +625,55 @@ fn screenshot(s: &mut State, path: &Path) -> Result<()> {
 }
 
 impl State {
+    /// One truth-mode frame: more samples (unless the picture has converged), denoised, scaled to the window.
+    fn draw_truth(&mut self, target: &wgpu::TextureView, window: (u32, u32)) {
+        let Some(t) = &mut self.truth else { return };
+        let gpu = &self.gpu;
+        t.tracer.resize(&gpu.device, crate::pathtrace::live_size(&gpu.device, window));
+        let size = t.tracer.size();
+        let options = crate::pathtrace::TruthOptions {
+            spp: 0,
+            exposure: self.settings.exposure,
+            headlight: self.settings.headlight.unwrap_or(t.scene_headlight),
+            tone_map: self.settings.tone_map,
+            denoise: self.denoise,
+            bounces: 8,
+        };
+        let view_proj = self.camera.projection(size.0 as f32 / size.1.max(1) as f32) * self.camera.view();
+        let taken = (view_proj, crate::pathtrace::TruthOptions { denoise: false, ..options });
+        if t.taken != Some(taken) {
+            t.tracer.reset();
+            t.taken = Some(taken);
+            t.per_frame = 1;
+        }
+        // Keep about 30 frames a second: more samples per frame while that holds, fewer when it doesn't.
+        let dt = t.last.elapsed().as_secs_f32();
+        t.last = Instant::now();
+        if dt < 0.025 {
+            t.per_frame = (t.per_frame + 1).min(crate::pathtrace::PARAM_SLOTS);
+        } else if dt > 0.05 {
+            t.per_frame = (t.per_frame / 2).max(1);
+        }
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let tracing = t.tracer.samples() < TRUTH_MAX_SPP;
+        if tracing {
+            for _ in 0..t.per_frame {
+                t.tracer.record(&gpu.queue, &mut encoder, &self.camera, &options);
+            }
+        } else {
+            // Converged: only redraw what is there (the exposure or the denoiser may have changed).
+            t.tracer.record_display(&gpu.queue, &mut encoder, &options);
+        }
+        if self.denoise {
+            t.tracer.denoise(&gpu.queue, &mut encoder, &options);
+        }
+        t.blit.draw(&gpu.device, &mut encoder, target, &t.tracer.output);
+        gpu.queue.submit([encoder.finish()]);
+        if tracing {
+            self.window.request_redraw();
+        }
+    }
+
     fn resize(&mut self, size: PhysicalSize<u32>) {
         if size.width == 0 || size.height == 0 {
             return; // minimised
@@ -587,6 +702,19 @@ impl State {
         };
         let view = frame.texture.create_view(&Default::default());
         let size = (self.config.width, self.config.height);
+        if self.truth.is_some() {
+            self.draw_truth(&view, size);
+            self.window.pre_present_notify();
+            self.gpu.queue.present(frame);
+            self.frames += 1;
+            if self.title_updated.elapsed() > Duration::from_millis(500) {
+                self.title_updated = Instant::now();
+                let t = self.truth.as_ref().map_or(0, |t| t.tracer.samples());
+                let d = if self.denoise { ", denoised" } else { "" };
+                self.window.set_title(&format!("x3d-view — {scene_name} — truth mode, {t} spp{d} — {stats_line}"));
+            }
+            return;
+        }
         let stats = self.renderer.render(&view, size, &self.camera, &self.settings);
         self.window.pre_present_notify();
         self.gpu.queue.present(frame);
