@@ -304,6 +304,25 @@ impl TextureTransform2D {
     }
 }
 
+/// A TextureTransform3D's fields: the same order as 2D, in (s, t, r).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextureTransform3D {
+    pub center: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
+    pub translation: Vec3,
+}
+
+impl TextureTransform3D {
+    pub fn matrix(&self) -> Mat4 {
+        Mat4::from_translation(-self.center)
+            * Mat4::from_scale(self.scale)
+            * Mat4::from_quat(self.rotation)
+            * Mat4::from_translation(self.center)
+            * Mat4::from_translation(self.translation)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The event graph
 // ---------------------------------------------------------------------------
@@ -492,6 +511,8 @@ pub enum Target {
     Switch(Vec<u32>),
     /// Indices into [`Scene::materials`] whose texture matrix this sets.
     TextureTransform { materials: Vec<u32>, fields: TextureTransform2D },
+    /// The same for a TextureTransform3D.
+    TextureTransform3D { materials: Vec<u32>, fields: TextureTransform3D },
     /// A ComposedShader: its fields by name, as indices into `Scene::shader_fields`.
     Shader(Vec<(String, u32)>),
     /// A MovieTexture: index into [`Scene::movies`] (its time fields; it sends `isActive`, `elapsedTime`, `duration`).
@@ -598,6 +619,9 @@ impl Animation {
                     Target::Switch(v) => Target::Switch(shift(v, offsets.switches)),
                     Target::TextureTransform { materials, fields } => {
                         Target::TextureTransform { materials: shift(materials, offsets.materials), fields: *fields }
+                    }
+                    Target::TextureTransform3D { materials, fields } => {
+                        Target::TextureTransform3D { materials: shift(materials, offsets.materials), fields: *fields }
                     }
                     Target::Shader(v) => {
                         Target::Shader(v.iter().map(|(n, i)| (n.clone(), i + offsets.shader_fields)).collect())
@@ -1327,6 +1351,23 @@ impl Scene {
                     "scale" => v.vec2().map(|x| fields.scale = x),
                     "center" => v.vec2().map(|x| fields.center = x),
                     "rotation" => v.float().map(|x| fields.rotation = x),
+                    _ => None,
+                };
+                if ok.is_some() {
+                    let m = fields.matrix();
+                    for &id in materials.iter() {
+                        self.materials[id as usize].texture_matrix = m;
+                    }
+                    self.sync_draw_materials(materials);
+                    changes.materials = true;
+                }
+            }
+            Target::TextureTransform3D { materials, fields } => {
+                let ok = match field {
+                    "translation" => v.vec3().map(|x| fields.translation = x),
+                    "scale" => v.vec3().map(|x| fields.scale = x),
+                    "center" => v.vec3().map(|x| fields.center = x),
+                    "rotation" => v.rotation().map(|x| fields.rotation = x),
                     _ => None,
                 };
                 if ok.is_some() {

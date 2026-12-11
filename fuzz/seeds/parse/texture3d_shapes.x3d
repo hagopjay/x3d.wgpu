@@ -1,0 +1,7 @@
+<X3D><Scene>
+<Shape><Appearance><Material/><ImageTexture3D DEF='D' url='"data:image/vnd-ms.dds;base64,RERTIHwAAAAPEIAAAgAAAAIAAAAIAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAABBAAAAAAAAACAAAAD/AAAAAP8AAAAA/wAAAAD/CBAAAAAAIAAAAAAAAAAAAAAAAAAACBAYICgwOEBIUFhgaHB4gIiQmKCosLjAyNDY4Ojw+A=="' repeatR='true'/><TextureTransform3D DEF='T' center='0.5 0.5 0.5'/></Appearance><Box/></Shape>
+<Shape><Appearance><ImageTexture3D USE='D'/></Appearance><IndexedFaceSet coordIndex='0 1 2 -1' texCoordIndex='0 1 2 -1'><Coordinate point='0 0 0 1 0 0 0 1 0'/><TextureCoordinate4D point='0 0 0 1 1 0 0 2 0 1 1 0'/></IndexedFaceSet></Shape>
+<Shape><Appearance><PixelTexture3D image='1 2 1 2 0x10 0x20 0x30 0x40'/></Appearance><Sphere/></Shape>
+<PositionInterpolator DEF='P' key='0 1' keyValue='0 0 0 0 0 1'/>
+<ROUTE fromNode='P' fromField='value_changed' toNode='T' toField='translation'/>
+</Scene></X3D>

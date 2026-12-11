@@ -233,6 +233,26 @@ pub struct Textures {
     pub reflection: Option<Reflection>,
     /// The cube map's MultiTexture stage was ADD (or a kin of it): its colour is added, not multiplied.
     pub reflect_add: bool,
+    /// A 3D texture (PixelTexture3D, ComposedTexture3D, ImageTexture3D) in Appearance.texture: it takes the
+    /// base slot's place, sampled at (s, t, r) after the texture matrix.
+    pub volume: Option<Volume3D>,
+}
+
+/// A 3D texture a surface shows, shared by every material that uses it (DEF/USE). Two are equal when they are
+/// the same upload: compared and hashed by pointer, not by voxels.
+#[derive(Debug, Clone)]
+pub struct Volume3D(pub Arc<crate::texture3d::Texture3D>);
+
+impl PartialEq for Volume3D {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Volume3D {}
+impl std::hash::Hash for Volume3D {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        Arc::as_ptr(&self.0).hash(h);
+    }
 }
 
 /// What a surface reflects.
@@ -290,6 +310,7 @@ impl Textures {
         emissive: None,
         reflection: None,
         reflect_add: false,
+        volume: None,
     };
 
     /// The slots in a fixed order (matches the renderer's bind group).
@@ -297,7 +318,7 @@ impl Textures {
         [&self.base, &self.normal, &self.metallic_roughness, &self.occlusion, &self.emissive].map(Option::as_ref)
     }
     pub fn is_empty(&self) -> bool {
-        self.slots().iter().all(Option::is_none) && self.reflection.is_none()
+        self.slots().iter().all(Option::is_none) && self.reflection.is_none() && self.volume.is_none()
     }
 }
 

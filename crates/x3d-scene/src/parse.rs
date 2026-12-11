@@ -259,7 +259,11 @@ fn default_container(name: &str) -> &'static str {
         "Coordinate" | "CoordinateDouble" | "GeoCoordinate" => "coord",
         "Color" | "ColorRGBA" => "color",
         "Normal" => "normal",
-        "TextureCoordinate" | "TextureCoordinateGenerator" | "MultiTextureCoordinate" => "texCoord",
+        "TextureCoordinate"
+        | "TextureCoordinate3D"
+        | "TextureCoordinate4D"
+        | "TextureCoordinateGenerator"
+        | "MultiTextureCoordinate" => "texCoord",
         "TextureTransform" => "textureTransform",
         "TextureProperties" => "textureProperties",
         "LineProperties" => "lineProperties",
@@ -326,6 +330,15 @@ fn inline_png(img: &image::RgbaImage, prefix: &str, repeat: bool) -> Option<Text
     })
 }
 
+/// The nodes that can give a geometry its texture coordinates.
+const TEXCOORD_NODES: &[&str] = &[
+    "TextureCoordinate",
+    "TextureCoordinate3D",
+    "TextureCoordinate4D",
+    "TextureCoordinateGenerator",
+    "MultiTextureCoordinate",
+];
+
 fn is_texture(name: &str) -> bool {
     name.ends_with("Texture") || name.ends_with("Texture3D") || name == "ImageTextureAtlas"
 }
@@ -377,6 +390,8 @@ struct Loader<'a, 'i> {
     generated_cubes: HashMap<roxmltree::NodeId, u32>,
     /// Each 3D texture node's index in `Scene::textures_3d` (DEF/USE share it).
     textures_3d: HashMap<NodeId, u32>,
+    /// The 3D textures shapes show, by `Scene::textures_3d` index: one shared copy each.
+    volumes_3d: HashMap<u32, crate::scene::Volume3D>,
     /// The ViewpointGroups we are inside: (description, displayed).
     viewpoint_groups: Vec<(String, bool)>,
     /// The Anchors we are inside ([`Scene::anchors`]), innermost last.
@@ -413,6 +428,7 @@ struct Loader<'a, 'i> {
     /// Label → its index in `Scene::labels` (S7).
     label_ids: HashMap<crate::scene::Label, u32>,
     texture_transforms: HashMap<NodeId, (Vec<u32>, TextureTransform2D)>,
+    texture_transforms_3d: HashMap<NodeId, (Vec<u32>, crate::runtime::TextureTransform3D)>,
     /// X3D node → its node in `Scene::animation`.
     anim_ids: HashMap<NodeId, u32>,
     /// ComposedShader node → index into `Scene::shaders`.
@@ -480,6 +496,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             clips: Vec::new(),
             generated_cubes: HashMap::new(),
             textures_3d: HashMap::new(),
+            volumes_3d: HashMap::new(),
             viewpoint_groups: Vec::new(),
             anchors: Vec::new(),
             layer: 0,
@@ -498,6 +515,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             material_ids: HashMap::new(),
             users: HashMap::new(),
             texture_transforms: HashMap::new(),
+            texture_transforms_3d: HashMap::new(),
             anim_ids: HashMap::new(),
             shader_ids: HashMap::new(),
             body_ids: HashMap::new(),
@@ -1115,6 +1133,15 @@ impl<'a, 'i> Loader<'a, 'i> {
             return Ok(());
         };
         let material_id = self.material_id(appearance, &mesh)?;
+        // A 3D texture with no texture coordinates of the geometry's own fills its bounding box (s along x,
+        // t along y, r along z). 2D defaults (a Box's faces, a Sphere's wrap) would only show the r = 0 slice.
+        let mesh = if self.scene.materials[material_id as usize].textures.volume.is_some()
+            && self.child(g, TEXCOORD_NODES)?.is_none()
+        {
+            Arc::new(geometry::box_texcoords(&mesh))
+        } else {
+            mesh
+        };
         let label = self.label(n, "Shape");
         // Text in a ScreenFontStyle: under a node that sizes it in pixels and turns it to the screen.
         let screen = match g.has_tag_name("Text").then(|| self.child(g, &["ScreenFontStyle"])).transpose()?.flatten() {
@@ -1735,9 +1762,7 @@ impl<'a, 'i> Loader<'a, 'i> {
     /// Texture coordinates for each point: explicit ones, or positions for
     /// `TextureCoordinateGenerator` (the texture matrix then projects them).
     fn texcoords(&mut self, g: Node<'a, 'i>, points: &[Vec3]) -> Result<Option<Vec<Vec3>>> {
-        const KINDS: &[&str] =
-            &["TextureCoordinate", "TextureCoordinate3D", "TextureCoordinateGenerator", "MultiTextureCoordinate"];
-        let Some(mut tc) = self.child(g, KINDS)? else {
+        let Some(mut tc) = self.child(g, TEXCOORD_NODES)? else {
             return Ok(None);
         };
         if tc.has_tag_name("MultiTextureCoordinate") {
@@ -1755,6 +1780,11 @@ impl<'a, 'i> Loader<'a, 'i> {
                 st.into_iter().map(|p| p.extend(0.0)).collect()
             }
             "TextureCoordinate3D" => tc.field_or("point", Vec::new())?,
+            // Homogeneous (s, t, r, q): divided through, as the texture lookup would.
+            "TextureCoordinate4D" => {
+                let p: Vec<Vec4> = tc.field_or("point", Vec::new())?;
+                p.into_iter().map(|p| if p.w.abs() > 1e-12 { p.truncate() / p.w } else { p.truncate() }).collect()
+            }
             "TextureCoordinateGenerator" => {
                 let mode = tc.attribute("mode").unwrap_or("SPHERE");
                 if mode != "COORD" {
@@ -2341,7 +2371,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             if let Some(m) = self.child(app, MATERIALS)? {
                 self.used_as(m, id);
             }
-            if let Some(mut t) = self.child(app, &["TextureTransform", "MultiTextureTransform"])? {
+            if let Some(mut t) =
+                self.child(app, &["TextureTransform", "TextureTransform3D", "MultiTextureTransform"])?
+            {
                 if t.has_tag_name("MultiTextureTransform") {
                     if let Some(first) = elements(t).next() {
                         t = self.resolve(first)?;
@@ -2355,6 +2387,15 @@ impl<'a, 'i> Loader<'a, 'i> {
                         translation: t.field_or("translation", Vec2::ZERO)?,
                     };
                     self.texture_transforms.entry(t.id()).or_insert_with(|| (Vec::new(), fields)).0.push(id);
+                }
+                if t.has_tag_name("TextureTransform3D") {
+                    let fields = crate::runtime::TextureTransform3D {
+                        center: t.field_or("center", Vec3::ZERO)?,
+                        rotation: t.field_or("rotation", Quat::IDENTITY)?,
+                        scale: t.field_or("scale", Vec3::ONE)?,
+                        translation: t.field_or("translation", Vec3::ZERO)?,
+                    };
+                    self.texture_transforms_3d.entry(t.id()).or_insert_with(|| (Vec::new(), fields)).0.push(id);
                 }
             }
         }
@@ -2384,18 +2425,22 @@ impl<'a, 'i> Loader<'a, 'i> {
                 && field == "texture"
                 && out.textures.base.is_none()
                 && out.textures.reflection.is_none()
+                && out.textures.volume.is_none()
             {
                 let c = self.resolve(c)?;
                 if is_cube_map(c.name()) {
                     out.textures.reflection = self.reflection(c)?;
+                } else if crate::texture3d::TEXTURE3D_NODES.contains(&c.name()) {
+                    out.textures.volume = self.volume_3d(c)?;
                 } else if c.has_tag_name("MultiTexture") {
                     let (base, reflection, add) = self.multi_texture(c)?;
                     (out.textures.base, out.textures.reflection, out.textures.reflect_add) = (base, reflection, add);
                 } else {
                     out.textures.base = self.texture(c)?;
                 }
-                let replaces =
-                    out.textures.base.is_some() || out.textures.reflection.is_some() && !out.textures.reflect_add;
+                let replaces = out.textures.base.is_some()
+                    || out.textures.volume.is_some()
+                    || out.textures.reflection.is_some() && !out.textures.reflect_add;
                 if replaces && m.is_some_and(|m| m.has_tag_name("Material")) {
                     out.diffuse = Vec3::ONE;
                 }
@@ -2840,6 +2885,16 @@ impl<'a, 'i> Loader<'a, 'i> {
 
     // --- 3D textures and volumes (texture3d.rs, volume.rs) -----------------------
 
+    /// A 3D texture on a surface (Appearance.texture): the texture, shared by everything that shows it.
+    fn volume_3d(&mut self, el: Node<'a, 'i>) -> Result<Option<crate::scene::Volume3D>> {
+        let Some(i) = self.texture3d(el)? else { return Ok(None) };
+        let shared = self
+            .volumes_3d
+            .entry(i)
+            .or_insert_with(|| crate::scene::Volume3D(Arc::new(self.scene.textures_3d[i as usize].clone())));
+        Ok(Some(shared.clone()))
+    }
+
     /// A PixelTexture3D, ComposedTexture3D or ImageTexture3D → its index in `Scene::textures_3d`.
     /// DEF/USE return the same index. `None` (with a report line) when it can't be read.
     fn texture3d(&mut self, el: Node<'a, 'i>) -> Result<Option<u32>> {
@@ -2937,8 +2992,11 @@ impl<'a, 'i> Loader<'a, 'i> {
                 tried.push(format!("{u} (no folder)"));
                 continue;
             };
+            if crate::dds::is_dds(&bytes) {
+                return crate::dds::from_dds(&bytes).map_err(|e| format!("{u}: {e}"));
+            }
             if !bytes.starts_with(b"NRRD") {
-                tried.push(format!("{u} (only NRRD is read, not DDS or DICOM)"));
+                tried.push(format!("{u} (only NRRD and DDS are read, not DICOM)"));
                 continue;
             }
             let (tex, notes) = crate::texture3d::from_nrrd(&bytes, dir.as_deref())?;
@@ -4479,6 +4537,10 @@ impl<'a, 'i> Loader<'a, 'i> {
                 "TextureTransform" => {
                     let (materials, fields) = self.texture_transforms.get(&n.id()).cloned()?;
                     AnimNode::Target(Target::TextureTransform { materials, fields })
+                }
+                "TextureTransform3D" => {
+                    let (materials, fields) = self.texture_transforms_3d.get(&n.id()).cloned()?;
+                    AnimNode::Target(Target::TextureTransform3D { materials, fields })
                 }
                 // Any other node drawn under a `visible` ROUTE (Group, Shape, …).
                 _ if self.visibility.contains_key(&n.id()) => {
