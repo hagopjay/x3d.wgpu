@@ -14,7 +14,7 @@
 //! then puts it back. No `RefCell`, no `unsafe`, no clones.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use glam::{Mat4, Quat, Vec2, Vec3};
 
@@ -142,6 +142,29 @@ impl std::fmt::Debug for EventCtx<'_> {
 }
 
 impl Value {
+    /// No NaN or infinity anywhere in it (an MF value is looked up in `pool`).
+    pub(crate) fn is_finite(self, pool: &Pool) -> bool {
+        match self {
+            Self::Bool(_) | Self::Int(_) | Self::Str(_) => true,
+            Self::Float(f) => f.is_finite(),
+            Self::Time(t) => t.is_finite(),
+            Self::Vec2(v) => v.is_finite(),
+            Self::Vec3(v) => v.is_finite(),
+            Self::Vec3d(v) => v.is_finite(),
+            Self::Vec4(v) => v.is_finite(),
+            Self::Rotation(q) => q.is_finite(),
+            Self::List(_) => match pool.get(self) {
+                Some(List::Float(v)) => v.iter().all(|x| x.is_finite()),
+                Some(List::Time(v)) => v.iter().all(|x| x.is_finite()),
+                Some(List::Vec2(v)) => v.iter().all(|x| x.is_finite()),
+                Some(List::Vec3(v)) => v.iter().all(|x| x.is_finite()),
+                Some(List::Vec4(v)) => v.iter().all(|x| x.is_finite()),
+                Some(List::Rotation(v)) => v.iter().all(|x| x.is_finite()),
+                Some(List::Bool(_) | List::Int(_) | List::Str(_)) | None => true,
+            },
+        }
+    }
+
     pub(crate) fn float(self) -> Option<f32> {
         match self {
             Self::Float(f) => Some(f),
@@ -621,6 +644,8 @@ pub struct Animation {
     pub user_binds: Vec<u32>,
     /// The Viewpoint that events bound in this cascade (the new top of the stack), for [`Changes::viewpoint`].
     pub rebound: Option<u32>,
+    /// (node, field) pairs that were sent a NaN or infinity, which was dropped (logged once each).
+    pub nonfinite: HashSet<(u32, String)>,
 }
 
 impl Animation {
@@ -1941,6 +1966,15 @@ fn deliver_plain(
         Some(AnimNode::Behaviour(b)) => {
             for (out, v) in receive(b, field, value, now, &mut anim.pool) {
                 queue.push_back((to, Cow::Borrowed(out), v));
+            }
+        }
+        // A NaN or infinity (a Script's 0/0, a follower fed one) would poison the node's world
+        // matrix, every bounding box above it and the camera framed from them. The event is
+        // dropped at the scene's edge, once per node and field in the log, and the node keeps
+        // its last good value.
+        Some(AnimNode::Target(_)) if !value.is_finite(&anim.pool) => {
+            if anim.nonfinite.insert((to, field.to_owned())) {
+                log::warn!("dropped a non-finite value sent to {} of node {to}", field);
             }
         }
         Some(AnimNode::Target(t)) => {
