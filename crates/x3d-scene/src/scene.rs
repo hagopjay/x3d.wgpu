@@ -570,6 +570,10 @@ pub struct Material {
     pub fill: Option<FillStyle>,
     /// TwoSidedMaterial: what back faces are lit with (used when `separate` is set).
     pub back: Option<BackMaterial>,
+    /// X3D 4 `Appearance.alphaMode`: how the final alpha is used.
+    pub alpha_mode: AlphaMode,
+    /// X3D 4 `Appearance.alphaCutoff` (MASK: below it the fragment is not drawn).
+    pub alpha_cutoff: f32,
 }
 
 /// X3D `TwoSidedMaterial`'s back fields (19775-1 12.4.9). With `separate` (`separateBackColor`), faces seen
@@ -662,6 +666,8 @@ impl Default for Material {
             point: None,
             fill: None,
             back: None,
+            alpha_mode: AlphaMode::Auto,
+            alpha_cutoff: 0.5,
         }
     }
 }
@@ -684,10 +690,48 @@ impl Material {
         point: None,
         fill: None,
         back: None,
+        alpha_mode: AlphaMode::Auto,
+        alpha_cutoff: 0.5,
     };
 
     pub fn is_transparent(&self) -> bool {
         self.transparency > 0.0 || self.back.is_some_and(|b| b.separate && b.transparency > 0.0)
+    }
+
+    /// Is this drawn blended (sorted, after the opaque shapes), given whether its texture, vertex
+    /// colours or the like carry alpha? X3D 4 `Appearance.alphaMode` decides; AUTO looks.
+    pub fn blends(&self, has_alpha: bool) -> bool {
+        match self.alpha_mode {
+            AlphaMode::Auto => self.is_transparent() || has_alpha,
+            AlphaMode::Opaque | AlphaMode::Mask => false,
+            AlphaMode::Blend => true,
+        }
+    }
+}
+
+/// X3D 4 `Appearance.alphaMode` (the glTF alpha modes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlphaMode {
+    /// Blend when the material's transparency, a texture or vertex colours have alpha (X3D 3).
+    #[default]
+    Auto,
+    /// Alpha is ignored: fully opaque.
+    Opaque,
+    /// Alpha test: drawn opaque where alpha ≥ `alphaCutoff`, not at all elsewhere.
+    Mask,
+    /// Always blended, even with no alpha anywhere.
+    Blend,
+}
+
+impl AlphaMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.trim().trim_matches('"') {
+            "AUTO" => Self::Auto,
+            "OPAQUE" => Self::Opaque,
+            "MASK" => Self::Mask,
+            "BLEND" => Self::Blend,
+            _ => return None,
+        })
     }
 }
 
@@ -722,6 +766,8 @@ pub struct Draw {
     pub sensors: Arc<[crate::pointer::SensorRef]>,
     /// The LocalFog it is inside ([`Scene::local_fogs`]): it replaces the scene's Fog here.
     pub fog: Option<u32>,
+    /// X3D 4 `Shape.castShadow` (default TRUE): FALSE keeps it out of every shadow map.
+    pub cast_shadow: bool,
 }
 
 /// A named thing a viewer can see (S7 perception): the nearest DEF above (or on) the Shape or
@@ -792,6 +838,9 @@ pub struct LodTag {
     /// X3D `range`: level *i* is used while the distance is below `range[i]`
     /// (and at or above `range[i − 1]`); past the last range, the last level.
     pub range: Arc<[f32]>,
+    /// How many levels (child nodes) the LOD has. Past the last range a LOD with fewer
+    /// children than `range.len() + 1` keeps showing its last child, as X3D's LOD rule says.
+    pub levels: u32,
 }
 
 impl LodTag {
@@ -807,9 +856,22 @@ impl LodTag {
         range.iter().take_while(|&&r| d >= r).count() as u32
     }
 
+    /// The level an LOD with `levels` children and this `range` shows at distance `d`: like
+    /// [`LodTag::level_at`], but never past the last child.
+    ///
+    /// ```
+    /// use x3d_scene::scene::LodTag;
+    /// // Two children, three ranges: far away still shows the second child.
+    /// assert_eq!(LodTag::shown_at(&[10.0, 50.0, 100.0], 2, 900.0), 1);
+    /// assert_eq!(LodTag::shown_at(&[10.0, 50.0], 3, 900.0), 2);
+    /// ```
+    pub fn shown_at(range: &[f32], levels: u32, d: f32) -> u32 {
+        Self::level_at(range, d).min(levels.saturating_sub(1))
+    }
+
     /// Is this tag's level the one picked for a camera at `eye`?
     pub fn active(&self, eye: Vec3) -> bool {
-        Self::level_at(&self.range, eye.distance(self.center)) == self.level
+        Self::shown_at(&self.range, self.levels, eye.distance(self.center)) == self.level
     }
 }
 

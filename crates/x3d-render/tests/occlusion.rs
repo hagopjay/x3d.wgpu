@@ -117,3 +117,15 @@ fn uncovered_boxes_appear_on_the_first_frame() {
     assert!(vb.unwrap() > (1 + FRONT) as u32 + 20, "the boxes are visible from above");
     assert!(a == b, "the first frame from above equals the frustum-culled one");
 }
+
+/// Runs last under `--test-threads=1` (libtest sorts by name): no wgpu validation error escaped an
+/// error scope in this binary. wgpu only logs those, and a rejected command draws nothing.
+#[test]
+fn zz_wgpu_validation_stayed_clean() {
+    let n = x3d_render::gpu::uncaptured_errors();
+    assert!(
+        n == 0,
+        "{n} uncaptured wgpu validation error(s): {}",
+        x3d_render::gpu::last_uncaptured_errors().join(" | ")
+    );
+}

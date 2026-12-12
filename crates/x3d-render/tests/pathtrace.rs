@@ -336,3 +336,15 @@ fn fog_fades_surfaces_as_the_rasterizer_does() {
         assert!(d < 3.0, "{kind}: mean |Δ| {d}");
     }
 }
+
+/// Runs last under `--test-threads=1` (libtest sorts by name): no wgpu validation error escaped an
+/// error scope in this binary. wgpu only logs those, and a rejected command draws nothing.
+#[test]
+fn zz_wgpu_validation_stayed_clean() {
+    let n = x3d_render::gpu::uncaptured_errors();
+    assert!(
+        n == 0,
+        "{n} uncaptured wgpu validation error(s): {}",
+        x3d_render::gpu::last_uncaptured_errors().join(" | ")
+    );
+}

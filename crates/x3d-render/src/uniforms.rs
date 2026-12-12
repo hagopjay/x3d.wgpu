@@ -291,7 +291,16 @@ impl DrawUniform {
             emissive: material.emissive.extend(material.ambient_intensity).into(),
             specular,
             pbr,
-            flags: [u32::from(material.unlit), u32::from(vertex_colors), kind, textures],
+            // x: bit 0 unlit; bits 8–9 the alpha mode (0 AUTO, 1 OPAQUE, 2 MASK, 3 BLEND); bits 16–23
+            // alphaCutoff × 255.
+            flags: [
+                u32::from(material.unlit)
+                    | (material.alpha_mode as u32) << 8
+                    | ((material.alpha_cutoff.clamp(0.0, 1.0) * 255.0).round() as u32) << 16,
+                u32::from(vertex_colors),
+                kind,
+                textures,
+            ],
             light_mask: [light_mask, 0, 0, fill_bits],
             line,
             khr,

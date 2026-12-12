@@ -55,3 +55,15 @@ fn shadows_change_the_picture_and_a_no_op_does_not() {
     let frames = trace["traceEvents"].as_array().unwrap().iter().filter(|e| e["name"] == "frame").count();
     assert_eq!(frames, 2 * 2 * 6, "one slice per frame, per side, per case");
 }
+
+/// Runs last under `--test-threads=1` (libtest sorts by name): no wgpu validation error escaped an
+/// error scope in this binary. wgpu only logs those, and a rejected command draws nothing.
+#[test]
+fn zz_wgpu_validation_stayed_clean() {
+    let n = x3d_render::gpu::uncaptured_errors();
+    assert!(
+        n == 0,
+        "{n} uncaptured wgpu validation error(s): {}",
+        x3d_render::gpu::last_uncaptured_errors().join(" | ")
+    );
+}

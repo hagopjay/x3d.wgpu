@@ -35,11 +35,12 @@ use crate::renderer::{ColorMode, RenderSettings, Renderer, ToneMap};
 pub const HELP: &str = "\
 mouse  left-drag orbit · right/middle-drag pan · wheel zoom · drop a .x3d file to open it
 1-7    view: lit · normals · depth · base colour · lighting only · facing (green front / red back) · uv
+V      next view (cycles 1-7 and the debug views)
 Tab    next Viewpoint      F  frame everything    R  reset to the first Viewpoint
 W      wireframe           H  headlight on/off    C  colour mode (display ↔ linear)
 B      back-face culling   L  lines               P  points
 + / -  exposure             [ / ]  thinner/thicker lines and points    Space  pause/run animation
-T      tone map (off · ACES · AgX)   G  bloom (glow)   O  sun shadows
+T      tone map (off · ACES · AgX)   G  bloom (glow)   O  sun shadows   I  order-independent transparency
 S      save screenshot     F5 reload              Esc quit
 N      navigation: examine · walk · fly (arrows move and turn, PgUp/PgDn fly up/down, drag to look)
 X      truth mode: the path tracer, live (samples pile up while the camera rests; X again rebuilds it)
@@ -215,17 +216,27 @@ struct Truth {
 const TRUTH_MAX_SPP: u32 = 4096;
 
 impl Truth {
-    fn new(gpu: &Gpu, scene: &Scene, camera: &OrbitCamera, format: wgpu::TextureFormat, window: (u32, u32)) -> Self {
+    /// `Err` says why this scene cannot be traced on this GPU (it does not fit, or there is no compute).
+    fn new(
+        gpu: &Gpu,
+        scene: &Scene,
+        camera: &OrbitCamera,
+        format: wgpu::TextureFormat,
+        window: (u32, u32),
+    ) -> Result<Self, String> {
+        if !gpu.budget.gpu_cull {
+            return Err(format!("truth mode needs compute shaders, which {} does not offer", gpu.describe()));
+        }
         let size = crate::pathtrace::live_size(&gpu.device, window);
-        let tracer = crate::pathtrace::PathTracer::new(&gpu.device, &gpu.queue, scene, camera.eye(), size);
-        Self {
+        let tracer = crate::pathtrace::PathTracer::new(&gpu.device, &gpu.queue, scene, camera.eye(), size)?;
+        Ok(Self {
             tracer,
             blit: crate::pathtrace::Blit::new(&gpu.device, format),
             taken: None,
             scene_headlight: scene.headlight,
             per_frame: 1,
             last: Instant::now(),
-        }
+        })
     }
 }
 
@@ -377,8 +388,13 @@ impl App {
         let camera = camera_for(&self.scene, None);
         let mode = self.scene.navigation.mode();
         let walker = (mode != Mode::Examine).then(|| Walker::new(camera.eye(), camera.forward(), mode));
-        let truth = (self.opts.truth && gpu.budget.gpu_cull)
-            .then(|| Truth::new(&gpu, &self.scene, &camera, format, (config.width, config.height)));
+        let truth = if self.opts.truth {
+            Truth::new(&gpu, &self.scene, &camera, format, (config.width, config.height))
+                .map_err(|why| eprintln!("--truth ignored: {why}"))
+                .ok()
+        } else {
+            None
+        };
         Ok(State {
             window,
             surface,
@@ -445,7 +461,9 @@ impl App {
                     s.renderer.set_scene(&scene);
                     if s.truth.is_some() {
                         let window = (s.config.width, s.config.height);
-                        s.truth = Some(Truth::new(&s.gpu, &scene, &s.camera, s.config.format, window));
+                        s.truth = Truth::new(&s.gpu, &scene, &s.camera, s.config.format, window)
+                            .map_err(|why| eprintln!("truth mode off: {why}"))
+                            .ok();
                     }
                     if path != self.opts.scene {
                         // A different file: start from its own viewpoint.
@@ -536,13 +554,15 @@ impl App {
                     if s.truth.is_some() {
                         s.truth = None;
                         println!("truth mode off");
-                    } else if !s.gpu.budget.gpu_cull {
-                        println!("truth mode needs compute shaders, which {} does not offer", s.gpu.describe());
                     } else {
                         let window = (s.config.width, s.config.height);
-                        let t = Truth::new(&s.gpu, &self.scene, &s.camera, s.config.format, window);
-                        println!("truth mode: path tracing at {}×{}", t.tracer.size().0, t.tracer.size().1);
-                        s.truth = Some(t);
+                        match Truth::new(&s.gpu, &self.scene, &s.camera, s.config.format, window) {
+                            Ok(t) => {
+                                println!("truth mode: path tracing at {}×{}", t.tracer.size().0, t.tracer.size().1);
+                                s.truth = Some(t);
+                            }
+                            Err(why) => println!("{why}"),
+                        }
                     }
                 }
                 "z" => {
@@ -1035,5 +1055,35 @@ impl ApplicationHandler<UserEvent> for App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod help_tests {
+    /// Every letter key the window handles is in [`super::HELP`] (the README's key table is checked
+    /// against HELP by `tests/readme_keys.rs`).
+    #[test]
+    fn every_handled_key_is_in_the_help() {
+        let src = include_str!("viewer.rs");
+        let handled: Vec<char> = src
+            .lines()
+            .filter_map(|l| {
+                let l = l.trim_start();
+                let b = l.as_bytes();
+                (b.len() > 6 && b[0] == b'"' && b[2] == b'"' && l[3..].starts_with(" =>") && b[1].is_ascii_lowercase())
+                    .then(|| char::from(b[1]))
+            })
+            .collect();
+        assert!(handled.len() > 15, "found the key arms: {handled:?}");
+        // A key in HELP is a lone capital letter ("W      wireframe", "F  frame everything").
+        let help_keys: Vec<char> = super::HELP
+            .split_whitespace()
+            .filter_map(|w| match w.as_bytes() {
+                [k] if k.is_ascii_uppercase() => Some(char::from(k.to_ascii_lowercase())),
+                _ => None,
+            })
+            .collect();
+        let missing: Vec<char> = handled.iter().copied().filter(|k| !help_keys.contains(k)).collect();
+        assert!(missing.is_empty(), "keys handled but not in HELP: {missing:?}");
     }
 }

@@ -341,6 +341,8 @@ struct DrawItem {
     /// Its X3D layer (0 outside a LayerSet).
     layer: u32,
     transparent: bool,
+    /// X3D `Shape.castShadow`.
+    cast_shadow: bool,
     center: Vec3,
     /// Bounding-sphere radius (world), for frustum culling.
     radius: f32,
@@ -501,6 +503,8 @@ pub struct Renderer {
     shader_sources: Vec<ShaderSource>,
     shader_fields: Vec<Value>,
     lights: Vec<Light>,
+    /// `lights[k]` is `scene.lights[light_order[k]]`: see [`light_order`].
+    light_order: Vec<usize>,
     /// Bloom + tone mapping, created the first time HDR is switched on.
     post: Option<Post>,
     /// TAA and GTAO (HDR path, needs compute).
@@ -727,6 +731,7 @@ impl Renderer {
             shader_sources: Vec::new(),
             shader_fields: Vec::new(),
             lights: Vec::new(),
+            light_order: Vec::new(),
             background: Background::default(),
             sky: None,
             scene_headlight: true,
@@ -782,6 +787,7 @@ impl Renderer {
     /// Upload a scene: vertex/index buffers for each unique mesh, and one
     /// big uniform buffer holding every draw's matrices and material.
     pub fn set_scene(&mut self, scene: &Scene) {
+        self.light_order = light_order(&scene.lights, MAX_LIGHTS);
         if let Some(t) = &mut self.temporal {
             t.reset();
         }
@@ -854,10 +860,11 @@ impl Renderer {
                 self.materials.len() - 1
             });
             // 🦀 `fold` builds the bit mask: bit i = scene light i reaches this draw.
-            let light_mask = scene.lights.iter().take(32).enumerate().fold(0u32, |mask, (i, l)| {
-                // A light lights its own layer only.
-                if l.layer == draw.layer && l.reaches(&draw.scopes) { mask | 1 << i } else { mask }
-            });
+            let light_mask =
+                self.light_order.iter().map(|&i| &scene.lights[i]).take(32).enumerate().fold(0u32, |mask, (i, l)| {
+                    // A light lights its own layer only.
+                    if l.layer == draw.layer && l.reaches(&draw.scopes) { mask | 1 << i } else { mask }
+                });
             let clip_mask = draw
                 .clips
                 .iter()
@@ -924,6 +931,7 @@ impl Renderer {
                 generated,
                 layer: draw.layer,
                 transparent: false,
+                cast_shadow: draw.cast_shadow,
                 center: Vec3::ZERO,
                 radius: 0.0,
                 index: self.draws.len(),
@@ -1032,7 +1040,7 @@ impl Renderer {
             program.reserve(&self.device, *n as usize);
         }
 
-        self.lights.clone_from(&scene.lights);
+        self.lights = self.light_order.iter().map(|&i| scene.lights[i]).collect();
         self.switches.clone_from(&scene.switches);
         self.background = scene.background.clone();
         self.sky = (!self.background.is_plain()).then(|| {
@@ -1084,7 +1092,10 @@ impl Renderer {
             self.projectors.set_worlds(scene);
         }
         if changes.lights {
-            self.lights.clone_from(&scene.lights);
+            if self.light_order.len() != scene.lights.len() {
+                self.light_order = light_order(&scene.lights, MAX_LIGHTS);
+            }
+            self.lights = self.light_order.iter().map(|&i| scene.lights[i]).collect();
         }
         if changes.switches {
             self.switches.clone_from(&scene.switches);
@@ -1190,7 +1201,7 @@ impl Renderer {
             bytes[at..at + size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&uniform));
             // X_ITE's rule: blended if the material is transparent, the base
             // texture has alpha, or the colours come from a ColorRGBA node.
-            item.transparent = draw.material.is_transparent() || item.texture_alpha || draw.mesh.rgba_colors;
+            item.transparent = draw.material.blends(item.texture_alpha || draw.mesh.rgba_colors);
             let bounds = draw.world_bounds();
             item.center = bounds.center();
             item.radius = if bounds.is_empty() { 0.0 } else { bounds.size().length() * 0.5 };
@@ -1608,7 +1619,7 @@ impl Renderer {
                 .draws
                 .iter()
                 .filter(selected)
-                .filter(|d| !d.transparent && d.layer == 0 && !encloses(d))
+                .filter(|d| d.cast_shadow && !d.transparent && d.layer == 0 && !encloses(d))
                 .map(|d| (d.offset, d.first, d.mesh))
                 .collect();
             c.sort_unstable();
@@ -2512,6 +2523,22 @@ fn primitive(key: &PipelineKey) -> Primitive {
 }
 
 /// Index of a LOD tag list in `lods` (0 = empty), adding it if new.
+/// The order the renderer keeps a scene's lights in. The frame uniform has `slots` places; past
+/// them only global point and spot lights that are on have somewhere to go (the light clusters).
+/// So when there are too many, the lights nothing else can carry (directional, scoped, in another
+/// layer, or casting shadows) take the uniform's places first, each group in scene order. A scene
+/// that fits keeps its own order.
+fn light_order(lights: &[Light], slots: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..lights.len()).collect();
+    if lights.len() >= slots {
+        let needs_slot = |l: &Light| {
+            matches!(l.kind, x3d_scene::LightKind::Directional { .. }) || l.scope.is_some() || l.layer != 0 || l.shadows
+        };
+        order.sort_by_key(|&i| !needs_slot(&lights[i]));
+    }
+    order
+}
+
 fn intern_lod(lods: &mut Vec<Arc<[LodTag]>>, tags: &Arc<[LodTag]>) -> usize {
     if tags.is_empty() {
         return 0;

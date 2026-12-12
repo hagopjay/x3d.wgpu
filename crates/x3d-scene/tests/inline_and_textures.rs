@@ -242,3 +242,47 @@ fn data_urls_and_environment_lights_load_without_a_folder() {
     assert!(env.specular.is_none(), "the renderer falls back to the diffuse cube");
     assert!(s.report.is_lossless(), "{}", s.report);
 }
+
+#[test]
+fn an_lod_with_fewer_children_than_ranges_repeats_its_last_child() {
+    // X3D: past the last range the last level shows. Two children, three ranges, and a ROUTE
+    // inside the LOD that is not a level.
+    let s = x3d_scene::parse_str(
+        "<X3D><Scene><TimeSensor DEF='T'/><LOD range='10 50 100'>
+           <Shape><Sphere/></Shape>
+           <ROUTE fromNode='T' fromField='fraction_changed' toNode='T' toField='set_startTime'/>
+           <Shape><Box/></Shape>
+         </LOD></Scene></X3D>",
+    )
+    .unwrap();
+    assert_eq!(s.draws.len(), 2);
+    let far = Vec3::new(0.0, 0.0, 900.0);
+    let near = Vec3::new(0.0, 0.0, 5.0);
+    let levels: Vec<u32> = s.draws.iter().map(|d| d.lod[0].level).collect();
+    assert_eq!(levels, [0, 1], "the ROUTE is not a level");
+    assert!(s.draws[1].lod[0].active(far), "far away, the last child (the box) is still drawn");
+    assert!(!s.draws[0].lod[0].active(far));
+    assert!(s.draws[0].lod[0].active(near) && !s.draws[1].lod[0].active(near));
+    assert!(s.draws[1].lod[0].active(Vec3::new(0.0, 0.0, 60.0)), "between the 2nd and 3rd range");
+}
+
+#[test]
+fn appearance_alpha_mode_and_cutoff_are_read() {
+    use x3d_scene::AlphaMode;
+    let s = x3d_scene::parse_str(
+        "<X3D><Scene>
+           <Shape><Appearance alphaMode='MASK' alphaCutoff='0.25'><Material/></Appearance><Box/></Shape>
+           <Shape><Appearance alphaMode='OPAQUE'><Material transparency='0.5'/></Appearance><Box/></Shape>
+           <Shape><Appearance alphaMode='BLEND'><Material/></Appearance><Box/></Shape>
+           <Shape><Appearance><Material transparency='0.5'/></Appearance><Box/></Shape>
+         </Scene></X3D>",
+    )
+    .unwrap();
+    let m: Vec<_> = s.draws.iter().map(|d| (d.material.alpha_mode, d.material.alpha_cutoff)).collect();
+    assert_eq!(m[0], (AlphaMode::Mask, 0.25));
+    assert_eq!(m[1].0, AlphaMode::Opaque);
+    assert_eq!(m[2].0, AlphaMode::Blend);
+    assert_eq!(m[3], (AlphaMode::Auto, 0.5));
+    let blends: Vec<bool> = s.draws.iter().map(|d| d.material.blends(false)).collect();
+    assert_eq!(blends, [false, false, true, true]);
+}

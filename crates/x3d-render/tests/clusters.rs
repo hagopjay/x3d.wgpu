@@ -87,6 +87,23 @@ fn every_one_of_64_lights_is_drawn() {
 }
 
 #[test]
+fn a_directional_light_after_64_point_lights_still_lights_the_floor() {
+    let Some(gpu) = gpu() else { return };
+    // The 64-light floor, plus a red sun written last. Only global point and spot lights fit the
+    // clusters, so the sun must get one of the 16 uniform places, ahead of point lights that can go
+    // elsewhere. (In scene order it was light 65 and was dropped: the floor between pools stayed black.)
+    let xml = scene(0..N * N, CLASSIC)
+        .replace("</Scene>", "  <DirectionalLight direction='0 -1 0' color='1 0 0' intensity='0.8'/>\n</Scene>");
+    let img = render(&gpu, &xml);
+    let between = img.get_pixel(160, 160).0;
+    eprintln!("floor between pools: {between:?}");
+    assert!(between[0] > 100 && between[1] < 40 && between[2] < 40, "the red sun lights the floor: {between:?}");
+    // And the point lights still all land (now through the clusters).
+    let dark: Vec<usize> = (0..N * N).filter(|&k| brightness(&img, pixel_of(k, 320)) < 150).collect();
+    assert!(dark.is_empty(), "pools without light: {dark:?}");
+}
+
+#[test]
 fn clustered_lights_match_the_uniform_path() {
     let Some(gpu) = gpu() else { return };
     for (name, material) in [("classic", CLASSIC), ("physical", PHYSICAL)] {
@@ -110,4 +127,16 @@ fn clustered_lights_match_the_uniform_path() {
         assert!(rmse < 0.5, "{name}: RMSE {rmse}");
         assert!(worst <= 3, "{name}: worst pixel off by {worst}");
     }
+}
+
+/// Runs last under `--test-threads=1` (libtest sorts by name): no wgpu validation error escaped an
+/// error scope in this binary. wgpu only logs those, and a rejected command draws nothing.
+#[test]
+fn zz_wgpu_validation_stayed_clean() {
+    let n = x3d_render::gpu::uncaptured_errors();
+    assert!(
+        n == 0,
+        "{n} uncaptured wgpu validation error(s): {}",
+        x3d_render::gpu::last_uncaptured_errors().join(" | ")
+    );
 }

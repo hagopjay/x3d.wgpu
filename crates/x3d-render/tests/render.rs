@@ -384,6 +384,35 @@ fn the_sun_casts_a_shadow_when_asked() {
     assert!(shade(&shadowed) < 30, "the slab's shadow: {}", shade(&shadowed));
 }
 
+#[test]
+fn a_shape_with_cast_shadow_false_throws_no_shadow() {
+    let Some(gpu) = gpu() else { return };
+    // The sun stage above, but the slab says castShadow='false' (X3D 4 Shape): it is still drawn,
+    // and the floor under its would-be shadow stays lit.
+    let stage = |cast: &str| {
+        scene(&format!(
+            "<NavigationInfo headlight='false'/>
+             <Viewpoint position='0 6 0' orientation='1 0 0 -1.5708'/>
+             <DirectionalLight direction='1 -1 0' ambientIntensity='0'/>
+             <Shape><Appearance><Material diffuseColor='1 1 1'/></Appearance>
+               <IndexedFaceSet coordIndex='0 1 2 3 -1' solid='false'>
+                 <Coordinate point='-3 0 -3, -3 0 3, 3 0 3, 3 0 -3'/></IndexedFaceSet></Shape>
+             <Transform translation='0 1 0'><Shape castShadow='{cast}'><Appearance><Material diffuseColor='1 0 0'/></Appearance>
+               <Box size='1 0.2 1'/></Shape></Transform>"
+        ))
+    };
+    let render = |s: &x3d_scene::Scene| {
+        let settings = RenderSettings { shadows: true, ..Default::default() };
+        render_scene(&gpu, s, &Shot { size: (64, 64), msaa: 1, settings, viewpoint: Some(1) }).unwrap()
+    };
+    let (casting, not) = (render(&stage("true")), render(&stage("false")));
+    let (open, shade) = (|img: &RgbaImage| img.get_pixel(12, 32).0[0], |img: &RgbaImage| img.get_pixel(45, 32).0[0]);
+    assert!(shade(&casting) < 30, "castShadow='true' (the default) still casts: {}", shade(&casting));
+    assert_eq!(shade(&not), open(&not), "castShadow='false': no shadow on the floor");
+    let slab = not.get_pixel(32, 32).0;
+    assert!(slab[0] > 100 && slab[1] < 40, "the slab itself is still drawn: {slab:?}");
+}
+
 /// A floor, a slab over it, a camera straight down; `light` is spliced in.
 fn shadow_stage(light: &str) -> x3d_scene::Scene {
     scene(&format!(
@@ -601,8 +630,13 @@ fn an_uncaptured_validation_error_is_logged_not_fatal() {
     });
     let mut enc = gpu.device.create_command_encoder(&Default::default());
     enc.copy_buffer_to_buffer(&a, 0, &b, 0, 64);
+    let before = x3d_render::gpu::uncaptured_errors_raised();
     gpu.queue.submit([enc.finish()]);
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    // Counted (so a suite fails on it) and then taken off the count, because it was on purpose:
+    let raised = x3d_render::gpu::uncaptured_errors_raised() - before;
+    assert!(raised >= 1, "the bad copy was not reported");
+    x3d_render::gpu::forgive_uncaptured_errors(raised);
     // Still alive and usable:
     let s = scene("<Shape><Appearance><UnlitMaterial emissiveColor='0 1 0'/></Appearance><Box size='3 3 3'/></Shape>");
     let img = render_scene(&gpu, &s, &shot(RenderSettings::default())).unwrap();
@@ -616,4 +650,30 @@ fn zz_vulkan_validation_stayed_clean() {
     if gpu().is_some() {
         x3d_render::validation::assert_clean("render tests");
     }
+}
+
+#[test]
+fn appearance_alpha_mode_opaque_mask_and_blend() {
+    let Some(gpu) = gpu() else { return };
+    // A red square that is 60% transparent (alpha 0.4) in front of a green wall, both unlit.
+    let shot_of = |appearance_attrs: &str, transparency: f32| {
+        let s = scene(&format!(
+            "<NavigationInfo headlight='false'/>
+             <Transform translation='0 0 -1'><Shape><Appearance><UnlitMaterial emissiveColor='0 1 0'/></Appearance>
+               <Box size='6 6 0.1'/></Shape></Transform>
+             <Shape><Appearance {appearance_attrs}><UnlitMaterial emissiveColor='1 0 0' transparency='{transparency}'/></Appearance>
+               <Box size='1.5 1.5 0.1'/></Shape>"
+        ));
+        center(&render_scene(&gpu, &s, &shot(RenderSettings::default())).unwrap())
+    };
+    let auto = shot_of("", 0.6);
+    assert!(auto[0] > 60 && auto[1] > 60, "AUTO blends red over green: {auto:?}");
+    let opaque = shot_of("alphaMode='OPAQUE'", 0.6);
+    assert!(close(opaque, [255, 0, 0, 255], 2), "OPAQUE ignores alpha: {opaque:?}");
+    let cut = shot_of("alphaMode='MASK' alphaCutoff='0.5'", 0.6);
+    assert!(close(cut, [0, 255, 0, 255], 2), "MASK, alpha 0.4 < 0.5: not drawn, the wall shows: {cut:?}");
+    let kept = shot_of("alphaMode='MASK' alphaCutoff='0.3'", 0.6);
+    assert!(close(kept, [255, 0, 0, 255], 2), "MASK, alpha 0.4 ≥ 0.3: drawn opaque: {kept:?}");
+    let blend = shot_of("alphaMode='BLEND'", 0.0);
+    assert!(close(blend, [255, 0, 0, 255], 2), "BLEND with alpha 1 still covers: {blend:?}");
 }

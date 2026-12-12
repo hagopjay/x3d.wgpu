@@ -68,9 +68,11 @@ warnings:
 
 | Command | Does |
 |---|---|
-| `view FILE [--shader scene.wgsl]` | Window. Edits to the `.x3d` **and** the shader hot-reload on save; a broken shader is rejected (with naga's line-numbered error) and the last good one keeps running. Drop another `.x3d` on the window to open it. |
-| `render FILE -o out.png [--sheet] [--time 8] [--viewpoint 2] [--exercise]` | Headless PNG. `--time` runs the animation to that second first. `--sheet` renders the debug views in a grid. `--exercise` feeds the scripted DIS exercise into the scene's DIS nodes up to `--time` on a virtual clock (a reproducible still without a network). |
+| `view FILE [--shader scene.wgsl] [--truth] [--screenshot out.png --exit-after N]` | Window. Edits to the `.x3d` **and** the shader hot-reload on save; a broken shader is rejected (with naga's line-numbered error) and the last good one keeps running. Drop another `.x3d` on the window to open it. `--truth` starts in the live path tracer (X toggles it; it says why when this GPU or scene can't). `--screenshot` saves a PNG after `--exit-after` frames and quits, for scripts. |
+| `render FILE -o out.png [--sheet] [--time 8] [--viewpoint 2] [--exercise] [--truth SPP [--denoise] [--bounces 8]]` | Headless PNG. `--time` runs the animation to that second first. `--sheet` renders the debug views in a grid. `--exercise` feeds the scripted DIS exercise into the scene's DIS nodes up to `--time` on a virtual clock (a reproducible still without a network). `--truth 256` path traces 256 samples per pixel instead of rasterizing (needs compute; refuses, naming the buffer, a scene too big for one storage binding), `--denoise` runs the à-trous denoiser over it, `--bounces` caps the path length. A `--viewpoint` the scene doesn't have is an error that lists the ones it has. |
 | `dis-send [--address 239.1.2.3] [--port 3000] [--seconds S] [--rate HZ] [--tracks 31]` | Sends the scripted DIS exercise over UDP: 31 invented air, sea and land tracks over all nine dead-reckoning algorithms, each speaking by the IEEE 1278.1 thresholds (1 m, 3°) with a 5 s heartbeat, or at `--rate`. Pair it with `view scenes/27_dis_scope.x3d --bloom 0.35`, a tactical scope (sweep, sonar pings, flowing data lanes, glowing wakes) whose DISEntityManager spawns a glyph per entity and retires it when it goes quiet. |
+| `perceive FILE [--viewpoint N \| --eye x,y,z --target x,y,z] [--json]` | What is visible from a viewpoint, by name (nearest DEF, PROTO instance, traits), with pixel counts, share of the view and bounding box. `--json` is the x3d_mcp `perceive` format. |
+| `coverage NODES.json [--scenes DIR] [--png-dir DIR] [--json F]` | Per-node coverage for the multi-renderer audit: what the loader says about each node, and with `--scenes` what loading and rendering `<DIR>/<Node>.x3d` really did, with the Vulkan validation result. |
 | `info FILE [--shapes]` | Loss report, bounds, viewpoints, routes, per-shape triangle counts. |
 | `shaders FILE [--show]` | Lists each ComposedShader and whether it compiles; `--show` prints the translated GLSL. |
 | `adapters [--backend vulkan] [--budget] [--profile weak]` | Lists the GPUs wgpu can see; `--budget` prints every setting this GPU gets and the limit or feature it came from. |
@@ -92,6 +94,7 @@ Shared options: `--backend auto|vulkan|metal|dx12|gl`, `--size 1920x1080`, `--ms
 ```text
 mouse  left-drag orbit · right/middle-drag pan · wheel zoom · drop a .x3d file to open it
 1-7    view: lit · normals · depth · base colour · lighting only · facing (green front / red back) · uv
+V      next view (cycles 1-7 and the debug views)
 Tab    next Viewpoint      F  frame everything    R  reset to the first Viewpoint
 W      wireframe           H  headlight on/off    C  colour mode (display ↔ linear)
 B      back-face culling   L  lines               P  points
@@ -99,6 +102,9 @@ B      back-face culling   L  lines               P  points
 T      tone map (off · ACES · AgX)   G  bloom (glow)   O  sun shadows   I  order-independent transparency
 S      save screenshot     F5 reload              Esc quit
 N      navigation: examine · walk · fly (arrows move and turn, PgUp/PgDn fly up/down, drag to look)
+X      truth mode: the path tracer, live (samples pile up while the camera rests; X again rebuilds it)
+Z      truth mode denoiser on/off
+(a scene with a KeySensor or StringSensor gets every key but Esc)
 ```
 
 ![Six debug views of the strips-and-fans scene](docs/debug-views.png)

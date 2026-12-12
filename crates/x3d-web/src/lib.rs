@@ -494,13 +494,17 @@ impl Viewer {
             return "truth mode needs compute shaders, which this backend does not offer".into();
         }
         let size = x3d_render::pathtrace::live_size(&self.gpu.device, (self.config.width, self.config.height));
-        let tracer = x3d_render::pathtrace::PathTracer::new(
+        let tracer = match x3d_render::pathtrace::PathTracer::new(
             &self.gpu.device,
             &self.gpu.queue,
             &self.scene,
             self.camera.eye(),
             size,
-        );
+        ) {
+            Ok(tracer) => tracer,
+            // The scene is larger than this device's storage bindings allow: say which buffer, as x3d-view does.
+            Err(why) => return why,
+        };
         self.truth = Some(Truth {
             tracer,
             blit: x3d_render::pathtrace::Blit::new(&self.gpu.device, self.config.format),

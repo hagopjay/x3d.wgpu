@@ -77,10 +77,10 @@ pub use error::{Error, Result};
 pub use parse::{LoadOptions, load, load_with, parse_str, parse_str_with};
 pub use report::{Report, Stats};
 pub use scene::{
-    Aabb, Anchor, Background, ClipPlane, CubeMap, CubeUpdate, Draw, EmitterShape, Environment, Fog, GeneratedCube,
-    Light, LightKind, Link, LodTag, Material, Mesh, ParticleGeometry, ParticleSystem, Pbr, PointStyle, Reflection,
-    RenderedTexture, Scene, ScriptBind, ScriptDecl, ScriptField, ShaderSource, SplatCloud, SwitchGuard, TextureRef,
-    Textures, Topology, Vertex, VertexAttribute, Viewpoint, Volume3D,
+    Aabb, AlphaMode, Anchor, Background, ClipPlane, CubeMap, CubeUpdate, Draw, EmitterShape, Environment, Fog,
+    GeneratedCube, Light, LightKind, Link, LodTag, Material, Mesh, ParticleGeometry, ParticleSystem, Pbr, PointStyle,
+    Reflection, RenderedTexture, Scene, ScriptBind, ScriptDecl, ScriptField, ShaderSource, SplatCloud, SwitchGuard,
+    TextureRef, Textures, Topology, Vertex, VertexAttribute, Viewpoint, Volume3D,
 };
 pub use texture3d::Texture3D;
 pub use volume::Volume;

@@ -857,6 +857,23 @@ pub fn max_pixels(device: &wgpu::Device) -> u64 {
     device.limits().max_storage_buffer_binding_size / GUIDE_BYTES
 }
 
+/// Does every scene buffer fit one storage binding (and one buffer) on this device?
+/// `Err` names the first that does not, with its size and the limit, in MiB.
+pub fn check_fits(buffers: &[(&str, u64)], binding_limit: u64, buffer_limit: u64) -> Result<(), String> {
+    let limit = binding_limit.min(buffer_limit);
+    for &(what, bytes) in buffers {
+        if bytes > limit {
+            let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+            return Err(format!(
+                "the scene's {what} take {:.1} MiB, more than the {:.1} MiB this GPU can bind as one storage buffer",
+                mib(bytes),
+                mib(limit)
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The path tracer's GPU state for one scene and one image size.
 #[derive(Debug)]
 pub struct PathTracer {
@@ -891,12 +908,33 @@ fn pack6(f: [u32; 6], on: bool) -> [[u32; 4]; 2] {
 
 impl PathTracer {
     /// Build the tracer for `scene` seen from `eye` (LOD levels are picked there).
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, eye: Vec3, size: (u32, u32)) -> Self {
+    ///
+    /// Refuses, saying which buffer and by how much, a scene whose triangles, BVH, table or texels
+    /// do not fit the device's storage binding limit (128 MiB on a default WebGPU device, about
+    /// 930k triangles): bound anyway, it would be a validation error and a black picture.
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        eye: Vec3,
+        size: (u32, u32),
+    ) -> Result<Self, String> {
         use wgpu::util::DeviceExt;
         let geo = Geometry::from_scene(scene, eye);
         for s in &geo.skipped {
             log::info!("truth mode: {s}");
         }
+        let limits = device.limits();
+        check_fits(
+            &[
+                ("triangles", std::mem::size_of_val(geo.tris.as_slice()) as u64),
+                ("BVH", std::mem::size_of_val(geo.nodes.as_slice()) as u64),
+                ("table", std::mem::size_of_val(geo.table.as_slice()) as u64),
+                ("texels", std::mem::size_of_val(geo.texels.as_slice()) as u64),
+            ],
+            limits.max_storage_buffer_binding_size,
+            limits.max_buffer_size,
+        )?;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pathtrace.wgsl"),
             source: wgpu::ShaderSource::Wgsl(TRACE_WGSL.into()),
@@ -945,7 +983,7 @@ impl PathTracer {
         let (accum, guide, output, bind_group) = Self::sized(device, &pipeline, &params, &scene_buffers, size);
         let denoiser = Denoiser::new(device, &accum, &guide, &output, size);
         let _ = queue;
-        Self {
+        Ok(Self {
             pipeline,
             params,
             staging,
@@ -966,7 +1004,7 @@ impl PathTracer {
             env: pack6(geo.env.unwrap_or_default(), geo.env.is_some()),
             look: geo.look,
             output,
-        }
+        })
     }
 
     fn sized(
@@ -1410,7 +1448,8 @@ pub fn render(
     size: (u32, u32),
     o: &TruthOptions,
 ) -> Result<image::RgbaImage, crate::headless::ReadbackError> {
-    let mut pt = PathTracer::new(&gpu.device, &gpu.queue, scene, camera.eye(), size);
+    let mut pt = PathTracer::new(&gpu.device, &gpu.queue, scene, camera.eye(), size)
+        .map_err(crate::headless::ReadbackError::Refused)?;
     // A few samples per submission keeps each command buffer short (drivers time out long ones).
     let mut left = o.spp.max(1);
     while left > 0 {
@@ -1432,6 +1471,20 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scene_too_big_for_one_storage_binding_is_refused_by_name() {
+        let mib = 1024 * 1024;
+        assert!(check_fits(&[("triangles", 100 * mib), ("BVH", 10 * mib)], 128 * mib, 256 * mib).is_ok());
+        let why = check_fits(&[("triangles", 10 * mib), ("BVH", 130 * mib)], 128 * mib, 256 * mib).unwrap_err();
+        assert!(why.contains("BVH") && why.contains("130.0 MiB") && why.contains("128.0 MiB"), "{why}");
+        // The smaller of the two limits counts.
+        assert!(check_fits(&[("texels", 70 * mib)], 128 * mib, 64 * mib).is_err());
+        // About 930k triangles fill a default WebGPU binding (144 bytes each).
+        let tri = std::mem::size_of::<GpuTri>() as u64;
+        assert_eq!(tri, 144);
+        assert!(check_fits(&[("triangles", 940_000 * tri)], 128 * mib, 256 * mib).is_err());
+    }
 
     fn tri(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> GpuTri {
         GpuTri { v: [a, b, c].map(|p| [p[0], p[1], p[2], 0.0]), n: [[0.0, 0.0, 1.0, 0.0]; 3], t: [[0.0; 4]; 3] }
