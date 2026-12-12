@@ -86,6 +86,7 @@ pub fn fields_of(nodes: &[AnimNode], node: u32) -> &'static [(&'static str, &'st
                 ("geoCoords", "SFVec3d"),
                 ("linearVelocity", "SFVec3f"),
             ],
+            Target::Sound(_) => crate::sound::LIVE_FIELDS,
             Target::Visible(_) | Target::Shader(_) | Target::DisRadio(_) | Target::DisManager(_) => &[],
         },
         Some(AnimNode::Behaviour(Behaviour::TimeSensor { .. })) => &[
@@ -208,6 +209,24 @@ impl Scene {
                 Target::Espdu(i) => out_field(self.dis.espdus.get(*i as usize)?.get(field)?),
                 Target::DisRadio(i) => out_field(self.dis.radios.get(*i as usize)?.get(field)?),
                 Target::DisManager(_) => None,
+                Target::Sound(def) => {
+                    let text = crate::sound::find(&self.sounds, def)?.fields.get(field)?.clone();
+                    let ty = crate::sound::LIVE_FIELDS.iter().find(|(n, _)| *n == field)?.1;
+                    Some(match ty {
+                        "SFBool" => Field::Value(Value::Bool(text.trim() == "true")),
+                        "SFTime" => Field::Value(Value::Time(text.trim().parse().unwrap_or(0.0))),
+                        "SFVec3f" => {
+                            let p: Vec<f32> = text.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                            Field::Value(Value::Vec3(glam::Vec3::new(
+                                *p.first().unwrap_or(&0.0),
+                                *p.get(1).unwrap_or(&0.0),
+                                *p.get(2).unwrap_or(&0.0),
+                            )))
+                        }
+                        "SFString" => Field::Text(text.trim().trim_matches('"').to_owned()),
+                        _ => Field::Value(Value::Float(text.trim().parse().unwrap_or(0.0))),
+                    })
+                }
                 Target::Motion(m) => {
                     let m = self.motions.get(*m as usize)?;
                     match field {

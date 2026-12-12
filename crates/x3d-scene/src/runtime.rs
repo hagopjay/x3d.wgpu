@@ -541,6 +541,9 @@ pub enum Target {
     DisRadio(u32),
     /// A DISEntityManager: index into [`Scene::dis`]`.managers` (a source of `addedEntities`, `removedEntities`).
     DisManager(u32),
+    /// A node of the Sound component (Gain, OscillatorSource, SpatialSound…), by DEF: its events update the
+    /// field text in [`Scene::sounds`] and queue a [`crate::sound::SoundEvent`] for the host that plays it.
+    Sound(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -649,6 +652,7 @@ impl Animation {
                     Target::Espdu(i) => Target::Espdu(i + offsets.espdus),
                     Target::DisRadio(i) => Target::DisRadio(i + offsets.radios),
                     Target::DisManager(i) => Target::DisManager(i + offsets.dis_managers),
+                    Target::Sound(def) => Target::Sound(def.clone()),
                     Target::GeoLocation { nodes, system, coords } => {
                         Target::GeoLocation { nodes: shift(nodes, offsets.nodes), system: *system, coords: *coords }
                     }
@@ -1531,6 +1535,10 @@ impl Scene {
                 }
             }
             Target::DisManager(_) => {}
+            Target::Sound(def) => {
+                let text = crate::sound::value_text(v, pool);
+                self.sound_event(def, field, text);
+            }
             Target::GeoLocation { nodes, system, coords } => {
                 if let (Some(c), "geoCoords") = (v.vec3d(), field) {
                     *coords = c;

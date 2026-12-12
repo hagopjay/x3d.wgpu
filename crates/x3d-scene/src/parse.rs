@@ -5299,6 +5299,9 @@ impl<'a, 'i> Loader<'a, 'i> {
                     AnimNode::Target(Target::DisRadio(*self.radio_ids.get(&n.id())?))
                 }
                 "DISEntityManager" => AnimNode::Target(Target::DisManager(*self.manager_ids.get(&n.id())?)),
+                name if crate::sound::is_sound_node(name) => {
+                    AnimNode::Target(Target::Sound(n.attribute("DEF").unwrap_or(def).to_owned()))
+                }
                 "GeoLocation" => AnimNode::Target(Target::GeoLocation {
                     nodes: users,
                     system: self.geo_system(n),

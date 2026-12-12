@@ -50,6 +50,117 @@ pub fn is_sound_node(name: &str) -> bool {
     SOUND_NODES.contains(&name)
 }
 
+/// The fields of Sound-component nodes that events change (ROUTE targets and Script reads), with their types.
+pub const LIVE_FIELDS: &[(&str, &str)] = &[
+    ("gain", "SFFloat"),
+    ("intensity", "SFFloat"),
+    ("enabled", "SFBool"),
+    ("frequency", "SFFloat"),
+    ("detune", "SFFloat"),
+    ("qualityFactor", "SFFloat"),
+    ("delayTime", "SFTime"),
+    ("playbackRate", "SFFloat"),
+    ("pitch", "SFFloat"),
+    ("loop", "SFBool"),
+    ("startTime", "SFTime"),
+    ("stopTime", "SFTime"),
+    ("pauseTime", "SFTime"),
+    ("resumeTime", "SFTime"),
+    ("threshold", "SFFloat"),
+    ("knee", "SFFloat"),
+    ("ratio", "SFFloat"),
+    ("attack", "SFTime"),
+    ("release", "SFTime"),
+    ("location", "SFVec3f"),
+    ("direction", "SFVec3f"),
+    ("referenceDistance", "SFFloat"),
+    ("maxDistance", "SFFloat"),
+    ("rolloffFactor", "SFFloat"),
+    ("coneOuterGain", "SFFloat"),
+    ("type", "SFString"),
+];
+
+/// A Sound field an event changed: the host applies it to the node it built for `def`
+/// (`web/sound.mjs` sets the matching AudioParam).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundEvent {
+    pub def: String,
+    pub field: String,
+    /// The new value as X3D text (`"0.42"`, `"true"`, `"1 2 3"`).
+    pub value: String,
+}
+
+/// An event value as X3D field text.
+pub fn value_text(v: crate::runtime::Value, pool: &crate::runtime::Pool) -> String {
+    use crate::runtime::Value as V;
+    match v {
+        V::Bool(b) => b.to_string(),
+        V::Int(i) => i.to_string(),
+        V::Float(f) => f.to_string(),
+        V::Time(t) => t.to_string(),
+        V::Vec2(p) => format!("{} {}", p.x, p.y),
+        V::Vec3(p) => format!("{} {} {}", p.x, p.y, p.z),
+        V::Vec3d(p) => format!("{} {} {}", p.x, p.y, p.z),
+        V::Vec4(p) => format!("{} {} {} {}", p.x, p.y, p.z, p.w),
+        V::Rotation(q) => {
+            let (axis, angle) = q.to_axis_angle();
+            format!("{} {} {} {}", axis.x, axis.y, axis.z, angle)
+        }
+        V::Str(_) => format!("\"{}\"", pool.text(v).unwrap_or_default()),
+        V::List(_) => String::new(),
+    }
+}
+
+/// The first node named `def` in `graphs` (a DEF is one node, however often it is USEd).
+pub fn find<'g>(graphs: &'g [SoundGraph], def: &str) -> Option<&'g AudioNode> {
+    fn walk<'g>(n: &'g AudioNode, def: &str) -> Option<&'g AudioNode> {
+        if n.def.as_deref() == Some(def) {
+            return Some(n);
+        }
+        n.inputs.iter().find_map(|i| walk(i, def))
+    }
+    graphs.iter().find_map(|g| walk(&g.root, def))
+}
+
+/// Set `field` to `value` on every node named `def` (USEs repeat the DEF's node in each graph).
+pub fn set_field(graphs: &mut [SoundGraph], def: &str, field: &str, value: &str) -> bool {
+    fn walk(n: &mut AudioNode, def: &str, field: &str, value: &str) -> bool {
+        let mut hit = false;
+        if n.def.as_deref() == Some(def) {
+            n.fields.insert(field.to_owned(), value.to_owned());
+            hit = true;
+        }
+        for i in &mut n.inputs {
+            hit |= walk(i, def, field, value);
+        }
+        hit
+    }
+    let mut hit = false;
+    for g in graphs {
+        hit |= walk(&mut g.root, def, field, value);
+    }
+    hit
+}
+
+/// Events as JSON for a JS host: `[["Vol3","gain","0.8"],…]`.
+pub fn events_json(events: &[SoundEvent]) -> String {
+    let mut out = String::from("[");
+    for (i, e) in events.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        json_str(&e.def, &mut out);
+        out.push(',');
+        json_str(&e.field, &mut out);
+        out.push(',');
+        json_str(&e.value, &mut out);
+        out.push(']');
+    }
+    out.push(']');
+    out
+}
+
 /// One node of an audio graph: its X3D name, DEF, fields as written, and inputs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioNode {
