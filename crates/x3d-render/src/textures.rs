@@ -12,6 +12,9 @@
 //! direction a texture is stretched, so ground seen at a grazing angle
 //! stays sharp. Giza's terrain asks for it (`anisotropicDegree='16'`).
 
+// wgpu's handles are not Send on wasm32 (one thread there), so these Arcs only share them.
+#![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
