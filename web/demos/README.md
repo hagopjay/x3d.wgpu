@@ -117,6 +117,18 @@ v7 stays as it was in `agent-studio-arena.html`. v8 adds:
 - **Router.** New words: cannon, vortex, tornado, wrecking, confetti, celebrate, pyro, fireworks, horn, siren, organ, buzzer, wave.
 - **URL switches.** `?auto=0` turns autopilot off and `?cuts` selects broadcast cuts; v7's switches still work.
 
+## v9: shader atlas (`agent-studio-shader-atlas.html`)
+
+v8 stays as it was in `agent-studio-stadium.html`. v9 is the full stadium plus a **Shaders** panel (**S**) that measures, in the browser that opens it, how the stadium's shaders reach the GPU. It is the live companion to the [GPU shader ecosystem masterclass](https://hagopjay.github.io/x3d.demo/demos/gpu-masterclass/v1/).
+
+- **Route.** Detects and draws the real compile chain (for example WGSL → Tint → MSL → Metal → the GPU), the WebGL2 chain through ANGLE, and how x3d.wgpu with Naga would run in the same browser. The LED ribbon shows the same chain.
+- **Compiler at work.** Counts every shader module and pipeline as it compiles (vertex, fragment, compute), with p50 and p95 pipeline times and any compiler messages. Each portal on the tour (**T**) reports what its new world cost the compiler.
+- **Shader X-ray.** Pick any object to see the WGSL or GLSL three.js generated for it, then recompile it here and time it.
+- **ANGLE peek.** Sends a GLSL shader written like an X3D ComposedShader through ANGLE (`WEBGL_debug_shaders`) and shows the translation.
+- **WGSL compute lab.** A 4M-float sum as a workgroup reduction and, where the device has subgroups, with `subgroupAdd`; both are checked against JavaScript.
+
+Checked in headless Chrome on the WebGL2 lane (route, X-ray, ANGLE translation). On WebGPU both compute kernels compile in Tint and match JavaScript; the headless SwiftShader GPU process drops the full stadium scene after about 6 s, as it does for v8, so the WebGPU panel was not watched on a full scene there.
+
 ## Phosphor Treads (`phosphor-treads.html`)
 
 An original tank arena shooter drawn with WebGPU: four hover-tanks in a neon X3D 4.0 arena, ricochet shells, power-up prisms, bloom and spatial sound. Modes: a duel against one bot, a four-way match against three scripted bots, or four bots on their own. An optional Claude commander picks one bot's tactics. A wire panel shows DIS-style entity state packets and dead-reckoning ghosts, as a preview of the DIS component.
