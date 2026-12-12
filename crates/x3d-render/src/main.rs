@@ -504,6 +504,7 @@ fn main() -> Result<()> {
                     .with_context(|| format!("loading {}", file.display()))?;
                 scene.advance(0.0);
                 if let Some(i) = viewpoint {
+                    check_viewpoint(&scene, i)?;
                     scene.bind_viewpoint(i);
                     scene.advance(0.0);
                 }
@@ -537,6 +538,7 @@ fn main() -> Result<()> {
             }
             scene.advance(0.0);
             if let Some(i) = viewpoint {
+                check_viewpoint(&scene, i)?;
                 scene.bind_viewpoint(i);
                 scene.advance(0.0);
             }
@@ -564,9 +566,7 @@ fn main() -> Result<()> {
                 .with_context(|| format!("loading {}", file.display()))?;
             scene.advance(0.0);
             if let Some(i) = viewpoint {
-                if i >= scene.viewpoints.len() {
-                    bail!("viewpoint {i} doesn't exist; the scene has {}", scene.viewpoints.len());
-                }
+                check_viewpoint(&scene, i)?;
                 scene.bind_viewpoint(i);
                 scene.advance(0.0);
             }
@@ -626,6 +626,9 @@ fn main() -> Result<()> {
                 .with_context(|| format!("loading {}", file.display()))?;
             // Like a browser's first frame: animations show their state at `time`. The camera stands where the
             // shot is taken from the start, so ProximitySensors and VisibilitySensors see it.
+            if let Some(i) = viewpoint {
+                check_viewpoint(&scene, i)?;
+            }
             let aspect = common.size.0 as f32 / common.size.1.max(1) as f32;
             scene.set_view(
                 x3d_render::headless::camera_for(&scene, viewpoint).viewer(aspect),
@@ -656,9 +659,7 @@ fn main() -> Result<()> {
                 eprint!("{}", scene.report);
             }
             if let Some(i) = viewpoint {
-                if i >= scene.viewpoints.len() {
-                    bail!("viewpoint {i} doesn't exist; the scene has {}", scene.viewpoints.len());
-                }
+                check_viewpoint(&scene, i)?;
             }
             let gpu = Gpu::headless_with(common.backend, common.profile)?;
             let shot = Shot {
@@ -926,6 +927,20 @@ fn main() -> Result<()> {
 }
 
 /// `Door@588.2` → a click on `Door` 0.5882 s after loading.
+/// `--viewpoint N` names a Viewpoint the scene has. A wrong number used to fall back to framing
+/// the whole scene, which in CI gives a plausible but wrong picture.
+fn check_viewpoint(scene: &x3d_scene::Scene, i: usize) -> Result<()> {
+    if i < scene.viewpoints.len() {
+        return Ok(());
+    }
+    let list: Vec<String> =
+        scene.viewpoints.iter().enumerate().map(|(k, vp)| format!("  {k}: {}", vp.description)).collect();
+    if list.is_empty() {
+        bail!("viewpoint {i} doesn't exist: the scene has no Viewpoint (leave --viewpoint out to frame it)");
+    }
+    bail!("viewpoint {i} doesn't exist; the scene has {}:\n{}", list.len(), list.join("\n"))
+}
+
 fn parse_click(spec: &str) -> Result<x3d_scene::probe::Click> {
     let (group, ms) = spec.rsplit_once('@').context("a click is DEF@MS, e.g. Button@500")?;
     let ms: f64 = ms.trim().parse().with_context(|| format!("`{ms}` is not a time in ms"))?;

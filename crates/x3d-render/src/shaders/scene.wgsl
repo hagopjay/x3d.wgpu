@@ -969,7 +969,7 @@ fn shade(in: VsOut, front: bool) -> vec4f {
     let tex_reflect = textureSample(t_reflection, s_material, r_dir).rgb;
 
     let linear_mode = frame.params.z == 1u;
-    let unlit = draw.flags.x == 1u;
+    let unlit = (draw.flags.x & 1u) == 1u;
     let vertex_colors = (draw.flags.y & 1u) == 1u;
     let physical = draw.flags.z == 1u;
     let bits = draw.flags.w;
@@ -1128,6 +1128,16 @@ fn shade(in: VsOut, front: bool) -> vec4f {
         // FogCoordinate: the vertex's own depth (0 clear … 1 all fog) in place of the distance.
         if (draw.flags.y & 2u) != 0u { f = clamp(1.0 - in.fog_depth, 0.0, 1.0); }
         rgb = mix(fog_color, rgb, f);
+    }
+
+    // X3D 4 Appearance.alphaMode: OPAQUE ignores alpha; MASK keeps the fragment, opaque, only where
+    // alpha reaches alphaCutoff (glTF's alpha test); AUTO and BLEND keep it as it is.
+    let alpha_mode = (draw.flags.x >> 8u) & 3u;
+    if alpha_mode == 1u {
+        alpha = 1.0;
+    } else if alpha_mode == 2u {
+        if alpha < f32((draw.flags.x >> 16u) & 255u) / 255.0 { discard; }
+        alpha = 1.0;
     }
 
     switch frame.params.y {

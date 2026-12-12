@@ -798,7 +798,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
         let p = o + d * h.t;
         var ng = normalize(cross(tr.v1.xyz - tr.v0.xyz, tr.v2.xyz - tr.v0.xyz));
         var n = normalize(tr.n0.xyz * b.x + tr.n1.xyz * b.y + tr.n2.xyz * b.z);
-        if dot(n, n) < 0.5 || any(n != n) { n = ng; }
+        if dot(n, n) < 0.5 || not_finite(n) { n = ng; }
         // Seen from behind: light the side the ray is on (as the rasterizer's two-sided lighting).
         if dot(ng, d) > 0.0 { ng = -ng; }
         if dot(n, ng) < 0.0 { n = -n; }
@@ -862,7 +862,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
         if fog.y > 0.5 { f = select(0.0, exp(-first_t / max(range - first_t, 1e-6)), first_t < range); }
         radiance = srgb_to_linear(mix(fog_color, linear_to_srgb(radiance), f));
     }
-    if any(radiance != radiance) || any(abs(radiance) > vec3f(1e6)) { radiance = vec3f(0.0); }
+    if not_finite(radiance) || any(abs(radiance) > vec3f(1e6)) { radiance = vec3f(0.0); }
 
     // A new run (frame 0) overwrites the sums.
     let fresh = P.dims.z == 0u;
@@ -877,4 +877,11 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     guide[pix * 2u] = g0;
     guide[pix * 2u + 1u] = g1;
     textureStore(out_tex, vec2i(gid.xy), display(acc.rgb / acc.w, P.look.x, P.opts.y));
+}
+
+// NaN or ±Inf in any lane, read from the bits. WGSL does not promise IEEE comparisons (`x != x`
+// may be folded to false by an optimizing compiler), so the bit pattern is the reliable test:
+// an exponent of all ones.
+fn not_finite(v: vec3f) -> bool {
+    return any((bitcast<vec3u>(v) & vec3u(0x7fffffffu)) >= vec3u(0x7f800000u));
 }

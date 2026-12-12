@@ -183,3 +183,15 @@ fn splats_are_drawn_where_they_are_and_in_their_colour() {
     assert!(mid[0] > 150 && mid[1] < 40 && mid[2] < 40, "centre {mid:?}");
     assert!(corner[0] < 12, "corner {corner:?}");
 }
+
+/// Runs last under `--test-threads=1` (libtest sorts by name): no wgpu validation error escaped an
+/// error scope in this binary. wgpu only logs those, and a rejected command draws nothing.
+#[test]
+fn zz_wgpu_validation_stayed_clean() {
+    let n = x3d_render::gpu::uncaptured_errors();
+    assert!(
+        n == 0,
+        "{n} uncaptured wgpu validation error(s): {}",
+        x3d_render::gpu::last_uncaptured_errors().join(" | ")
+    );
+}

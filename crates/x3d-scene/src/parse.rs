@@ -288,6 +288,28 @@ fn elements<'a, 'i>(n: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     n.children().filter(|c| c.is_element() && !c.tag_name().name().starts_with("Metadata"))
 }
 
+/// Is an element named `name` a node (rather than a statement such as ROUTE or IMPORT, or a
+/// prototype's `field` or `IS`)? Used where the position of a child among its siblings matters.
+fn is_node(name: &str) -> bool {
+    !matches!(
+        name,
+        "ROUTE"
+            | "IMPORT"
+            | "EXPORT"
+            | "IS"
+            | "connect"
+            | "field"
+            | "fieldValue"
+            | "ProtoDeclare"
+            | "ExternProtoDeclare"
+            | "ProtoInterface"
+            | "ProtoBody"
+            | "component"
+            | "unit"
+            | "meta"
+    )
+}
+
 /// Sensors made where they stand (their box, or what they watch, is in their parent's space).
 const ENV_SENSORS: &[&str] =
     &["ProximitySensor", "GeoProximitySensor", "VisibilitySensor", "TransformSensor", "KeySensor", "StringSensor"];
@@ -846,8 +868,16 @@ impl<'a, 'i> Loader<'a, 'i> {
                 self.scene.lod_groups += 1;
                 let center = world.transform_point3(n.field_or("center", Vec3::ZERO)?);
                 let range: Arc<[f32]> = n.field_or::<Vec<f32>>("range", Vec::new())?.into();
-                for (level, child) in elements(n).enumerate() {
-                    let tag = LodTag { group, level: level as u32, center, range: Arc::clone(&range) };
+                // Only nodes are levels: a ROUTE, IMPORT or `field` written inside the LOD is not.
+                let levels = elements(n).filter(|c| is_node(c.tag_name().name())).count() as u32;
+                let mut level = 0;
+                for child in elements(n) {
+                    if !is_node(child.tag_name().name()) {
+                        self.visit(child, world, depth + 1)?;
+                        continue;
+                    }
+                    let tag = LodTag { group, level, center, range: Arc::clone(&range), levels };
+                    level += 1;
                     self.lod.push(tag);
                     let result = self.visit(child, world, depth + 1);
                     self.lod.pop();
@@ -1368,6 +1398,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             switches: self.switch_guards.as_slice().into(),
             sensors: self.nearest_sensors().into(),
             fog: self.local_fogs.last().copied(),
+            cast_shadow: n.field_or("castShadow", true)?,
             mesh,
             transform: world,
         });
@@ -3041,6 +3072,16 @@ impl<'a, 'i> Loader<'a, 'i> {
         if let Some(m) = m {
             out.textures = self.material_textures(m)?;
         }
+        if let Some(mode) = app.attribute("alphaMode") {
+            match crate::scene::AlphaMode::parse(mode) {
+                Some(m) => out.alpha_mode = m,
+                None => self
+                    .scene
+                    .report
+                    .warn(format!("Appearance alphaMode \"{mode}\" is not AUTO, OPAQUE, MASK or BLEND")),
+            }
+        }
+        out.alpha_cutoff = app.field_or("alphaCutoff", 0.5f32)?.clamp(0.0, 1.0);
 
         // Appearance.texture: X3D's original texture slot. It *replaces* a
         // classic Material's diffuse colour, and tints an unlit one.

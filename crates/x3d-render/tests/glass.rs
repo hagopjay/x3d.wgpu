@@ -117,3 +117,15 @@ fn with_msaa_too_and_a_box_in_front_stays_in_front() {
     assert_eq!(bad, 0, "{bad} pixels disagree");
     assert!(ctl > 100, "the control (glass drawn over the box) must disagree: {ctl}");
 }
+
+/// Runs last under `--test-threads=1` (libtest sorts by name): no wgpu validation error escaped an
+/// error scope in this binary. wgpu only logs those, and a rejected command draws nothing.
+#[test]
+fn zz_wgpu_validation_stayed_clean() {
+    let n = x3d_render::gpu::uncaptured_errors();
+    assert!(
+        n == 0,
+        "{n} uncaptured wgpu validation error(s): {}",
+        x3d_render::gpu::last_uncaptured_errors().join(" | ")
+    );
+}

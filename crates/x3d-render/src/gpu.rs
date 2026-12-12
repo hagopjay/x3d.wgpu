@@ -139,7 +139,11 @@ impl Gpu {
 
         // By default wgpu *panics* on a validation error. A tinkering tool
         // should log instead (and the shader hot-reload path catches its own).
-        device.on_uncaptured_error(Arc::new(|e| log::error!("wgpu validation error (reported, not fatal): {e}")));
+        // Each one is also counted, so a test suite can fail on it (`validation::assert_clean`).
+        device.on_uncaptured_error(Arc::new(|e| {
+            log::error!("wgpu validation error (reported, not fatal): {e}");
+            note_uncaptured(&e.to_string());
+        }));
         let lost = Arc::new(AtomicBool::new(false));
         let flag = lost.clone();
         device.set_device_lost_callback(move |reason, message| {
@@ -176,4 +180,43 @@ pub fn describe(info: &wgpu::AdapterInfo) -> String {
 pub fn list_adapters(backend: Backend) -> Vec<wgpu::AdapterInfo> {
     let instance = make_instance(backend);
     pollster::block_on(instance.enumerate_adapters(backend.to_wgpu())).into_iter().map(|a| a.get_info()).collect()
+}
+
+// --- uncaptured wgpu errors ---------------------------------------------------
+
+static UNCAPTURED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FORGIVEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_UNCAPTURED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn note_uncaptured(message: &str) {
+    UNCAPTURED.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut last) = LAST_UNCAPTURED.lock() {
+        if last.len() >= 8 {
+            last.remove(0);
+        }
+        last.push(message.lines().take(3).collect::<Vec<_>>().join(" / "));
+    }
+}
+
+/// wgpu validation errors that no error scope caught, on any device of this process, less the ones
+/// a test raised on purpose ([`forgive_uncaptured_errors`]). They are only logged while the program
+/// runs; a test suite fails on them (`validation::assert_clean`), because a rejected command draws
+/// nothing and says so nowhere else.
+pub fn uncaptured_errors() -> u64 {
+    UNCAPTURED.load(Ordering::SeqCst).saturating_sub(FORGIVEN.load(Ordering::SeqCst))
+}
+
+/// Every uncaptured error so far, forgiven or not.
+pub fn uncaptured_errors_raised() -> u64 {
+    UNCAPTURED.load(Ordering::SeqCst)
+}
+
+/// The last few uncaptured errors (first lines only), oldest first.
+pub fn last_uncaptured_errors() -> Vec<String> {
+    LAST_UNCAPTURED.lock().map(|l| l.clone()).unwrap_or_default()
+}
+
+/// A test that raises `n` validation errors on purpose takes them off the count.
+pub fn forgive_uncaptured_errors(n: u64) {
+    FORGIVEN.fetch_add(n, Ordering::SeqCst);
 }

@@ -24,6 +24,8 @@ pub enum ReadbackError {
     Poll(#[from] wgpu::PollError),
     #[error("the mapping callback never ran")]
     NoCallback,
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// A texture you can render into and then read back.

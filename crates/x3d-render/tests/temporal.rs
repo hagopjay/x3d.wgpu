@@ -125,3 +125,15 @@ fn hdr_path_without_temporal_is_unchanged() {
     let b = render_scene(&gpu, &scene, &shot((160, 120), 4, false, 0.0)).unwrap();
     assert_eq!(a.as_raw(), b.as_raw());
 }
+
+/// Runs last under `--test-threads=1` (libtest sorts by name): no wgpu validation error escaped an
+/// error scope in this binary. wgpu only logs those, and a rejected command draws nothing.
+#[test]
+fn zz_wgpu_validation_stayed_clean() {
+    let n = x3d_render::gpu::uncaptured_errors();
+    assert!(
+        n == 0,
+        "{n} uncaptured wgpu validation error(s): {}",
+        x3d_render::gpu::last_uncaptured_errors().join(" | ")
+    );
+}
