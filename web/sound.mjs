@@ -17,6 +17,10 @@
 // update() feeds each echo through a delay and a panner standing at the image. Viewer.sound_room()
 // gives the late reverb: Sabine's RT60 for the room the surfaces enclose and how much they reflect;
 // setRoom() mixes in a convolution reverb with a decaying noise impulse of that length.
+//
+// Live fields: ROUTEs and Scripts that write a Gain's `gain`, an OscillatorSource's `frequency`, a
+// BiquadFilter's `qualityFactor`… reach Web Audio through Viewer.sound_events(): pass it to apply()
+// (or as update()'s third argument) every frame and each change ramps the matching AudioParam.
 
 const num = (f, k, d) => (f[k] === undefined ? d : Number(String(f[k]).trim().split(/[\s,]+/)[0]));
 const nums = (f, k) => (f[k] === undefined ? [] : String(f[k]).trim().split(/[\s,]+/).filter(Boolean).map(Number));
@@ -38,6 +42,7 @@ export class X3DSound {
     this.listener = null; // a ListenerPointSource that does not track the view
     this.notes = [];
     this.byDef = new Map();
+    this.live = new Map(); // DEF → { kind, gain, base, enabled, src, proc, panner } for apply()
   }
 
   /** Build every graph from Viewer.sound_graph() JSON; `base` resolves relative urls. */
@@ -73,12 +78,49 @@ export class X3DSound {
     this.out = new GainNode(this.ctx, { gain: 1 });
     this.out.connect(this.ctx.destination);
     this.panners = []; this.spatial = []; this.sources = []; this.listener = null; this.notes = []; this.byDef = new Map();
+    this.live = new Map();
+  }
+
+  /** events = Viewer.sound_events(): JSON [["DEF", "field", "value"], …], the Sound fields that
+   *  ROUTEs and Scripts changed since the last frame. Each one ramps the AudioParam it maps to. */
+  apply(events) {
+    const list = typeof events === "string" ? JSON.parse(events) : events;
+    if (!list || !list.length) return;
+    const t = this.ctx.currentTime, ramp = (p, v) => { if (p && Number.isFinite(v)) { p.cancelScheduledValues(t); p.setTargetAtTime(v, t, 0.006); } };
+    for (const [def, field, text] of list) {
+      const n = this.live.get(def);
+      if (!n) continue;
+      const v = Number(String(text).trim().split(/[\s,]+/)[0]);
+      const level = () => ramp(n.gain?.gain, n.enabled ? n.base * n.intensity : 0);
+      switch (field) {
+        case "gain": n.base = v; level(); break;
+        case "intensity": n.intensity = v; level(); break;
+        case "enabled": n.enabled = String(text).trim() === "true"; level(); break;
+        case "frequency": ramp(n.src?.frequency ?? n.proc?.frequency, v); break;
+        case "detune": ramp(n.src?.detune ?? n.proc?.detune, v); break;
+        case "qualityFactor": ramp(n.proc?.Q, v); break;
+        case "delayTime": ramp(n.proc?.delayTime, v); break;
+        case "playbackRate": case "pitch": ramp(n.src?.playbackRate, v); break;
+        case "threshold": case "knee": case "ratio": case "attack": case "release": ramp(n.proc?.[field], v); break;
+        case "referenceDistance": if (n.panner) n.panner.refDistance = v; break;
+        case "maxDistance": if (n.panner) n.panner.maxDistance = v; break;
+        case "rolloffFactor": if (n.panner) n.panner.rolloffFactor = v; break;
+        case "coneOuterGain": if (n.panner) n.panner.coneOuterGain = v; break;
+        case "type": {
+          const ty = String(text).trim().replace(/^"|"$/g, "").toLowerCase();
+          try { if (n.src instanceof OscillatorNode && ty !== "custom") n.src.type = ty; else if (n.proc instanceof BiquadFilterNode) n.proc.type = ty; } catch { /* not a Web Audio type */ }
+          break;
+        }
+        default: break; // location and direction arrive through sound_poses()
+      }
+    }
   }
 
   /** poses = Viewer.sound_poses(): 6 floats per graph, then the camera's eye, forward and up.
    *  paths = Viewer.sound_paths() (optional): per graph, the direct path's transmission, then
    *  MAX_ECHOES × (delay, gain, image x, y, z). */
-  update(poses, paths) {
+  update(poses, paths, events) {
+    if (events) this.apply(events);
     const t = this.ctx.currentTime, L = this.ctx.listener;
     if (paths && paths.length) this.echo(paths, t);
     this.panners.forEach((p, i) => {
@@ -161,7 +203,10 @@ export class X3DSound {
     } else {
       gain.connect(this.out); // AudioDestination, StreamAudioDestination
     }
-    if (n.def) this.byDef.set(n.def, gain);
+    if (n.def) {
+      this.byDef.set(n.def, gain);
+      this.live.set(n.def, { kind: n.kind, gain, base: num(f, "gain", 1), intensity: num(f, "intensity", 1), enabled, panner });
+    }
     for (const i of n.inputs) (await this.node(i, base))?.connect(gain);
     return panner;
   }
@@ -169,7 +214,7 @@ export class X3DSound {
   async node(n, base) {
     const f = n.fields, c = this.ctx;
     if (n.def && this.byDef.has(n.def) && n.kind !== "PeriodicWave") return this.byDef.get(n.def); // USE
-    let out = null, input = null;
+    let out = null, input = null, src = null;
     const g = () => new GainNode(c, { gain: bool(f, "enabled", true) ? num(f, "gain", 1) : 0 });
     switch (n.kind) {
       case "OscillatorSource": {
@@ -181,13 +226,13 @@ export class X3DSound {
           const len = Math.max(2, re.length, im.length), pad = (a) => Float32Array.from({ length: len }, (_, k) => a[k] ?? 0);
           o.setPeriodicWave(c.createPeriodicWave(pad(re), pad(im)));
         } else o.type = type.toLowerCase();
-        out = g(); o.connect(out); o.start(); this.sources.push(o);
+        out = g(); o.connect(out); o.start(); this.sources.push(o); src = o;
         break;
       }
       case "AudioClip": case "BufferAudioSource": {
         out = g();
         const s = new AudioBufferSourceNode(c, { loop: bool(f, "loop", false), playbackRate: num(f, "pitch", num(f, "playbackRate", 1)), detune: num(f, "detune", 0) });
-        s.connect(out);
+        s.connect(out); src = s;
         const buf = await this.fetchAudio(urls(f), base);
         if (buf) { s.buffer = buf; s.start(); this.sources.push(s); } else this.notes.push(`${n.kind}${n.def ? " " + n.def : ""}: no playable url`);
         break;
@@ -225,7 +270,10 @@ export class X3DSound {
       case "PeriodicWave": return null; // read by its OscillatorSource
       default: this.notes.push(`${n.kind}: not a sound node`); return null;
     }
-    if (n.def) this.byDef.set(n.def, out);
+    if (n.def) {
+      this.byDef.set(n.def, out);
+      this.live.set(n.def, { kind: n.kind, gain: out, base: num(f, "gain", 1), intensity: 1, enabled: bool(f, "enabled", true), src, proc: input !== out ? input : null });
+    }
     for (const i of n.inputs) (await this.node(i, base))?.connect(input ?? out);
     return out;
   }

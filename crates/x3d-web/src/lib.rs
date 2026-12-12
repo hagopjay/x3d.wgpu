@@ -179,6 +179,13 @@ impl Viewer {
         x3d_scene::sound::to_json(&self.scene.sounds)
     }
 
+    /// Sound fields that events changed since the last call (ROUTEs and Scripts writing a Gain's `gain`,
+    /// an OscillatorSource's `frequency`…), as JSON `[["DEF","field","value"],…]`, latest value per field.
+    /// `web/sound.mjs` applies them to the Web Audio nodes it built from `sound_graph`.
+    pub fn sound_events(&mut self) -> String {
+        x3d_scene::sound::events_json(&self.scene.take_sound_events())
+    }
+
     /// The room the scene's AcousticProperties surfaces enclose, as JSON (`{"rt60", "wet", "volume",
     /// "area"}` or `null`; see `x3d_scene::sound::Room`), for `web/sound.mjs`'s reverb.
     pub fn sound_room(&self) -> String {
@@ -738,7 +745,10 @@ impl Viewer {
     fn draw_truth(&mut self, target: &wgpu::TextureView, seconds: f64) {
         let Some(t) = &mut self.truth else { return };
         let gpu = &self.gpu;
-        t.tracer.resize(&gpu.device, x3d_render::pathtrace::live_size(&gpu.device, (self.config.width, self.config.height)));
+        t.tracer.resize(
+            &gpu.device,
+            x3d_render::pathtrace::live_size(&gpu.device, (self.config.width, self.config.height)),
+        );
         let size = t.tracer.size();
         let options = x3d_render::pathtrace::TruthOptions {
             spp: 0,
