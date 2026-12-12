@@ -1230,7 +1230,7 @@ impl Renderer {
             extra: false,
         };
         let probe = self.create_pipeline(&module, key);
-        if let Some(err) = pollster::block_on(scope.pop()) {
+        if let Some(err) = crate::gpu::scope_error(scope.pop()) {
             return Err(err.to_string());
         }
         self.shader = module;
