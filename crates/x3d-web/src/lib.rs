@@ -230,9 +230,16 @@ impl Viewer {
         out
     }
 
+    /// The browser took the GPU device away (a GPU process crash, a driver reset, a shader that ran too
+    /// long). Everything made from it is dead: the page should drop this Viewer and create a new one.
+    pub fn device_lost(&self) -> bool {
+        self.gpu.is_lost()
+    }
+
     /// Replace the scene with X3D (XML encoding) text. Returns a one-line
     /// summary; a parse error comes back as the rejection, with its line.
     pub fn load_scene(&mut self, xml: &str) -> Result<String, JsValue> {
+        self.check_device()?;
         let mut scene = x3d_scene::parse_str(xml).map_err(js_err)?;
         scene.advance(0.0);
         self.renderer.set_scene(&scene);
@@ -255,6 +262,7 @@ impl Viewer {
 
     /// Draw one frame; `seconds` is the animation clock.
     pub fn frame(&mut self, seconds: f64) -> Result<(), JsValue> {
+        self.check_device()?;
         self.now = seconds;
         self.renderer.advance_particles(&self.scene, seconds);
         let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
@@ -780,6 +788,11 @@ impl Viewer {
 }
 
 impl Viewer {
+    /// An error instead of a call into a lost device (which panics inside wgpu and leaves the Viewer unusable).
+    fn check_device(&self) -> Result<(), JsValue> {
+        if self.gpu.is_lost() { Err(JsValue::from_str("GPU device lost: create a new Viewer")) } else { Ok(()) }
+    }
+
     fn draw_truth(&mut self, target: &wgpu::TextureView, seconds: f64) {
         let Some(t) = &mut self.truth else { return };
         let gpu = &self.gpu;

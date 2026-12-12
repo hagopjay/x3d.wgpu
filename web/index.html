@@ -145,7 +145,21 @@ function report(notes) {
   for (const r of rows) { const tr = t.insertRow(); r.forEach((x) => { tr.insertCell().textContent = x; }); }
 }
 
+let restarts = [];
 function loop(now) {
+  // The browser can take the GPU away (GPU process crash, driver reset, a shader that ran too long).
+  // Everything made from the old device is dead: start again on a new one, at most twice a minute.
+  if (viewer && viewer.device_lost()) {
+    viewer = null;
+    restarts = restarts.filter((t) => now - t < 60000);
+    if (restarts.length < 2) {
+      restarts.push(now);
+      status(`<span class="bad">The GPU device was lost; starting again.</span>`);
+      start($("backend").value);
+    } else {
+      status(`<span class="bad">The GPU device was lost again. Pick another scene or backend and press Apply backend.</span>`);
+    }
+  }
   if (viewer) {
     try { viewer.frame((now - t0) / 1000); if (sound) sound.update(viewer.sound_poses(), viewer.sound_paths(), viewer.sound_events()); } catch (e) { err = String(e); }
     frames++;
