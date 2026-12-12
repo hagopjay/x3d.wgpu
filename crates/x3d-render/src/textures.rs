@@ -681,7 +681,26 @@ fn decode(t: &x3d_scene::TextureRef) -> Option<image::RgbaImage> {
 
 /// Upload pictures as the layers of one 2D array with a full mip chain, each resized to the largest (at most
 /// 4096 on a side).
-fn upload_layers(device: &wgpu::Device, queue: &wgpu::Queue, images: Vec<image::RgbaImage>, label: &str) -> GpuTexture {
+/// The fewest layers an array texture gets, so that the WebGL2 backend keeps it an array.
+pub(crate) const ARRAY_MIN_LAYERS: u32 = 2;
+
+/// Repeat the last picture (or white) until there are `ARRAY_MIN_LAYERS`.
+fn pad_layers(images: &mut Vec<image::RgbaImage>) {
+    while images.len() < ARRAY_MIN_LAYERS as usize {
+        let pad = images.last().cloned().unwrap_or_else(|| image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])));
+        images.push(pad);
+    }
+}
+
+fn upload_layers(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    mut images: Vec<image::RgbaImage>,
+    label: &str,
+) -> GpuTexture {
+    // Two layers at least: WebGL2 binds a one-layer texture as a plain 2D texture, and the shader's
+    // texture_2d_array then fails every draw ("Mismatch between texture format and sampler type").
+    pad_layers(&mut images);
     let (w, h) = images
         .iter()
         .map(image::ImageBuffer::dimensions)
@@ -689,7 +708,7 @@ fn upload_layers(device: &wgpu::Device, queue: &wgpu::Queue, images: Vec<image::
         .unwrap_or((1, 1));
     let (w, h) = (w.clamp(1, 4096), h.clamp(1, 4096));
     let levels = w.max(h).ilog2() + 1;
-    let n = images.len().max(1) as u32;
+    let n = images.len() as u32;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: n },
@@ -820,4 +839,23 @@ fn upload_cube(device: &wgpu::Device, queue: &wgpu::Queue, size: u32, faces: &[V
         ..Default::default()
     });
     GpuTexture { view, has_alpha: false, bytes }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn array_textures_keep_two_layers() {
+        let mut none = Vec::new();
+        pad_layers(&mut none);
+        assert_eq!(none.len(), 2);
+        let red = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        let mut one = vec![red.clone()];
+        pad_layers(&mut one);
+        assert_eq!(one, vec![red.clone(), red.clone()]);
+        let mut three = vec![red.clone(); 3];
+        pad_layers(&mut three);
+        assert_eq!(three.len(), 3);
+    }
 }
