@@ -150,4 +150,9 @@ impl ScriptHost for Both<'_> {
         v.extend(self.1.event_with(node, field, value, now, ctx));
         v
     }
+    fn events_processed_with(&mut self, node: u32, now: f64, ctx: &mut EventCtx<'_>) -> Vec<(String, Value)> {
+        let mut v = self.0.events_processed_with(node, now, ctx);
+        v.extend(self.1.events_processed_with(node, now, ctx));
+        v
+    }
 }
