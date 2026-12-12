@@ -366,7 +366,7 @@ impl Program {
         });
         let stride = compiled.block.size.next_multiple_of(device.limits().min_uniform_buffer_offset_alignment);
         let (buffer, bind_group) = uniform_buffer(device, &bind_layout, stride, compiled.block.size, slots);
-        if let Some(e) = pollster::block_on(scope.pop()) {
+        if let Some(e) = crate::gpu::scope_error(scope.pop()) {
             return Err(e.to_string());
         }
         Ok(Self {
@@ -411,7 +411,7 @@ impl Program {
         if !self.pipelines.contains_key(&(primitive, blend, format)) {
             let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let pipeline = self.create(device, primitive, blend, target);
-            if let Some(e) = pollster::block_on(scope.pop()) {
+            if let Some(e) = crate::gpu::scope_error(scope.pop()) {
                 log::warn!("{}: {e}", self.label);
                 return None;
             }

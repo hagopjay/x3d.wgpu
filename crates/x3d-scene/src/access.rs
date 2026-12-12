@@ -96,6 +96,9 @@ pub fn fields_of(nodes: &[AnimNode], node: u32) -> &'static [(&'static str, &'st
             ("loop", "SFBool"),
             ("enabled", "SFBool"),
             ("isActive", "SFBool"),
+            ("pauseTime", "SFTime"),
+            ("resumeTime", "SFTime"),
+            ("isPaused", "SFBool"),
         ],
         _ => &[],
     }
@@ -245,17 +248,20 @@ impl Scene {
                 },
                 _ => None,
             },
-            AnimNode::Behaviour(Behaviour::TimeSensor { cycle, looping, start, stop, enabled, active, .. }) => {
-                match field {
-                    "startTime" => v(Value::Time(*start)),
-                    "stopTime" => v(Value::Time(*stop)),
-                    "cycleInterval" => v(Value::Time(*cycle)),
-                    "loop" => v(Value::Bool(*looping)),
-                    "enabled" => v(Value::Bool(*enabled)),
-                    "isActive" => v(Value::Bool(*active)),
-                    _ => None,
-                }
-            }
+            AnimNode::Behaviour(Behaviour::TimeSensor {
+                cycle, looping, start, stop, enabled, active, timing, ..
+            }) => match field {
+                "pauseTime" => v(Value::Time(timing.pause)),
+                "resumeTime" => v(Value::Time(timing.resume)),
+                "isPaused" => v(Value::Bool(timing.paused)),
+                "startTime" => v(Value::Time(*start)),
+                "stopTime" => v(Value::Time(*stop)),
+                "cycleInterval" => v(Value::Time(*cycle)),
+                "loop" => v(Value::Bool(*looping)),
+                "enabled" => v(Value::Bool(*enabled)),
+                "isActive" => v(Value::Bool(*active)),
+                _ => None,
+            },
             AnimNode::Behaviour(_) => None,
         }
     }
