@@ -69,3 +69,38 @@ fn use_shares_a_source() {
     assert_eq!(s.sounds[1].root.inputs[0].fields["frequency"], "440");
     assert_eq!(s.sounds[1].root.inputs[0].def.as_deref(), Some("O"));
 }
+
+const LIVE: &str = r#"<X3D profile="Full" version="4.0"><Scene>
+  <TimeSensor DEF="Clock" loop="true" cycleInterval="2"/>
+  <ScalarInterpolator DEF="Env" key="0 1" keyValue="0 1"/>
+  <ScalarInterpolator DEF="Sweep" key="0 1" keyValue="220 440"/>
+  <SpatialSound DEF="Snd" location="0 0 0">
+    <Gain DEF="Vol" gain="0"><OscillatorSource DEF="Osc" frequency="220"/></Gain>
+  </SpatialSound>
+  <ROUTE fromNode="Clock" fromField="fraction_changed" toNode="Env" toField="set_fraction"/>
+  <ROUTE fromNode="Env" fromField="value_changed" toNode="Vol" toField="gain"/>
+  <ROUTE fromNode="Clock" fromField="fraction_changed" toNode="Sweep" toField="set_fraction"/>
+  <ROUTE fromNode="Sweep" fromField="value_changed" toNode="Osc" toField="set_frequency"/>
+</Scene></X3D>"#;
+
+#[test]
+fn routed_sound_fields_reach_the_host() {
+    let mut s = x3d_scene::parse_str(LIVE).unwrap();
+    s.advance(1.0);
+    let events = s.take_sound_events();
+    let get =
+        |def: &str, field: &str| events.iter().find(|e| e.def == def && e.field == field).map(|e| e.value.clone());
+    let gain: f32 = get("Vol", "gain").expect("a gain event").parse().unwrap();
+    assert!(gain > 0.0 && gain <= 1.0, "gain {gain}");
+    let f: f32 = get("Osc", "frequency").expect("a frequency event").parse().unwrap();
+    assert!((220.0..=440.0).contains(&f), "frequency {f}");
+    // The graph reads the value now, and the queue is drained.
+    assert_eq!(s.sounds[0].root.inputs[0].fields["gain"], gain.to_string());
+    assert!(s.take_sound_events().is_empty());
+    let json = x3d_scene::sound::events_json(&[x3d_scene::sound::SoundEvent {
+        def: "Vol".into(),
+        field: "gain".into(),
+        value: "0.5".into(),
+    }]);
+    assert_eq!(json, r#"[["Vol","gain","0.5"]]"#);
+}

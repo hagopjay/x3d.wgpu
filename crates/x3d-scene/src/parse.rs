@@ -4972,6 +4972,14 @@ impl<'a, 'i> Loader<'a, 'i> {
                 {
                     self.scene.report.ignored(&format!("ROUTE to {to_kind}.{}", field_name(to_field)));
                 }
+                // A field the event graph does not animate on this node: say so rather than drop its events.
+                (Some(_), Some(to))
+                    if !route_target_takes(&self.scene.animation.nodes[to as usize], field_name(to_field)) =>
+                {
+                    self.scene
+                        .report
+                        .ignored(&format!("ROUTE to {to_kind}.{} (not animated here)", field_name(to_field)));
+                }
                 (Some(from), Some(to)) => {
                     // A CoordinateInterpolator into a Coordinate: the morph takes the interpolator's rows.
                     if let (
@@ -5120,13 +5128,18 @@ impl<'a, 'i> Loader<'a, 'i> {
         } else {
             match n.name() {
                 "TimeSensor" => AnimNode::Behaviour(Behaviour::TimeSensor {
-                    cycle: f64::from(n.field_or("cycleInterval", 1.0f32).unwrap_or(1.0)),
+                    // SFTime is a double: read it as one (an f32 loses sub-microsecond cycles).
+                    cycle: n.field_or("cycleInterval", 1.0f64).unwrap_or(1.0).max(1e-6),
                     looping: n.field_or("loop", false).unwrap_or(false),
                     start: n.field_or("startTime", 0.0f64).unwrap_or(0.0),
                     stop: n.field_or("stopTime", 0.0f64).unwrap_or(0.0),
                     enabled: n.field_or("enabled", true).unwrap_or(true),
                     active: false,
                     finished: f64::NAN,
+                    timing: Box::new(crate::runtime::Timing::new(
+                        n.field_or("pauseTime", 0.0f64).unwrap_or(0.0),
+                        n.field_or("resumeTime", 0.0f64).unwrap_or(0.0),
+                    )),
                 }),
                 // Only a Viewpoint the scene drew becomes a source; the first is bound at load.
                 "Viewpoint" | "OrthoViewpoint" | "GeoViewpoint" => {
@@ -5340,6 +5353,9 @@ impl<'a, 'i> Loader<'a, 'i> {
                     AnimNode::Target(Target::DisRadio(*self.radio_ids.get(&n.id())?))
                 }
                 "DISEntityManager" => AnimNode::Target(Target::DisManager(*self.manager_ids.get(&n.id())?)),
+                name if crate::sound::is_sound_node(name) => {
+                    AnimNode::Target(Target::Sound(n.attribute("DEF").unwrap_or(def).to_owned()))
+                }
                 "GeoLocation" => AnimNode::Target(Target::GeoLocation {
                     nodes: users,
                     system: self.geo_system(n),
@@ -5697,4 +5713,27 @@ fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
         return None;
     }
     crate::fields::base64_decode(payload)
+}
+
+/// Whether events into `field` (normal form) of event-graph node `node` change anything. Only the node
+/// kinds whose fields [`crate::access::fields_of`] lists are checked; the others take what they name.
+fn route_target_takes(node: &AnimNode, field: &str) -> bool {
+    use crate::runtime::Target;
+    match node {
+        AnimNode::Target(
+            t @ (Target::Transform { .. }
+            | Target::Material(_)
+            | Target::Light(_)
+            | Target::Switch(_)
+            | Target::TextureTransform { .. }),
+        ) => {
+            field == "visible"
+                || crate::access::fields_of(std::slice::from_ref(node), 0).iter().any(|(f, _)| *f == field)
+                || (matches!(t, Target::Transform { .. })
+                    && matches!(field, "addChildren" | "removeChildren" | "children"))
+        }
+        AnimNode::Target(Target::Sound(_)) => crate::sound::LIVE_FIELDS.iter().any(|(f, _)| *f == field),
+        AnimNode::Behaviour(Behaviour::Viewpoint { .. }) => field == "bind",
+        _ => true,
+    }
 }

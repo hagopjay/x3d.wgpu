@@ -1172,6 +1172,8 @@ pub struct Scene {
     pub proto_fields: std::collections::BTreeMap<(String, String), Vec<(String, String)>>,
     /// X3D 4 Sound graphs (SpatialSound, Sound, AudioDestination…), played by a host; see `sound`.
     pub sounds: Vec<crate::sound::SoundGraph>,
+    /// Sound fields events changed since the host last took them ([`Scene::take_sound_events`]).
+    pub sound_events: Vec<crate::sound::SoundEvent>,
     /// X3D 4 RigidBodyCollections, simulated by a host (the `x3d-physics` crate); see `physics`.
     pub physics: Vec<crate::physics::BodyCollection>,
     /// X3D 4 CollisionSensors (see [`crate::physics::CollisionSensor`]).
@@ -1351,6 +1353,24 @@ impl ParticleGeometry {
 }
 
 impl Scene {
+    /// Record a Sound field event: update the field text in [`Scene::sounds`] (so `sound_graph` and
+    /// poses read the value now) and queue it for the host, latest value per (DEF, field).
+    pub(crate) fn sound_event(&mut self, def: &str, field: &str, value: String) {
+        if !crate::sound::set_field(&mut self.sounds, def, field, &value) {
+            return;
+        }
+        if let Some(e) = self.sound_events.iter_mut().find(|e| e.def == def && e.field == field) {
+            e.value = value;
+        } else if self.sound_events.len() < 4096 {
+            self.sound_events.push(crate::sound::SoundEvent { def: def.to_owned(), field: field.to_owned(), value });
+        }
+    }
+
+    /// The Sound field changes since the last call, oldest first (see [`crate::sound::SoundEvent`]).
+    pub fn take_sound_events(&mut self) -> Vec<crate::sound::SoundEvent> {
+        std::mem::take(&mut self.sound_events)
+    }
+
     /// Add an inlined scene's contents, placed by `m`. Its Background and
     /// NavigationInfo don't bind (X3D: only the main scene's do).
     /// `scopes`, `clips`: the light scopes the Inline itself sits in and the ClipPlanes that cut it; `sensors`: the pointing-device sensors around it

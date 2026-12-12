@@ -8,8 +8,8 @@
 //! - one global per field, holding its value;
 //! - the Script's code.
 //!
-//! An event into field `f` calls the function `f(value, timestamp)` (for an inputOutput field, `set_f`),
-//! then `eventsProcessed()`. Every output field the code assigned (or changed in place, `pos.x = 1`) sends
+//! An event into field `f` calls the function `f(value, timestamp)` (for an inputOutput field, `set_f`).
+//! Once every event of the timestamp has reached the Script, `eventsProcessed()` runs, once. Every output field the code assigned (or changed in place, `pos.x = 1`) sends
 //! its value as an event, in the same cascade. `initialize()` runs at load; what it sends leaves in the
 //! first frame.
 //!
@@ -614,6 +614,31 @@ impl ScriptHost for JsHost {
             }
         }
         // Put it back where it was (the order of guests is load order).
+        self.guests.push(g);
+        let last = self.guests.len() - 1;
+        self.guests.swap(gi, last);
+        events
+    }
+
+    fn events_processed_with(&mut self, node: u32, now: f64, ctx: &mut EventCtx<'_>) -> Vec<(String, Value)> {
+        let Some(gi) = self.guests.iter().position(|g| g.anim == node && !g.broken) else { return Vec::new() };
+        let mut g = self.guests.swap_remove(gi);
+        snapshot(&mut g, ctx.scene, ctx.nodes, ctx.pool);
+        created_base(&mut g, ctx.created_base + ctx.created.len());
+        let sent = call(&mut g.ctx, "__x3d_processed", &[now.into()]);
+        self.drain_prints(&mut g);
+        let mut events = Vec::new();
+        match sent {
+            Ok(v) => events = outputs(&mut g, &v).into_iter().map(|(f, o)| (f, resolve(o, ctx.pool))).collect(),
+            Err(e) => self.note(&g.def, &format!("eventsProcessed: {e}")),
+        }
+        for (n, f, o) in direct_writes(&mut g) {
+            let v = resolve(o, ctx.pool);
+            ctx.direct.push((n, f, v));
+        }
+        let (created, structure) = structure_taken(&mut g);
+        ctx.created.extend(created);
+        ctx.structure.extend(structure);
         self.guests.push(g);
         let last = self.guests.len() - 1;
         self.guests.swap(gi, last);

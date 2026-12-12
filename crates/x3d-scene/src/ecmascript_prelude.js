@@ -403,6 +403,13 @@ function __x3d_event(name, raw, time) {
   } else {
     __x3d_call(name, v, time);
   }
+  return __x3d_collect();
+}
+
+// Every event of this timestamp has been delivered (19777-1 6.6, 19775-1 29.2.5): eventsProcessed runs
+// once, not once per event.
+function __x3d_processed(time) {
+  Browser.currentTime = time;
   __x3d_call("eventsProcessed");
   return __x3d_collect();
 }

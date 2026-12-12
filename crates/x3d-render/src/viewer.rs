@@ -1019,6 +1019,11 @@ impl ApplicationHandler<UserEvent> for App {
                         changes.transforms = true;
                         changes.lights = true;
                     }
+                    // A ROUTEd set_bind moved the Viewpoint stack: the camera goes there.
+                    if let Some(vp) = changes.viewpoint.filter(|&vp| vp < self.scene.viewpoints.len()) {
+                        s.viewpoint = vp;
+                        s.camera = camera_for(&self.scene, Some(vp));
+                    }
                     s.renderer.update(&self.scene, &changes);
                 }
                 let st = self.scene.report.stats;

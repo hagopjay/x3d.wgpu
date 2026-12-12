@@ -142,7 +142,7 @@ fn array(
     pictures: &[Option<image::RgbaImage>],
 ) -> wgpu::TextureView {
     // Two layers at least: WebGL2 decides "2D or array" from the layer count, and the shader reads an array.
-    let layers = (pictures.len() as u32).max(2);
+    let layers = (pictures.len() as u32).max(crate::textures::ARRAY_MIN_LAYERS);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("projector pictures"),
         size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },

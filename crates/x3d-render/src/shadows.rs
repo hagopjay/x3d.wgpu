@@ -248,7 +248,11 @@ impl ShadowMaps {
         let array = |label, size: u32, layers: u32| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d { width: size.max(1), height: size.max(1), depth_or_array_layers: layers.max(1) },
+                size: wgpu::Extent3d {
+                    width: size.max(1),
+                    height: size.max(1),
+                    depth_or_array_layers: layers.max(crate::textures::ARRAY_MIN_LAYERS),
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,

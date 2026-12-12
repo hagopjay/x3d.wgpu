@@ -72,6 +72,27 @@ pub struct Gpu {
     pub lost: Arc<AtomicBool>,
 }
 
+/// The error a `push_error_scope` caught, from its `pop()` future.
+///
+/// Natively the answer is waited for. In the browser, WebGPU answers through a promise and wasm cannot block
+/// (`pollster` would wait on a condvar, which panics there and leaves the Viewer unusable). So on wasm the
+/// scope is popped and only an answer that is already there counts; anything later still reaches the
+/// uncaptured-error log.
+pub fn scope_error(pop: impl std::future::Future<Output = Option<wgpu::Error>>) -> Option<wgpu::Error> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pollster::block_on(pop)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut pop = std::pin::pin!(pop);
+        match pop.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+            std::task::Poll::Ready(e) => e,
+            std::task::Poll::Pending => None,
+        }
+    }
+}
+
 pub fn make_instance(backend: Backend) -> wgpu::Instance {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
     desc.backends = backend.to_wgpu();

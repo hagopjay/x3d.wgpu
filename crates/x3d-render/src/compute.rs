@@ -243,7 +243,7 @@ impl ComputeHost {
             layout: &bind_layout,
             entries: &group_entries,
         });
-        if let Some(e) = pollster::block_on(scope.pop()) {
+        if let Some(e) = crate::gpu::scope_error(scope.pop()) {
             return Err(e.to_string());
         }
         Ok(Kernel {
