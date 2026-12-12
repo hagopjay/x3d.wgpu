@@ -372,6 +372,40 @@ impl Viewer {
         reached
     }
 
+    /// Live edit, as an SAI client's `setValue`: one field of many nodes, with `width` floats a handle in `values`.
+    /// `width` picks the field type: 0 SFBool (non-zero is TRUE), 1 SFFloat (an SFInt32 field such as `whichChoice`
+    /// takes it too), 2 SFVec2f, 3 SFVec3f / SFColor, 4 SFRotation (axis x y z, angle). Any field the event graph
+    /// takes works: a light's `intensity`, `color` or `on`, a material's `emissiveColor` or `transparency`, a Switch's
+    /// `whichChoice`, a ComposedShader uniform, a Transform's `translation`. A node needs an event-graph handle
+    /// ([`Viewer::handle`]): a ROUTE, or its DEF in a `MetadataString name='sync'`. Returns how many handles took it.
+    pub fn set_field(&mut self, handles: &[i32], field: &str, width: u32, values: &[f32]) -> u32 {
+        use x3d_scene::runtime::Value;
+        let w = width.max(1) as usize;
+        let (mut all, mut reached) = (x3d_scene::runtime::Changes::default(), 0);
+        for (&h, v) in handles.iter().zip(values.chunks_exact(w)) {
+            let Ok(h) = u32::try_from(h) else { continue };
+            let value = match width {
+                0 => Value::Bool(v[0] != 0.0),
+                1 => Value::Float(v[0]),
+                2 => Value::Vec2(glam::Vec2::new(v[0], v[1])),
+                3 => Value::Vec3(glam::Vec3::new(v[0], v[1], v[2])),
+                4 => Value::Rotation(glam::Quat::from_axis_angle(
+                    glam::Vec3::new(v[0], v[1], v[2]).normalize_or(glam::Vec3::Y),
+                    v[3],
+                )),
+                _ => continue,
+            };
+            let c = self.scene.set_field(h, field, value);
+            reached += u32::from(c.any());
+            all.merge(c);
+        }
+        if all.any() {
+            self.scene.finish_edits(&all);
+            self.renderer.update(&self.scene, &all);
+        }
+        reached
+    }
+
     /// Put the camera somewhere: orbit target, distance, yaw and pitch in radians (as x3d-render's orbit camera).
     pub fn set_camera(&mut self, x: f32, y: f32, z: f32, distance: f32, yaw: f32, pitch: f32) {
         self.camera.target = glam::Vec3::new(x, y, z);

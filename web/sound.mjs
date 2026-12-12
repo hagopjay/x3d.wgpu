@@ -18,6 +18,15 @@
 // gives the late reverb: Sabine's RT60 for the room the surfaces enclose and how much they reflect;
 // setRoom() mixes in a convolution reverb with a decaying noise impulse of that length.
 //
+// Field events from the page (SAI setValue, or a score): set(def, field, value, when, opts) writes an X3D
+// field of a DEFed sound node at an AudioContext time, with optional glide (setTargetAtTime), ramp
+// (linearRampToValueAtTime) or cancel. An AudioClip's or BufferAudioSource's startTime plays it again from
+// the top (X3DTimeDependentNode), so one DEFed clip can be struck as often as a score asks; stopTime stops
+// it. A clip that names a startTime in the file waits for that event; one that names none plays as soon as
+// it loads, as before. analyser(def) returns an Analyser's AnalyserNode, so a page can read what the
+// scene's graph hears. BufferAudioSource also takes inline samples: buffer (MFFloat, channels
+// interleaved), numberOfChannels and sampleRate, as X3D 4 defines them.
+//
 // Live fields: ROUTEs and Scripts that write a Gain's `gain`, an OscillatorSource's `frequency`, a
 // BiquadFilter's `qualityFactor`… reach Web Audio through Viewer.sound_events(): pass it to apply()
 // (or as update()'s third argument) every frame and each change ramps the matching AudioParam.
@@ -32,17 +41,82 @@ const ECHOES = 6; // x3d_scene::sound::MAX_ECHOES
 const DISTANCE = { LINEAR: "linear", INVERSE: "inverse", EXPONENTIAL: "exponential" };
 
 export class X3DSound {
-  constructor(ctx = new AudioContext()) {
+  /** `dest`: where everything ends (default the speakers; a page may pass its own master bus). */
+  constructor(ctx = new AudioContext(), dest = ctx.destination) {
     this.ctx = ctx;
+    this.dest = dest;
     this.out = new GainNode(ctx, { gain: 1 });
-    this.out.connect(ctx.destination);
+    this.out.connect(dest);
     this.panners = []; // index = graph order; null for graphs without a position
     this.spatial = []; // index = graph order: { feed, direct, options, taps } for graphs with a panner
     this.sources = [];
     this.listener = null; // a ListenerPointSource that does not track the view
     this.notes = [];
     this.byDef = new Map();
-    this.live = new Map(); // DEF → { kind, gain, base, enabled, src, proc, panner } for apply()
+    this.live = new Map(); // DEF → { kind, gain, base, enabled, src, proc, panner, clip } for apply() and set()
+    this.onfield = null; // (def, field, value, when) after each set(), for a page that shows the events
+  }
+
+  /** The AudioParam that X3D field `field` of a live node maps to, or null. */
+  param(n, field) {
+    switch (field) {
+      case "gain": return n.gain?.gain ?? null;
+      case "frequency": return n.src?.frequency ?? n.proc?.frequency ?? null;
+      case "detune": return n.src?.detune ?? n.proc?.detune ?? null;
+      case "qualityFactor": return n.proc?.Q ?? null;
+      case "delayTime": return n.proc?.delayTime ?? null;
+      case "playbackRate": case "pitch": return n.src?.playbackRate ?? null;
+      case "threshold": case "knee": case "ratio": case "attack": case "release": return n.proc?.[field] ?? null;
+      default: return null;
+    }
+  }
+
+  /** Write X3D field `field` of the sound node DEFed `def` at AudioContext time `when` (default now).
+   *  opts.glide: time constant to settle with (setTargetAtTime); opts.ramp: a linear ramp that reaches `value` at
+   *  when + ramp, from what the previous event left; opts.cancel: drop this field's later events first.
+   *  For startTime: opts.pitch scales the playback rate and opts.gain the level of this one strike.
+   *  Returns false when there is no such node or field. */
+  set(def, field, value, when = this.ctx.currentTime, opts = {}) {
+    const n = this.live.get(def);
+    if (!n) return false;
+    const t = Math.max(when, this.ctx.currentTime);
+    let ok = false;
+    if (n.clip && field === "startTime") { this.strike(n, t, opts); ok = true; }
+    else if (field === "stopTime") {
+      for (const s of n.playing ?? (n.src ? [n.src] : [])) { try { s.stop(t); } catch { /* not started */ } }
+      ok = true;
+    } else {
+      if (field === "gain") n.base = value;
+      const p = field === "enabled" ? n.gain?.gain : this.param(n, field);
+      const v = field === "enabled" ? (value ? n.base * n.intensity : 0) : field === "gain" ? value * n.intensity : value;
+      if (field === "enabled") n.enabled = !!value;
+      if (p) {
+        if (opts.cancel) p.cancelScheduledValues(t);
+        if (opts.ramp) p.linearRampToValueAtTime(v, t + opts.ramp); // from the value the last event left
+        else if (opts.glide) p.setTargetAtTime(v, t, opts.glide);
+        else p.setValueAtTime(v, t);
+        ok = true;
+      }
+    }
+    if (ok && this.onfield) this.onfield(def, field, value, t);
+    return ok;
+  }
+
+  /** The AnalyserNode of the Analyser DEFed `def`, or null. */
+  analyser(def) { const p = this.live.get(def)?.proc; return p instanceof AnalyserNode ? p : null; }
+
+  /** Play a clip's buffer from the top at `t` (opts.pitch scales its playbackRate, opts.gain its level). */
+  strike(n, t, opts = {}) {
+    const c = n.clip;
+    if (!c.buffer) return;
+    const s = new AudioBufferSourceNode(this.ctx, { buffer: c.buffer, loop: c.loop, playbackRate: c.rate * (opts.pitch ?? 1) });
+    let to = n.gain;
+    if (opts.gain !== undefined) { to = new GainNode(this.ctx, { gain: opts.gain }); to.connect(n.gain); }
+    s.connect(to); s.start(t);
+    const ends = c.loop ? Infinity : t + c.buffer.duration / s.playbackRate.value;
+    n.playing = (n.playing ?? []).filter((p) => p.endsAt > this.ctx.currentTime);
+    s.endsAt = ends; n.playing.push(s); n.src = s; this.sources.push(s);
+    s.onended = () => { const i = this.sources.indexOf(s); if (i >= 0) this.sources.splice(i, 1); };
   }
 
   /** Build every graph from Viewer.sound_graph() JSON; `base` resolves relative urls. */
@@ -67,7 +141,7 @@ export class X3DSound {
     }
     const conv = new ConvolverNode(c, { buffer: ir });
     const wet = new GainNode(c, { gain: room.wet });
-    this.out.connect(conv).connect(wet).connect(c.destination);
+    this.out.connect(conv).connect(wet).connect(this.dest);
     this.reverb = conv;
   }
 
@@ -76,7 +150,7 @@ export class X3DSound {
     this.out.disconnect();
     if (this.reverb) { this.reverb.disconnect(); this.reverb = null; }
     this.out = new GainNode(this.ctx, { gain: 1 });
-    this.out.connect(this.ctx.destination);
+    this.out.connect(this.dest);
     this.panners = []; this.spatial = []; this.sources = []; this.listener = null; this.notes = []; this.byDef = new Map();
     this.live = new Map();
   }
@@ -214,7 +288,7 @@ export class X3DSound {
   async node(n, base) {
     const f = n.fields, c = this.ctx;
     if (n.def && this.byDef.has(n.def) && n.kind !== "PeriodicWave") return this.byDef.get(n.def); // USE
-    let out = null, input = null, src = null;
+    let out = null, input = null, src = null, clip = null;
     const g = () => new GainNode(c, { gain: bool(f, "enabled", true) ? num(f, "gain", 1) : 0 });
     switch (n.kind) {
       case "OscillatorSource": {
@@ -233,8 +307,11 @@ export class X3DSound {
         out = g();
         const s = new AudioBufferSourceNode(c, { loop: bool(f, "loop", false), playbackRate: num(f, "pitch", num(f, "playbackRate", 1)), detune: num(f, "detune", 0) });
         s.connect(out); src = s;
-        const buf = await this.fetchAudio(urls(f), base);
-        if (buf) { s.buffer = buf; s.start(); this.sources.push(s); } else this.notes.push(`${n.kind}${n.def ? " " + n.def : ""}: no playable url`);
+        const buf = (n.kind === "BufferAudioSource" && this.inlineBuffer(f)) || await this.fetchAudio(urls(f), base);
+        const waits = f.startTime !== undefined; // the file names a startTime: wait for a startTime event
+        if (buf && !waits) { s.buffer = buf; s.start(); this.sources.push(s); s.endsAt = s.loop ? Infinity : c.currentTime + buf.duration; }
+        if (!buf) this.notes.push(`${n.kind}${n.def ? " " + n.def : ""}: no playable url`);
+        clip = { buffer: buf, loop: s.loop, rate: s.playbackRate.value, playing: buf && !waits ? [s] : [] };
         break;
       }
       case "MicrophoneSource": case "StreamAudioSource":
@@ -263,6 +340,8 @@ export class X3DSound {
       }
       case "Analyser":
         input = new AnalyserNode(c, { fftSize: num(f, "fftSize", 2048), smoothingTimeConstant: num(f, "smoothingTimeConstant", 0.8) });
+        if (f.minDecibels !== undefined) input.minDecibels = num(f, "minDecibels", -100);
+        if (f.maxDecibels !== undefined) input.maxDecibels = num(f, "maxDecibels", -30);
         out = g(); input.connect(out); break;
       case "ChannelMerger": case "ChannelSplitter": case "ChannelSelector":
         input = out = g(); // channel routing is folded to a pass-through mix
@@ -272,10 +351,20 @@ export class X3DSound {
     }
     if (n.def) {
       this.byDef.set(n.def, out);
-      this.live.set(n.def, { kind: n.kind, gain: out, base: num(f, "gain", 1), intensity: 1, enabled: bool(f, "enabled", true), src, proc: input !== out ? input : null });
+      this.live.set(n.def, { kind: n.kind, gain: out, base: num(f, "gain", 1), intensity: 1, enabled: bool(f, "enabled", true), src, proc: input !== out ? input : null, clip, playing: clip?.playing });
     }
     for (const i of n.inputs) (await this.node(i, base))?.connect(input ?? out);
     return out;
+  }
+
+  /** A BufferAudioSource's inline samples (buffer, channels interleaved), or null. */
+  inlineBuffer(f) {
+    const b = nums(f, "buffer");
+    if (!b.length) return null;
+    const ch = Math.max(1, Math.round(num(f, "numberOfChannels", 1))), rate = num(f, "sampleRate", this.ctx.sampleRate);
+    const len = Math.floor(b.length / ch), ab = this.ctx.createBuffer(ch, len, Math.min(96000, Math.max(8000, rate)));
+    for (let k = 0; k < ch; k++) { const d = ab.getChannelData(k); for (let i = 0; i < len; i++) d[i] = b[i * ch + k]; }
+    return ab;
   }
 
   async fetchAudio(list, base) {
