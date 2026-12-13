@@ -3,6 +3,8 @@
 # Needs: rustup target add wasm32-unknown-unknown; cargo install wasm-bindgen-cli --version 0.2.130
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+# Panic messages carry source paths: keep the builder's home directory out of the published module.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build"
 cargo build -p x3d-web --target wasm32-unknown-unknown --profile web
 out=web/dis/dist
 rm -rf "$out" && mkdir -p "$out/scenes/dis"
