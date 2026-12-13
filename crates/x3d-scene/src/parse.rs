@@ -917,6 +917,16 @@ impl<'a, 'i> Loader<'a, 'i> {
     }
 
     fn visit(&mut self, n: Node<'a, 'i>, world: Mat4, depth: usize) -> Result<()> {
+        // One nesting level costs a few frames, and `visit_node`'s is large in an unoptimised build (about 25 KB),
+        // so MAX_DEPTH levels would overflow a 2 MB thread (libtest's default) near level 80. Grow the stack on
+        // the heap when it runs low instead. wasm32 cannot, and its optimised web build has small frames.
+        #[cfg(not(target_arch = "wasm32"))]
+        return stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || self.visit_here(n, world, depth));
+        #[cfg(target_arch = "wasm32")]
+        self.visit_here(n, world, depth)
+    }
+
+    fn visit_here(&mut self, n: Node<'a, 'i>, world: Mat4, depth: usize) -> Result<()> {
         // A pick sensor's target: remember the draws it becomes (every time it is USEd).
         let target = self.resolve(n).ok().filter(|t| t.attribute("DEF").is_some_and(|d| self.pick_targets.contains(d)));
         let Some(target) = target else { return self.visit_unpicked(n, world, depth) };
