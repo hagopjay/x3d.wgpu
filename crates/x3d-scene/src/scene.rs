@@ -40,6 +40,22 @@ pub struct Vertex {
 // until the GPU vertex layout is updated too.
 const _: () = assert!(std::mem::size_of::<Vertex>() == 52);
 
+/// A second, optional vertex stream: what only some meshes carry. One per vertex of [`Mesh::vertices`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct ExtraVertex {
+    /// X3D 4.1 `Tangent` (xyz, w = ±1 handedness); all zero when the geometry has none.
+    pub tangent: [f32; 4],
+    /// MultiTextureCoordinate's second, third and fourth sets (the first is `Vertex::texcoord`).
+    pub sets: [[f32; 3]; 3],
+}
+
+const _: () = assert!(std::mem::size_of::<ExtraVertex>() == 52);
+
+/// How many texture coordinate sets a mesh carries at most (`Vertex::texcoord` and three in [`ExtraVertex`]).
+pub const MAX_TEXCOORD_SETS: usize = 4;
+
 /// What kind of primitives a mesh's indices describe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Topology {
@@ -110,9 +126,84 @@ pub struct Mesh {
     /// Its colours came from a ColorRGBA node: X_ITE then draws the shape
     /// blended (as transparent), whatever the material says.
     pub rgba_colors: bool,
+    /// A FogCoordinate gave each vertex its fog depth (0 clear … 1 all fog), held in `texcoord[2]`
+    /// in place of a distance from the eye.
+    pub fog_coords: bool,
+    /// TextureCoordinateGenerator modes other than COORD (which is baked into `texcoord`): the vertex shader
+    /// makes each vertex's texture coordinate from its position and normal.
+    pub texgen: Option<TexGen>,
+    /// Per-vertex tangents and texture coordinate sets past the first; empty when the geometry has neither.
+    pub extra: Vec<ExtraVertex>,
+    /// How many texture coordinate sets the geometry gave (1 to [`MAX_TEXCOORD_SETS`]; MultiTexture stage
+    /// *i* reads set min(i, sets − 1)), and the generator modes of sets 2 to 4, if any.
+    pub texcoord_sets: u8,
+    pub set_texgen: [Option<TexGenMode>; 3],
+    /// Tangents are in `extra`.
+    pub has_tangents: bool,
     pub bounds: Aabb,
     /// For logs: the X3D node name and DEF, e.g. `IndexedFaceSet "Hull"`.
     pub label: String,
+    /// Named per-vertex data for ComposedShaders: the geometry's FloatVertexAttribute,
+    /// Matrix3VertexAttribute and Matrix4VertexAttribute, one entry per vertex of `vertices`.
+    pub attributes: Vec<VertexAttribute>,
+}
+
+/// A `TextureCoordinateGenerator` mode the GPU evaluates per vertex (19775-1 18.4.8, Table 18.6), with its
+/// `parameter` values. Eye-space modes use the camera's view; the texture matrix applies after, as to any
+/// texture coordinate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TexGen {
+    pub mode: TexGenMode,
+    pub parameter: [f32; 6],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum TexGenMode {
+    /// Sphere map from the eye-space normal: (n.x, n.y) / 2 + 0.5.
+    Sphere = 1,
+    CameraSpaceNormal = 2,
+    CameraSpacePosition = 3,
+    CameraSpaceReflectionVector = 4,
+    /// Sphere map from the local normal.
+    SphereLocal = 5,
+    CoordEye = 7,
+    /// Perlin noise of the local position × parameter[0..3] + parameter[3..6].
+    Noise = 8,
+    /// The same on the eye-space position.
+    NoiseEye = 9,
+    /// The eye ray refracted through the eye-space normal, index parameter[0].
+    SphereReflect = 10,
+    /// The ray from parameter[1..4] (a local point) refracted through the local normal, index parameter[0].
+    SphereReflectLocal = 11,
+}
+
+impl TexGenMode {
+    /// X3D's mode names; `COORD` is not here, being baked into the vertices.
+    pub fn parse(mode: &str) -> Option<Self> {
+        Some(match mode {
+            "SPHERE" => Self::Sphere,
+            "CAMERASPACENORMAL" => Self::CameraSpaceNormal,
+            "CAMERASPACEPOSITION" => Self::CameraSpacePosition,
+            "CAMERASPACEREFLECTIONVECTOR" => Self::CameraSpaceReflectionVector,
+            "SPHERE-LOCAL" => Self::SphereLocal,
+            "COORD-EYE" => Self::CoordEye,
+            "NOISE" => Self::Noise,
+            "NOISE-EYE" => Self::NoiseEye,
+            "SPHERE-REFLECT" => Self::SphereReflect,
+            "SPHERE-REFLECT-LOCAL" => Self::SphereReflectLocal,
+            _ => return None,
+        })
+    }
+}
+
+/// One named per-vertex input (X3D's `attrib` field): `components` floats for each vertex, so `values` is
+/// `components × vertices` long. A Matrix3VertexAttribute has 9 (three columns of 3), a Matrix4VertexAttribute 16.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VertexAttribute {
+    pub name: String,
+    pub components: u32,
+    pub values: Vec<f32>,
 }
 
 impl Mesh {
@@ -125,8 +216,15 @@ impl Mesh {
             solid: true,
             has_colors: false,
             rgba_colors: false,
+            fog_coords: false,
+            texgen: None,
+            extra: Vec::new(),
+            texcoord_sets: 1,
+            set_texgen: [None; 3],
+            has_tangents: false,
             bounds,
             label: String::new(),
+            attributes: Vec::new(),
         }
     }
 
@@ -191,7 +289,7 @@ pub struct TextureRef {
 ///
 /// X3D names the faces from a viewer looking down −Z: `front` is −Z,
 /// `back` +Z, `left` −X, `right` +X, `top` +Y, `bottom` −Y.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CubeMap {
     /// +X, −X, +Y, −Y, +Z, −Z (the GPU's cube-face order).
     pub faces: [TextureRef; 6],
@@ -228,27 +326,214 @@ pub struct Textures {
     pub metallic_roughness: Option<TextureRef>,
     pub occlusion: Option<TextureRef>,
     pub emissive: Option<TextureRef>,
+    /// A cube map texture (Appearance.texture, or a MultiTexture stage): the surface shows it along the
+    /// reflected view direction, multiplied into the base colour (or added, `reflect_add`).
+    pub reflection: Option<Reflection>,
+    /// The cube map's MultiTexture stage was ADD (or a kin of it): its colour is added, not multiplied.
+    pub reflect_add: bool,
+    /// A 3D texture (PixelTexture3D, ComposedTexture3D, ImageTexture3D) in Appearance.texture: it takes the
+    /// base slot's place, sampled at (s, t, r) after the texture matrix.
+    pub volume: Option<Volume3D>,
+    /// A MultiTexture whose stages the shader combines (19775-1 18.4.3), each through its own coordinates and
+    /// transform; `base` is then empty.
+    pub multi: Option<Multi>,
+}
+
+/// One MultiTexture stage as drawn: its texture, how it combines, and its texture transform.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiStage {
+    pub texture: TextureRef,
+    pub stage: crate::multitex::Stage,
+    pub matrix: Mat4,
+}
+
+/// A MultiTexture's stages and its `color` and `alpha` (the FACTOR). Shared by pointer, like [`Volume3D`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiTextures {
+    pub stages: Vec<MultiStage>,
+    pub factor: glam::Vec4,
+}
+
+/// How many MultiTexture stages the shader combines.
+pub const MAX_STAGES: usize = 8;
+
+#[derive(Debug, Clone)]
+pub struct Multi(pub Arc<MultiTextures>);
+
+impl PartialEq for Multi {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Multi {}
+
+impl std::hash::Hash for Multi {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        Arc::as_ptr(&self.0).hash(h);
+    }
+}
+
+/// A 3D texture a surface shows, shared by every material that uses it (DEF/USE). Two are equal when they are
+/// the same upload: compared and hashed by pointer, not by voxels.
+#[derive(Debug, Clone)]
+pub struct Volume3D(pub Arc<crate::texture3d::Texture3D>);
+
+impl PartialEq for Volume3D {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Volume3D {}
+impl std::hash::Hash for Volume3D {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        Arc::as_ptr(&self.0).hash(h);
+    }
+}
+
+/// What a surface reflects.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Reflection {
+    /// ComposedCubeMapTexture's six images, or an ImageCubeMapTexture's one image cut into six at load.
+    Faces(Box<CubeMap>),
+    /// A cube of the Background alone (sky, ground and panorama): what a renderer that cannot draw a
+    /// [`Reflection::Generated`] cube shows instead, and what one shows before its first update.
+    Background,
+    /// GeneratedCubeMapTexture: the scene around the shape, rendered into six faces from the shape's
+    /// centre (see [`GeneratedCube`]).
+    Generated(GeneratedCube),
+}
+
+/// A GeneratedCubeMapTexture (19775-1 34.4.4): the renderer draws the scene into its six faces from
+/// the centre of the shapes that use it, leaving those shapes out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GeneratedCube {
+    /// Tells the cubes of one load apart (DEF / USE share one).
+    pub id: u32,
+    /// Texels across each face (`size`, rounded to a power of two, 8 to 1024).
+    pub size: u32,
+    pub update: CubeUpdate,
+}
+
+/// A RenderedTexture (X3D 4.1, 19775-1 18.4.8): the scene seen from a viewpoint, drawn into a 2D texture
+/// that surfaces show like any image (its [`TextureRef::path`] is `rendered:<id>`, see
+/// [`TextureRef::rendered_id`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderedTexture {
+    /// Tells the textures of one load apart (DEF / USE share one); shared with [`GeneratedCube::id`]'s counter.
+    pub id: u32,
+    /// Texels across and up (`dimensions` 0 and 1, 1 to [`RenderedTexture::MAX_SIZE`]).
+    pub width: u32,
+    pub height: u32,
+    /// Same values as a GeneratedCubeMapTexture's.
+    pub update: CubeUpdate,
+    /// The camera: the `viewpoint` field, where that Viewpoint sits in the world (the default
+    /// Viewpoint when the field is empty).
+    pub viewpoint: Viewpoint,
+    /// `excludeNodes`: the draws (indices into [`Scene::draws`]) left out of the picture. Draws that
+    /// show the texture itself are always left out (a picture cannot contain itself).
+    pub exclude: Vec<u32>,
+}
+
+impl RenderedTexture {
+    /// The largest `dimensions` accepted (a file must not ask for a gigabyte target).
+    pub const MAX_SIZE: u32 = 2048;
+    /// The path of its [`TextureRef`].
+    pub fn path(id: u32) -> PathBuf {
+        PathBuf::from(format!("rendered:{id}"))
+    }
+}
+
+impl TextureRef {
+    /// The [`RenderedTexture::id`] this texture shows, when it is one.
+    pub fn rendered_id(&self) -> Option<u32> {
+        self.inline.is_none().then_some(())?;
+        self.path.to_str()?.strip_prefix("rendered:")?.parse().ok()
+    }
+}
+
+/// GeneratedCubeMapTexture `update`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CubeUpdate {
+    /// No updates after the first picture (taken when the scene is first drawn).
+    #[default]
+    None,
+    /// One picture, on the next frame.
+    NextFrameOnly,
+    /// A new picture every frame.
+    Always,
+}
+
+impl CubeUpdate {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "ALWAYS" => Self::Always,
+            "NEXT_FRAME_ONLY" => Self::NextFrameOnly,
+            _ => Self::None,
+        }
+    }
 }
 
 impl Textures {
-    pub const NONE: Self = Self { base: None, normal: None, metallic_roughness: None, occlusion: None, emissive: None };
+    pub const NONE: Self = Self {
+        base: None,
+        normal: None,
+        metallic_roughness: None,
+        occlusion: None,
+        emissive: None,
+        reflection: None,
+        reflect_add: false,
+        volume: None,
+        multi: None,
+    };
 
     /// The slots in a fixed order (matches the renderer's bind group).
     pub fn slots(&self) -> [Option<&TextureRef>; 5] {
         [&self.base, &self.normal, &self.metallic_roughness, &self.occlusion, &self.emissive].map(Option::as_ref)
     }
     pub fn is_empty(&self) -> bool {
-        self.slots().iter().all(Option::is_none)
+        self.slots().iter().all(Option::is_none) && self.reflection.is_none() && self.volume.is_none()
     }
 }
 
-/// PhysicalMaterial's metallic-roughness parameters.
+/// PhysicalMaterial's metallic-roughness parameters, and the glTF material extensions layered on them
+/// (`KHR_materials_ior`, `_specular`, `_clearcoat`, `_sheen`; see [`crate::parse`] for how a scene sets them).
+/// The defaults are glTF's: with them the surface is plain metallic-roughness.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pbr {
     pub metallic: f32,
     pub roughness: f32,
     pub occlusion_strength: f32,
     pub normal_scale: f32,
+    /// Index of refraction of the dielectric part (1.5: F0 = 0.04).
+    pub ior: f32,
+    /// KHR_materials_specular: how strong the dielectric reflection is (`specularFactor`), and its F0 tint.
+    pub specular: f32,
+    pub specular_color: Vec3,
+    /// KHR_materials_clearcoat: a clear dielectric (ior 1.5) layer on top.
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
+    /// KHR_materials_sheen: a cloth-like rim (Charlie distribution) under the clearcoat, over the base.
+    pub sheen_color: Vec3,
+    pub sheen_roughness: f32,
+}
+
+impl Default for Pbr {
+    fn default() -> Self {
+        Self {
+            metallic: 1.0,
+            roughness: 1.0,
+            occlusion_strength: 1.0,
+            normal_scale: 1.0,
+            ior: 1.5,
+            specular: 1.0,
+            specular_color: Vec3::ONE,
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.0,
+            sheen_color: Vec3::ZERO,
+            sheen_roughness: 0.0,
+        }
+    }
 }
 
 /// How a surface is lit, and with what.
@@ -279,13 +564,83 @@ pub struct Material {
     pub line_width: f32,
     /// A ComposedShader replacing the built-in shading: index into [`Scene::shaders`].
     pub shader: Option<u32>,
+    /// PointProperties in full (the GPU point-cloud path reads it; see `x3d-render`'s `points.rs`).
+    pub point: Option<PointStyle>,
+    /// FillProperties (polygons only): hatching over the fill, or instead of it.
+    pub fill: Option<FillStyle>,
+    /// TwoSidedMaterial: what back faces are lit with (used when `separate` is set).
+    pub back: Option<BackMaterial>,
+    /// X3D 4 `Appearance.alphaMode`: how the final alpha is used.
+    pub alpha_mode: AlphaMode,
+    /// X3D 4 `Appearance.alphaCutoff` (MASK: below it the fragment is not drawn).
+    pub alpha_cutoff: f32,
 }
 
-/// A ComposedShader (GLSL), as written in the file. The renderer translates it.
+/// X3D `TwoSidedMaterial`'s back fields (19775-1 12.4.9). With `separate` (`separateBackColor`), faces seen
+/// from behind are lit with these; without it, with the front fields, as a plain Material.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BackMaterial {
+    pub separate: bool,
+    pub diffuse: Vec3,
+    pub emissive: Vec3,
+    pub specular: Vec3,
+    pub shininess: f32,
+    pub ambient_intensity: f32,
+    pub transparency: f32,
+}
+
+impl Default for BackMaterial {
+    fn default() -> Self {
+        Self {
+            separate: false,
+            diffuse: Vec3::splat(0.8),
+            emissive: Vec3::ZERO,
+            specular: Vec3::ZERO,
+            shininess: 0.2,
+            ambient_intensity: 0.2,
+            transparency: 0.0,
+        }
+    }
+}
+
+/// X3D `FillProperties` (19775-1 12.4.3): `filled` draws the surface as usual, `hatched` draws lines of
+/// `hatch_color` across it in screen space. Styles (ISO/IEC 9973): 1 horizontal, 2 vertical, 3 positive
+/// slope, 4 negative slope, 5 horizontal and vertical, 6 both diagonals; others draw no hatch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FillStyle {
+    pub filled: bool,
+    pub hatched: bool,
+    pub hatch_color: Vec3,
+    pub hatch_style: u8,
+}
+
+/// X3D `PointProperties`: a point's size in pixels is
+/// `clamp(scale / (a0 + a1·d + a2·d²), min, max)` at distance `d`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointStyle {
+    pub scale: f32,
+    pub min: f32,
+    pub max: f32,
+    pub attenuation: Vec3,
+}
+
+impl PointStyle {
+    /// Size in pixels at `distance`.
+    pub fn size(&self, distance: f32) -> f32 {
+        let a = self.attenuation;
+        let k = (a.x + a.y * distance + a.z * distance * distance).max(1e-6);
+        (self.scale / k).clamp(self.min.min(self.max), self.max.max(self.min))
+    }
+}
+
+/// A ComposedShader, ProgramShader or PackagedShader, as written in the file. The renderer translates it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShaderSource {
     /// e.g. `ComposedShader "FacetShader"`.
     pub label: String,
+    /// GLSL (X_ITE's dialect), or, with `language='WGSL'` (a project extension), WGSL modules whose `@vertex`
+    /// and `@fragment` entry points draw directly (a PackagedShader's one module holds both).
+    pub wgsl: bool,
     pub vertex: String,
     pub fragment: String,
     /// The shader's `<field>`s: name → index into [`Scene::shader_fields`].
@@ -308,6 +663,11 @@ impl Default for Material {
             texture_matrix: Mat4::IDENTITY,
             line_width: 1.0,
             shader: None,
+            point: None,
+            fill: None,
+            back: None,
+            alpha_mode: AlphaMode::Auto,
+            alpha_cutoff: 0.5,
         }
     }
 }
@@ -327,10 +687,51 @@ impl Material {
         texture_matrix: Mat4::IDENTITY,
         line_width: 1.0,
         shader: None,
+        point: None,
+        fill: None,
+        back: None,
+        alpha_mode: AlphaMode::Auto,
+        alpha_cutoff: 0.5,
     };
 
     pub fn is_transparent(&self) -> bool {
-        self.transparency > 0.0
+        self.transparency > 0.0 || self.back.is_some_and(|b| b.separate && b.transparency > 0.0)
+    }
+
+    /// Is this drawn blended (sorted, after the opaque shapes), given whether its texture, vertex
+    /// colours or the like carry alpha? X3D 4 `Appearance.alphaMode` decides; AUTO looks.
+    pub fn blends(&self, has_alpha: bool) -> bool {
+        match self.alpha_mode {
+            AlphaMode::Auto => self.is_transparent() || has_alpha,
+            AlphaMode::Opaque | AlphaMode::Mask => false,
+            AlphaMode::Blend => true,
+        }
+    }
+}
+
+/// X3D 4 `Appearance.alphaMode` (the glTF alpha modes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlphaMode {
+    /// Blend when the material's transparency, a texture or vertex colours have alpha (X3D 3).
+    #[default]
+    Auto,
+    /// Alpha is ignored: fully opaque.
+    Opaque,
+    /// Alpha test: drawn opaque where alpha ≥ `alphaCutoff`, not at all elsewhere.
+    Mask,
+    /// Always blended, even with no alpha anywhere.
+    Blend,
+}
+
+impl AlphaMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.trim().trim_matches('"') {
+            "AUTO" => Self::Auto,
+            "OPAQUE" => Self::Opaque,
+            "MASK" => Self::Mask,
+            "BLEND" => Self::Blend,
+            _ => return None,
+        })
     }
 }
 
@@ -343,6 +744,12 @@ pub struct Draw {
     pub material: Material,
     /// The light scopes (groups holding `global='false'` lights) this draw is inside.
     pub scopes: Arc<[u32]>,
+    /// The ClipPlanes ([`Scene::clip_planes`]) that cut this draw.
+    pub clips: Arc<[u32]>,
+    /// The innermost Anchor around it ([`Scene::anchors`]): clicking it follows the link.
+    pub anchor: Option<u32>,
+    /// Its layer (0 outside a LayerSet; see [`crate::layering`]).
+    pub layer: u32,
     /// The transform node this draw hangs from: `transform` is its world matrix.
     pub node: u32,
     /// Index into [`Scene::materials`]; `material` mirrors it, kept live by events.
@@ -355,6 +762,12 @@ pub struct Draw {
     pub lod: Arc<[LodTag]>,
     /// Index into [`Scene::labels`]: the named thing this draw belongs to (perception, S7).
     pub label: u32,
+    /// The pointing-device sensors that sense this draw, nearest first (see [`crate::pointer`]).
+    pub sensors: Arc<[crate::pointer::SensorRef]>,
+    /// The LocalFog it is inside ([`Scene::local_fogs`]): it replaces the scene's Fog here.
+    pub fog: Option<u32>,
+    /// X3D 4 `Shape.castShadow` (default TRUE): FALSE keeps it out of every shadow map.
+    pub cast_shadow: bool,
 }
 
 /// A named thing a viewer can see (S7 perception): the nearest DEF above (or on) the Shape or
@@ -368,6 +781,44 @@ pub struct Label {
     pub kind: String,
     /// The innermost PROTO instance it is part of: (instance DEF or a made-up name, PROTO name, traits).
     pub instance: Option<(String, String, Vec<String>)>,
+}
+
+/// X3D `Anchor`: a click on what is inside it follows the first of `links` a host can follow.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Anchor {
+    pub description: String,
+    /// The `parameter` strings (`target=_blank`, …), for a host that opens web pages.
+    pub parameter: Vec<String>,
+    pub links: Vec<Link>,
+}
+
+/// Where an Anchor's url leads.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Link {
+    /// `#name`: a Viewpoint of this scene (by DEF, or else by description).
+    Viewpoint(String),
+    /// Another X3D file next to this one, and the Viewpoint in it after `#`, if any.
+    File { path: PathBuf, viewpoint: Option<String> },
+    /// Anything else (a web page): for a browser to open.
+    Web(String),
+}
+
+/// X3D `ClipPlane`: `plane` (a, b, c, d) keeps the points where a·x + b·y + c·z + d ≥ 0, in the space of
+/// transform node `node`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipPlane {
+    pub plane: glam::Vec4,
+    pub node: u32,
+    pub enabled: bool,
+}
+
+impl ClipPlane {
+    /// The plane in world space, given its node's local → world matrix.
+    pub fn world(&self, m: Mat4) -> glam::Vec4 {
+        let p = m.inverse().transpose() * self.plane;
+        let len = p.truncate().length();
+        if len > 0.0 { p / len } else { self.plane }
+    }
 }
 
 /// "This draw is under child `child` of Switch number `switch`."
@@ -387,6 +838,9 @@ pub struct LodTag {
     /// X3D `range`: level *i* is used while the distance is below `range[i]`
     /// (and at or above `range[i − 1]`); past the last range, the last level.
     pub range: Arc<[f32]>,
+    /// How many levels (child nodes) the LOD has. Past the last range a LOD with fewer
+    /// children than `range.len() + 1` keeps showing its last child, as X3D's LOD rule says.
+    pub levels: u32,
 }
 
 impl LodTag {
@@ -402,9 +856,22 @@ impl LodTag {
         range.iter().take_while(|&&r| d >= r).count() as u32
     }
 
+    /// The level an LOD with `levels` children and this `range` shows at distance `d`: like
+    /// [`LodTag::level_at`], but never past the last child.
+    ///
+    /// ```
+    /// use x3d_scene::scene::LodTag;
+    /// // Two children, three ranges: far away still shows the second child.
+    /// assert_eq!(LodTag::shown_at(&[10.0, 50.0, 100.0], 2, 900.0), 1);
+    /// assert_eq!(LodTag::shown_at(&[10.0, 50.0], 3, 900.0), 2);
+    /// ```
+    pub fn shown_at(range: &[f32], levels: u32, d: f32) -> u32 {
+        Self::level_at(range, d).min(levels.saturating_sub(1))
+    }
+
     /// Is this tag's level the one picked for a camera at `eye`?
     pub fn active(&self, eye: Vec3) -> bool {
-        Self::level_at(&self.range, eye.distance(self.center)) == self.level
+        Self::shown_at(&self.range, self.levels, eye.distance(self.center)) == self.level
     }
 }
 
@@ -454,6 +921,8 @@ pub struct Light {
     pub shadow_intensity: f32,
     /// The transform node the light sits under ([`Scene::nodes`]).
     pub node: u32,
+    /// Its layer: it lights only that layer's draws.
+    pub layer: u32,
     /// `kind` in the node's own space; `kind` is this placed in the world.
     pub local: LightKind,
 }
@@ -511,6 +980,7 @@ impl Light {
             intensity: 1.0,
             ambient_intensity: 0.0,
             scope: None,
+            layer: 0,
             on: true,
             shadows: false,
             shadow_intensity: 1.0,
@@ -529,6 +999,13 @@ pub struct Viewpoint {
     /// Radians. X3D applies it to the *smaller* screen dimension.
     pub field_of_view: f32,
     pub center_of_rotation: Vec3,
+    /// Its DEF ("" if none): what an Anchor's `#name` looks for first.
+    pub def: String,
+    /// Offered to the user (a viewer's next-viewpoint key, a menu). False inside a ViewpointGroup with
+    /// `displayed` FALSE: still bindable by events.
+    pub displayed: bool,
+    /// An OrthoViewpoint: its `fieldOfView` box (min x, min y, max x, max y), seen in parallel projection.
+    pub ortho: Option<[f32; 4]>,
 }
 
 impl Default for Viewpoint {
@@ -539,6 +1016,9 @@ impl Default for Viewpoint {
             orientation: Quat::IDENTITY,
             field_of_view: std::f32::consts::FRAC_PI_4,
             center_of_rotation: Vec3::ZERO,
+            def: String::new(),
+            displayed: true,
+            ortho: None,
         }
     }
 }
@@ -570,6 +1050,10 @@ pub struct Background {
     pub ground_colors: Vec<Vec3>,
     pub ground_angles: Vec<f32>,
     pub transparency: f32,
+    /// The panorama at infinity, in the GPU's cube-face order (+X −X +Y −Y +Z −Z, as [`CubeMap`]): Background
+    /// `rightUrl`…`frontUrl`, or TextureBackground's textures. A missing face (or the clear parts of an image)
+    /// shows the sky and ground colours behind it.
+    pub panorama: [Option<TextureRef>; 6],
 }
 
 impl Default for Background {
@@ -580,12 +1064,18 @@ impl Default for Background {
             ground_colors: vec![],
             ground_angles: vec![],
             transparency: 0.0,
+            panorama: Default::default(),
         }
     }
 }
 
 impl Background {
     /// A single clear colour (the zenith). Gradients are a LEARNING.md quest!
+    /// One colour everywhere, no picture: a clear does it all, no sky pass needed.
+    pub fn is_plain(&self) -> bool {
+        self.sky_colors.len() <= 1 && self.ground_colors.is_empty() && self.panorama.iter().all(Option::is_none)
+    }
+
     pub fn clear_color(&self) -> Vec4 {
         let c = self.sky_colors.first().copied().unwrap_or(Vec3::ZERO);
         c.extend(1.0 - self.transparency)
@@ -607,15 +1097,40 @@ pub struct Scene {
     pub background: Background,
     /// The first `Fog` with a visibilityRange above 0.
     pub fog: Option<Fog>,
+    /// LocalFogs (X3D 4.1 Environmental effects): each fogs only what is beside it in its group
+    /// and below (see [`Draw::fog`]).
+    pub local_fogs: Vec<Fog>,
     /// The first `EnvironmentLight` (image-based lighting), if any.
     pub environment: Option<Environment>,
     /// NavigationInfo `headlight` (true unless a scene turns it off).
     pub headlight: bool,
+    /// The first NavigationInfo's `type`, `speed` and `avatarSize`.
+    pub navigation: crate::navigate::Navigation,
     pub report: Report,
     /// How many LOD nodes the draws' `LodTag`s refer to.
     pub lod_groups: u32,
     /// How many light scopes the lights and draws refer to.
     pub light_scopes: u32,
+    /// X3D `ClipPlane`s: each cuts away what is on its negative side, for its siblings and what is below them.
+    pub clip_planes: Vec<ClipPlane>,
+    /// X3D 4 TextureProjector and TextureProjectorParallel (see [`crate::projector`]).
+    pub projectors: Vec<crate::projector::Projector>,
+    /// Every distinct 3D texture (PixelTexture3D, ComposedTexture3D, ImageTexture3D); DEF/USE share an index.
+    pub textures_3d: Vec<crate::texture3d::Texture3D>,
+    /// VolumeData, SegmentedVolumeData and IsoSurfaceVolumeData (see [`crate::volume`]).
+    pub volumes: Vec<crate::volume::Volume>,
+    /// RenderedTextures (X3D 4.1), by first use; draws show them through [`TextureRef::rendered_id`].
+    pub rendered_textures: Vec<RenderedTexture>,
+    /// X3D `Anchor`s (see [`Draw::anchor`]).
+    pub anchors: Vec<Anchor>,
+    /// X3D Layering: layer 0 (outside the LayerSet) then the LayerSet's layers; empty without one.
+    pub layers: Vec<crate::layering::Layer>,
+    /// The LayerSet's `order`: the layers drawn, back to front.
+    pub layer_order: Vec<u32>,
+    /// Layouts, parents before children (see [`crate::layering`]).
+    pub layouts: Vec<crate::layering::LayoutBox>,
+    /// The window's size in pixels, as last told by [`Scene::set_viewport`].
+    pub viewport_px: glam::Vec2,
 
     // --- the live part (see `runtime`) ---
     /// The transform tree; node 0 is the root. Parents come before children.
@@ -630,11 +1145,92 @@ pub struct Scene {
     pub shader_fields: Vec<Value>,
     /// TimeSensors, interpolators and ROUTEs.
     pub animation: Animation,
+    /// Coordinates that a CoordinateInterpolator reshapes, with the polygons to re-tessellate.
+    pub morphs: Vec<Morph>,
+    /// HAnim skins (and displaced segments), posed into their morphs when their joints move.
+    pub skins: Vec<crate::hanim::Skin>,
+    /// HAnimMotions, played onto their joints by [`Scene::step_motions`].
+    pub motions: Vec<crate::hanim::Motion>,
+    /// HAnimPoses (X3D 4.1), run by [`Scene::step_poses`] and their events.
+    pub poses: Vec<crate::hanim::Pose>,
+    /// The frame geospatial coordinates are drawn in, when the scene has any ([`crate::geo`]).
+    pub geo: Option<crate::geo::GeoFrame>,
+    /// MovieTextures, played by their materials' texture matrices ([`crate::movie`]).
+    pub movies: Vec<crate::movie::Movie>,
+    /// DIS: EspduTransforms, radio PDU nodes and DISEntityManagers ([`crate::dis`]).
+    pub dis: crate::dis::Dis,
+    /// GeoLODs: streamed terrain tiles ([`crate::geolod`]).
+    pub geo_lods: Vec<crate::geolod::GeoLod>,
+    /// How many pixels of screen-space error make a GeoLOD without a `range` load its children (0: the default, 2).
+    pub geo_pixel_error: f32,
+    /// Scenes Scripts made with `Browser.createX3DFromString`, and where they were added ([`crate::browser`]).
+    pub created: Vec<crate::browser::Created>,
     /// Scripts with Wasm code (project extension), run by a `ScriptHost`.
     pub scripts: Vec<ScriptDecl>,
     /// PROTO instance fields as an SAI client sees them: (instance DEF, field) →
     /// the (DEF, field) pairs inside the expanded instance.
     pub proto_fields: std::collections::BTreeMap<(String, String), Vec<(String, String)>>,
+    /// X3D 4 Sound graphs (SpatialSound, Sound, AudioDestination…), played by a host; see `sound`.
+    pub sounds: Vec<crate::sound::SoundGraph>,
+    /// Sound fields events changed since the host last took them ([`Scene::take_sound_events`]).
+    pub sound_events: Vec<crate::sound::SoundEvent>,
+    /// X3D 4 RigidBodyCollections, simulated by a host (the `x3d-physics` crate); see `physics`.
+    pub physics: Vec<crate::physics::BodyCollection>,
+    /// X3D 4 CollisionSensors (see [`crate::physics::CollisionSensor`]).
+    pub collision_sensors: Vec<crate::physics::CollisionSensor>,
+    /// Surfaces with X3D 4 AcousticProperties (see [`crate::sound::Room`]).
+    pub acoustics: Vec<crate::sound::AcousticSurface>,
+}
+
+/// A Coordinate that a CoordinateInterpolator drives (`ROUTE CI.value_changed TO CO.set_point`). The interpolator's
+/// rows are kept here; each new fraction blends two rows, re-tessellates [`Morph::polys`] with those points (so
+/// normals follow the new shape) and leaves the result in [`Morph::vertices`] for the renderer to upload into the
+/// buffer of [`Morph::mesh`]. The vertex count never changes: the faces are the same, only the points move.
+#[derive(Debug, Clone)]
+pub struct Morph {
+    /// DEF of the Coordinate, for live readers (`Viewer.read_coords`).
+    pub def: String,
+    pub mesh: Arc<Mesh>,
+    pub polys: crate::geometry::Polygons,
+    /// The interpolator's key, and its keyValue as `key.len()` rows of `polys.points.len()` points.
+    pub key: Vec<f32>,
+    pub rows: Vec<Vec3>,
+    /// The points now (the Coordinate's own until an event arrives).
+    pub points: Vec<Vec3>,
+    pub vertices: Vec<Vertex>,
+    /// Bumped on every new shape.
+    pub generation: u64,
+}
+
+impl Morph {
+    /// Set the points for fraction `f` (keys bracketed as for every interpolator). False if the rows don't fit.
+    pub fn blend(&mut self, f: f32) -> bool {
+        let n = self.polys.points.len();
+        if n == 0 || self.key.is_empty() || self.rows.len() != self.key.len() * n {
+            return false;
+        }
+        let (lo, hi, t) = crate::runtime::bracket(&self.key, f);
+        let (a, b) = (&self.rows[lo * n..(lo + 1) * n], &self.rows[hi * n..(hi + 1) * n]);
+        let points: Vec<Vec3> = a.iter().zip(b).map(|(p, q)| p.lerp(*q, t)).collect();
+        self.set_points(&points)
+    }
+
+    /// Take new points (as many as the Coordinate had). False if the count differs.
+    pub fn set_points(&mut self, points: &[Vec3]) -> bool {
+        if points.len() != self.polys.points.len() || points.is_empty() {
+            return false;
+        }
+        self.points = points.to_vec();
+        let mut polys = self.polys.clone();
+        polys.points.clone_from(&self.points);
+        let mesh = polys.tessellate_unwelded();
+        if mesh.vertices.len() != self.mesh.vertices.len() {
+            return false;
+        }
+        self.vertices = mesh.vertices;
+        self.generation += 1;
+        true
+    }
 }
 
 /// An X3D 4.1 `GaussianSplats`. Drawn as 3D Gaussian splats (sorted, alpha "over"), or additively as glowing
@@ -694,21 +1290,106 @@ pub struct ParticleSystem {
     pub wind: Vec3,
     /// How fast the velocity follows the wind, 1/s (0 = no wind).
     pub drag: f32,
-    /// Bottom of a BoundedPhysicsModel Box (its top is minus this; the sides are not walls here).
-    pub floor: Option<f32>,
     pub size: glam::Vec2,
     pub color: Vec3,
     pub alpha: f32,
     /// (colorKey, colour) pairs over a particle's life; at most 8.
     pub ramp: Vec<(f32, Vec3)>,
+    /// Where particles are born, beyond a point (in the system's own space).
+    pub emitter: EmitterShape,
+    /// BoundedPhysicsModel geometry as triangles (3 points each): particles bounce off them. At most
+    /// [`ParticleSystem::MAX_BOUNDS`] triangles.
+    pub bounds: Vec<Vec3>,
+    pub geometry: ParticleGeometry,
+    /// The Appearance's texture, drawn on each particle.
+    pub texture: Option<TextureRef>,
+    /// (texCoordKey, texture rectangle `min.x min.y max.x max.y`) over a particle's life; at most 8.
+    pub tex_ramp: Vec<(f32, glam::Vec4)>,
+}
+
+impl ParticleSystem {
+    /// Most BoundedPhysicsModel triangles kept (each particle tests each one, each step).
+    pub const MAX_BOUNDS: usize = 256;
+    /// Most emitter segments or triangles kept.
+    pub const MAX_EMITTER: usize = 8192;
+}
+
+/// X3D emitters that are not a single point.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum EmitterShape {
+    /// PointEmitter, ConeEmitter, ExplosionEmitter: at [`ParticleSystem::position`].
+    #[default]
+    Point,
+    /// PolylineEmitter: anywhere along these segments (2 points each), by length.
+    Polyline(Vec<Vec3>),
+    /// SurfaceEmitter: anywhere on these triangles (3 points each), by area, along their normals.
+    Surface(Vec<Vec3>),
+    /// VolumeEmitter: anywhere inside the closed surface these triangles make.
+    Volume(Vec<Vec3>),
+}
+
+/// ParticleSystem `geometryType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ParticleGeometry {
+    /// QUAD and SPRITE: camera-facing squares of `particleSize`.
+    #[default]
+    Quad,
+    Triangle,
+    /// Lines of length `particleSize.y` along the particle's velocity.
+    Line,
+    /// One-pixel points (drawn 2 px across).
+    Point,
+}
+
+impl ParticleGeometry {
+    pub fn code(self) -> u32 {
+        match self {
+            Self::Quad => 0,
+            Self::Triangle => 1,
+            Self::Line => 2,
+            Self::Point => 3,
+        }
+    }
 }
 
 impl Scene {
+    /// Record a Sound field event: update the field text in [`Scene::sounds`] (so `sound_graph` and
+    /// poses read the value now) and queue it for the host, latest value per (DEF, field).
+    pub(crate) fn sound_event(&mut self, def: &str, field: &str, value: String) {
+        if !crate::sound::set_field(&mut self.sounds, def, field, &value) {
+            return;
+        }
+        if let Some(e) = self.sound_events.iter_mut().find(|e| e.def == def && e.field == field) {
+            e.value = value;
+        } else if self.sound_events.len() < 4096 {
+            self.sound_events.push(crate::sound::SoundEvent { def: def.to_owned(), field: field.to_owned(), value });
+        }
+    }
+
+    /// The Sound field changes since the last call, oldest first (see [`crate::sound::SoundEvent`]).
+    pub fn take_sound_events(&mut self) -> Vec<crate::sound::SoundEvent> {
+        std::mem::take(&mut self.sound_events)
+    }
+
     /// Add an inlined scene's contents, placed by `m`. Its Background and
     /// NavigationInfo don't bind (X3D: only the main scene's do).
-    /// `scopes`: the light scopes the Inline itself sits in.
-    pub fn splice(&mut self, child: &Scene, m: Mat4, parent_node: u32, scopes: &[u32], from: &str) {
+    /// `scopes`, `clips`: the light scopes the Inline itself sits in and the ClipPlanes that cut it; `sensors`: the pointing-device sensors around it
+    /// (nearest first), which sense its shapes too.
+    pub fn splice(
+        &mut self,
+        child: &Scene,
+        m: Mat4,
+        parent_node: u32,
+        (scopes, clips, anchor, layer): (&[u32], &[u32], Option<u32>, u32),
+        sensors: &[crate::pointer::SensorRef],
+        from: &str,
+    ) {
+        let clip_offset = self.clip_planes.len() as u32;
+        let anchor_offset = self.anchors.len() as u32;
         let scope_offset = self.light_scopes;
+        let anim_offset = self.animation.nodes.len() as u32;
+        // The child's sensors are deeper than any around the Inline.
+        let sensor_base = sensors.iter().map(|r| r.level + 1).max().unwrap_or(0);
         let lod_offset = self.lod_groups;
         let o = Offsets {
             nodes: self.nodes.len() as u32,
@@ -716,6 +1397,16 @@ impl Scene {
             lights: self.lights.len() as u32,
             switches: self.switches.len() as u32,
             shader_fields: self.shader_fields.len() as u32,
+            morphs: self.morphs.len() as u32,
+            skins: self.skins.len() as u32,
+            motions: self.motions.len() as u32,
+            draws: self.draws.len() as u32,
+            geo_lods: self.geo_lods.len() as u32,
+            movies: self.movies.len() as u32,
+            poses: self.poses.len() as u32,
+            espdus: self.dis.espdus.len() as u32,
+            radios: self.dis.radios.len() as u32,
+            dis_managers: self.dis.managers.len() as u32,
         };
         let shader_offset = self.shaders.len() as u32;
         // The child's root hangs under the Inline's node; its other nodes keep
@@ -734,8 +1425,23 @@ impl Scene {
         }));
         self.switches.extend(child.switches.iter().copied());
         self.shader_fields.extend(child.shader_fields.iter().copied());
+        self.morphs.extend(child.morphs.iter().cloned());
+        self.absorb_hanim(child, o.nodes, o.morphs);
+        self.movies.extend(child.movies.iter().map(|m| crate::movie::Movie {
+            materials: m.materials.iter().map(|&(id, base)| (id + o.materials, base)).collect(),
+            ..m.clone()
+        }));
+        let lod_base = self.geo_lods.len() as u32;
+        self.geo_lods.extend(child.geo_lods.iter().map(|l| crate::geolod::GeoLod {
+            node: l.node + o.nodes,
+            switch: l.switch + o.switches,
+            parent: l.parent.map(|p| p + lod_base),
+            ..l.clone()
+        }));
         let label_offset = self.labels.len() as u32;
         self.labels.extend(child.labels.iter().cloned());
+        let fog_offset = self.local_fogs.len() as u32;
+        self.local_fogs.extend(child.local_fogs.iter().copied());
         self.draws.extend(child.draws.iter().map(|d| {
             Draw {
                 label: d.label + label_offset,
@@ -752,17 +1458,83 @@ impl Scene {
                     .map(|t| LodTag { group: t.group + lod_offset, center: m.transform_point3(t.center), ..t.clone() })
                     .collect(),
                 scopes: scopes.iter().copied().chain(d.scopes.iter().map(|s| s + scope_offset)).collect(),
+                clips: clips.iter().copied().chain(d.clips.iter().map(|c| c + clip_offset)).collect(),
+                anchor: d.anchor.map(|a| a + anchor_offset).or(anchor),
+                fog: d.fog.map(|f| f + fog_offset),
+                layer,
+                sensors: d
+                    .sensors
+                    .iter()
+                    .map(|r| crate::pointer::SensorRef { id: r.id + anim_offset, level: r.level + sensor_base })
+                    .chain(sensors.iter().copied())
+                    .collect(),
                 ..d.clone()
             }
+        }));
+        self.clip_planes.extend(child.clip_planes.iter().map(|c| ClipPlane { node: c.node + o.nodes, ..*c }));
+        self.projectors.extend(child.projectors.iter().map(|p| crate::projector::Projector {
+            node: p.node + o.nodes,
+            scope: p.scope.map(|s| s + scope_offset),
+            layer,
+            ..p.clone()
+        }));
+        self.anchors.extend(child.anchors.iter().cloned());
+        let tex3d_offset = self.textures_3d.len() as u32;
+        self.textures_3d.extend(child.textures_3d.iter().cloned());
+        self.volumes.extend(child.volumes.iter().map(|v| {
+            let mut ops = v.ops.clone();
+            for op in &mut ops {
+                if let crate::volume::StyleOp::Blended { voxels, .. } = op {
+                    *voxels += tex3d_offset;
+                }
+            }
+            let kind = match &v.kind {
+                crate::volume::Kind::Segmented { ids, enabled } => {
+                    crate::volume::Kind::Segmented { ids: ids.map(|i| i + tex3d_offset), enabled: enabled.clone() }
+                }
+                k => k.clone(),
+            };
+            crate::volume::Volume {
+                node: v.node + o.nodes,
+                layer,
+                voxels: v.voxels + tex3d_offset,
+                kind,
+                ops,
+                ..v.clone()
+            }
+        }));
+        self.particles.extend(child.particles.iter().map(|p| ParticleSystem { node: p.node + o.nodes, ..p.clone() }));
+        self.acoustics
+            .extend(child.acoustics.iter().map(|a| crate::sound::AcousticSurface { draw: a.draw + o.draws, ..*a }));
+        {
+            let (_, rotation, _) = m.to_scale_rotation_translation();
+            self.rendered_textures.extend(child.rendered_textures.iter().map(|r| RenderedTexture {
+                exclude: r.exclude.iter().map(|d| d + o.draws).collect(),
+                viewpoint: Viewpoint {
+                    position: m.transform_point3(r.viewpoint.position),
+                    orientation: rotation * r.viewpoint.orientation,
+                    ..r.viewpoint.clone()
+                },
+                ..r.clone()
+            }));
+        }
+        let layout_offset = self.layouts.len() as u32;
+        self.layouts.extend(child.layouts.iter().map(|b| crate::layering::LayoutBox {
+            node: b.node + o.nodes,
+            parent: b.parent.map(|p| p + layout_offset),
+            layer,
+            ..*b
         }));
         self.lod_groups += child.lod_groups;
         self.light_scopes += child.light_scopes;
         self.lights.extend(child.lights.iter().map(|l| Light {
             scope: l.scope.map(|s| s + scope_offset),
             node: l.node + o.nodes,
+            layer,
             ..l.transformed(&m)
         }));
         self.animation.absorb(&child.animation, &o);
+        self.dis.absorb(&child.dis, o.nodes, o.switches, anim_offset);
         let (_, rotation, _) = m.to_scale_rotation_translation();
         self.viewpoints.extend(child.viewpoints.iter().map(|v| Viewpoint {
             position: m.transform_point3(v.position),
@@ -773,9 +1545,25 @@ impl Scene {
         self.report.absorb(&child.report, from);
     }
 
-    /// The world-space box around every draw.
+    /// The world-space box around every draw (and volume).
     pub fn bounds(&self) -> Aabb {
-        self.draws.iter().map(Draw::world_bounds).fold(Aabb::EMPTY, Aabb::union)
+        // Layer 0's: other layers have cameras of their own.
+        let volumes = (self.volumes.iter().filter(|v| v.layer == 0))
+            .map(|v| v.bounds().transformed(&self.nodes[v.node as usize].world));
+        // A box that overflowed (a finite `scale='1e38 …'` times a finite point) would turn the
+        // camera framed from these bounds into NaN, so it is left out of the framing.
+        (self.draws.iter().filter(|d| d.layer == 0).map(Draw::world_bounds).chain(volumes))
+            .filter(|b| b.min.is_finite() && b.max.is_finite())
+            .fold(Aabb::EMPTY, Aabb::union)
+    }
+
+    /// The world-space box around every Gaussian splat (centres only), through each cloud's Transform.
+    pub fn splat_bounds(&self) -> Aabb {
+        self.splats
+            .iter()
+            .filter(|s| !s.position.is_empty())
+            .map(|s| s.position.iter().copied().collect::<Aabb>().transformed(&self.nodes[s.node as usize].world))
+            .fold(Aabb::EMPTY, Aabb::union)
     }
 
     /// Unique meshes (by pointer), in first-use order.
@@ -852,9 +1640,45 @@ pub struct ScriptDecl {
     pub binds: Vec<ScriptBind>,
     /// The Script's other `MetadataString`s (name, values), e.g. a WGSL Script's `entries`.
     pub meta: Vec<(String, Vec<String>)>,
+    /// ECMAScript code, when the Script has no Wasm or WGSL url: the CDATA text or an inline
+    /// `ecmascript:` / `javascript:` url, without that prefix. `None` with a `.js` url: a host loads it.
+    pub source: Option<String>,
+    /// Its SFNode / MFNode fields: (field name, the nodes in it).
+    pub nodes: Vec<(String, Vec<NodeRef>)>,
+}
+
+/// A node a Script holds in an SFNode / MFNode field, and the nodes inside it (so
+/// `shape.appearance.material` reaches the Material).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NodeRef {
+    /// Its event-graph node, when events can change or read it.
+    pub anim: Option<u32>,
+    pub def: String,
+    /// The X3D node type, e.g. `Transform`.
+    pub type_name: String,
+    /// Child nodes by containerField: (field, is MF, nodes).
+    pub kids: Vec<(String, bool, Vec<NodeRef>)>,
 }
 
 impl ScriptDecl {
+    /// Its code is ECMAScript (run by `ecmascript::JsHost`), rather than Wasm or WGSL.
+    pub fn is_ecmascript(&self) -> bool {
+        self.source.is_some() || (!self.is_wasm() && !self.is_wgsl() && self.js_url().is_some())
+    }
+
+    /// Its code is Wasm (run by `script::ScriptRunner`).
+    pub fn is_wasm(&self) -> bool {
+        self.url.iter().any(|u| {
+            let u = u.trim();
+            u.ends_with(".wasm") || u.starts_with("data:application/wasm")
+        })
+    }
+
+    /// The first url naming a `.js` file.
+    pub fn js_url(&self) -> Option<&str> {
+        self.url.iter().map(|u| u.trim()).find(|u| u.ends_with(".js") || u.ends_with(".mjs"))
+    }
+
     /// Its code is WGSL (a compute kernel, run by a GPU host) rather than Wasm.
     pub fn is_wgsl(&self) -> bool {
         self.url.iter().any(|u| {

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Full" version="4.1">
+  <head>
+    <component name="RigidBodyPhysics" level="2"/>
+    <meta name="description" content="Collisions and motors (run it: x3d-view render --time 3, or view). A CollisionCollection with bounce 0.4 holds the floor, the orange crate and, through a CollisionSpace, the spinner; the grey ball on the right is left out of it and falls through the floor. A MotorJoint with autoCalc turns the blue spinner bar about Y with a torque. A CollisionSensor watches the collection: its isActive switches the warm spotlight on once something touches, so the floor lights up when the crate lands."/>
+  </head>
+  <Scene>
+    <Viewpoint position="0 4 11" orientation="1 0 0 -0.32" description="Overview"/>
+    <Background skyColor="0.16 0.2 0.3 0.45 0.5 0.6" skyAngle="1.5708"/>
+    <NavigationInfo headlight="false"/>
+    <DirectionalLight direction="-0.3 -1 -0.5" intensity="0.55" ambientIntensity="0.3" global="true"/>
+    <SpotLight DEF="Lamp" on="false" location="0 6 2" direction="0 -1 -0.2" color="1 0.75 0.45" intensity="0.8"
+               cutOffAngle="0.7" beamWidth="0.5" global="true"/>
+
+    <RigidBodyCollection DEF="World" gravity="0 -9.8 0">
+      <RigidBody DEF="Floor" fixed="true" position="0 -0.25 0">
+        <CollidableShape DEF="FloorShape" containerField="geometry">
+          <Shape><Appearance><Material diffuseColor="0.7 0.7 0.68"/></Appearance><Box size="12 0.5 8"/></Shape>
+        </CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Crate" position="-3.5 4 0.5">
+        <CollidableShape DEF="CrateShape" containerField="geometry">
+          <Shape><Appearance><Material diffuseColor="0.95 0.5 0.12"/></Appearance><Box size="1 1 1"/></Shape>
+        </CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Ball" position="3 3 0">
+        <CollidableShape DEF="BallShape" containerField="geometry">
+          <Shape><Appearance><Material diffuseColor="0.6 0.6 0.62"/></Appearance><Sphere radius="0.5"/></Shape>
+        </CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Hub" fixed="true" position="0 0.6 -1">
+        <CollidableShape DEF="HubShape" containerField="geometry">
+          <Shape><Appearance><Material diffuseColor="0.3 0.3 0.35"/></Appearance><Cylinder radius="0.2" height="0.7"/></Shape>
+        </CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Spinner" position="0 1.2 -1">
+        <CollidableShape DEF="SpinnerShape" containerField="geometry">
+          <Shape><Appearance><Material diffuseColor="0.2 0.4 0.95"/></Appearance><Box size="3 0.2 0.3"/></Shape>
+        </CollidableShape>
+      </RigidBody>
+      <BallJoint anchorPoint="0 1.2 -1">
+        <RigidBody USE="Hub" containerField="body1"/><RigidBody USE="Spinner" containerField="body2"/>
+      </BallJoint>
+      <MotorJoint enabledAxes="1" motor1Axis="0 1 0" axis1Torque="3" autoCalc="true">
+        <RigidBody USE="Hub" containerField="body1"/><RigidBody USE="Spinner" containerField="body2"/>
+      </MotorJoint>
+      <CollisionCollection DEF="Touching" containerField="collider" bounce="0.4">
+        <CollidableShape USE="FloorShape"/>
+        <CollidableShape USE="CrateShape"/>
+        <CollisionSpace>
+          <CollidableShape USE="HubShape"/>
+          <CollidableShape USE="SpinnerShape"/>
+        </CollisionSpace>
+      </CollisionCollection>
+    </RigidBodyCollection>
+
+    <CollisionSensor DEF="Contacts"><CollisionCollection USE="Touching"/></CollisionSensor>
+    <ROUTE fromNode="Contacts" fromField="isActive" toNode="Lamp" toField="set_on"/>
+  </Scene>
+</X3D>

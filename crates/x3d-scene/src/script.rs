@@ -157,11 +157,14 @@ fn floats_of(v: Value) -> Vec<f32> {
         Value::Time(t) => vec![t as f32],
         Value::Vec2(v) => v.to_array().to_vec(),
         Value::Vec3(v) => v.to_array().to_vec(),
+        Value::Vec3d(v) => v.as_vec3().to_array().to_vec(),
         Value::Vec4(v) => v.to_array().to_vec(),
         Value::Rotation(q) => {
             let (axis, angle) = q.to_axis_angle();
             vec![axis.x, axis.y, axis.z, angle]
         }
+        // The float ABI carries no text: a Wasm guest sees an SFString event with no values.
+        Value::Str(_) | Value::List(_) => Vec::new(),
     }
 }
 
@@ -188,7 +191,7 @@ fn initial(field: &ScriptField) -> Option<Vec<f32>> {
         .map(|t| match t {
             "true" | "TRUE" => Some(1.0),
             "false" | "FALSE" => Some(0.0),
-            t => t.parse().ok(),
+            t => crate::fields::float(t).ok(),
         })
         .collect::<Option<_>>()?;
     (!v.is_empty()).then_some(v)

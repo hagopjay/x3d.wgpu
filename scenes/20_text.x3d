@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Immersive" version="4.0">
+  <head><meta name="description" content="Text and FontStyle: a bold serif title centred above the three families (SERIF, SANS, TYPEWRITER) in plain, italic and bold, a line squeezed by maxExtent, a vertical column, and a clock line whose string an ECMAScript Script rewrites every frame (render with --time 2.5 to see it count)."/></head>
+  <Scene>
+    <Viewpoint position="0 0.2 11" description="Front"/>
+    <NavigationInfo headlight="false"/>
+    <Background skyColor="0.93 0.92 0.88"/>
+    <DirectionalLight direction="0 0 -1" intensity="1"/>
+
+    <Transform translation="0 3 0">
+      <Shape><Appearance><Material diffuseColor="0.55 0.1 0.1"/></Appearance>
+        <Text string='"X3D Text"'><FontStyle family='"SERIF"' style="BOLD" size="1.2" justify='"MIDDLE" "MIDDLE"'/></Text></Shape>
+    </Transform>
+
+    <Transform translation="-5.5 1.4 0">
+      <Shape><Appearance><Material diffuseColor="0.1 0.1 0.12"/></Appearance>
+        <Text string='"SERIF, the default" "three lines," "spacing 1.3"'><FontStyle family='"SERIF"' size="0.55" spacing="1.3"/></Text></Shape>
+    </Transform>
+    <Transform translation="0.5 1.4 0">
+      <Shape><Appearance><Material diffuseColor="0.1 0.25 0.55"/></Appearance>
+        <Text string='"Sans, slanted"'><FontStyle family='"SANS"' style="ITALIC" size="0.55"/></Text></Shape>
+    </Transform>
+    <Transform translation="0.5 0.685 0">
+      <Shape><Appearance><Material diffuseColor="0.1 0.45 0.2"/></Appearance>
+        <Text string='"typewriter_bold()"'><FontStyle family='"TYPEWRITER"' style="BOLD" size="0.55"/></Text></Shape>
+    </Transform>
+
+    <Transform translation="-5.5 -1.2 0">
+      <Shape><Appearance><Material diffuseColor="0.4 0.25 0.05"/></Appearance>
+        <Text string='"maxExtent squeezes this long line into seven units"' maxExtent="7"><FontStyle family='"SANS"' size="0.45"/></Text></Shape>
+    </Transform>
+
+    <Transform translation="6.6 2.2 0">
+      <Shape><Appearance><Material diffuseColor="0.35 0.1 0.45"/></Appearance>
+        <Text string='"VERT"'><FontStyle family='"SANS"' style="BOLD" size="0.5" horizontal="false"/></Text></Shape>
+    </Transform>
+
+    <Transform translation="0 -2.6 0">
+      <Shape><Appearance><Material diffuseColor="0.05 0.05 0.05"/></Appearance>
+        <Text DEF="ClockText" string='"t = 0.0 s"'><FontStyle family='"TYPEWRITER"' size="0.6" justify='"MIDDLE"'/></Text></Shape>
+    </Transform>
+    <TimeSensor DEF="Tick" cycleInterval="1000" loop="true"/>
+    <Script DEF="Clock">
+      <field name="set_elapsed" type="SFTime" accessType="inputOnly"/>
+      <field name="text" type="SFString" accessType="outputOnly"/>
+      <![CDATA[ecmascript:
+        function set_elapsed(t) { text = 't = ' + t.toFixed(1) + ' s'; }
+      ]]>
+    </Script>
+    <ROUTE fromNode="Tick" fromField="elapsedTime" toNode="Clock" toField="set_elapsed"/>
+    <ROUTE fromNode="Clock" fromField="text" toNode="ClockText" toField="set_string"/>
+  </Scene>
+</X3D>

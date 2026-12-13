@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Full" version="4.0">
+  <head><meta name="description" content="X3D 4 Rigid Body Physics: a crate tower, a pendulum on a hinge and a rain of balls, simulated by Rapier."/></head>
+  <Scene>
+    <Viewpoint position="0 4 13" orientation="1 0 0 -0.25" description="Overview"/>
+    <Background skyColor="0.06 0.08 0.11"/>
+    <DirectionalLight direction="-0.4 -1 -0.5" intensity="0.9"/>
+    <RigidBodyCollection DEF="World" gravity="0 -9.8 0" iterations="8">
+      <RigidBody DEF="Floor" fixed="true" position="0 -0.25 0">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.25 0.3 0.35" metallic="0" roughness="0.8"/></Appearance><Box size="16 0.5 10"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank0" mass="1.2" position="-3.00 0.150 -0.50">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="1 0.55 0.2" metallic="0" roughness="0.5"/></Appearance><Box size="1.5 0.3 0.48"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank1" mass="1.2" position="-3.00 0.150 0.00">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="1 0.55 0.2" metallic="0" roughness="0.5"/></Appearance><Box size="1.5 0.3 0.48"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank2" mass="1.2" position="-3.00 0.150 0.50">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="1 0.55 0.2" metallic="0" roughness="0.5"/></Appearance><Box size="1.5 0.3 0.48"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank3" mass="1.2" position="-3.50 0.452 0.00">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.2 0.75 0.9" metallic="0" roughness="0.5"/></Appearance><Box size="0.48 0.3 1.5"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank4" mass="1.2" position="-3.00 0.452 0.00">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.2 0.75 0.9" metallic="0" roughness="0.5"/></Appearance><Box size="0.48 0.3 1.5"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank5" mass="1.2" position="-2.50 0.452 0.00">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.2 0.75 0.9" metallic="0" roughness="0.5"/></Appearance><Box size="0.48 0.3 1.5"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank6" mass="1.2" position="-3.00 0.754 -0.50">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.35 0.6" metallic="0" roughness="0.5"/></Appearance><Box size="1.5 0.3 0.48"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank7" mass="1.2" position="-3.00 0.754 0.00">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.35 0.6" metallic="0" roughness="0.5"/></Appearance><Box size="1.5 0.3 0.48"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank8" mass="1.2" position="-3.00 0.754 0.50">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.35 0.6" metallic="0" roughness="0.5"/></Appearance><Box size="1.5 0.3 0.48"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank9" mass="1.2" position="-3.50 1.056 0.00">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="1 0.55 0.2" metallic="0" roughness="0.5"/></Appearance><Box size="0.48 0.3 1.5"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank10" mass="1.2" position="-3.00 1.056 0.00">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="1 0.55 0.2" metallic="0" roughness="0.5"/></Appearance><Box size="0.48 0.3 1.5"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank11" mass="1.2" position="-2.50 1.056 0.00">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="1 0.55 0.2" metallic="0" roughness="0.5"/></Appearance><Box size="0.48 0.3 1.5"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank12" mass="1.2" position="-3.00 1.358 -0.50">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.2 0.75 0.9" metallic="0" roughness="0.5"/></Appearance><Box size="1.5 0.3 0.48"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank13" mass="1.2" position="-3.00 1.358 0.00">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.2 0.75 0.9" metallic="0" roughness="0.5"/></Appearance><Box size="1.5 0.3 0.48"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank14" mass="1.2" position="-3.00 1.358 0.50">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.2 0.75 0.9" metallic="0" roughness="0.5"/></Appearance><Box size="1.5 0.3 0.48"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank15" mass="1.2" position="-3.50 1.660 0.00">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.35 0.6" metallic="0" roughness="0.5"/></Appearance><Box size="0.48 0.3 1.5"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank16" mass="1.2" position="-3.00 1.660 0.00">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.35 0.6" metallic="0" roughness="0.5"/></Appearance><Box size="0.48 0.3 1.5"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Plank17" mass="1.2" position="-2.50 1.660 0.00">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.35 0.6" metallic="0" roughness="0.5"/></Appearance><Box size="0.48 0.3 1.5"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Ball0" mass="0.516" position="-3.28 4.00 -0.42">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.9 0.8" metallic="0" roughness="0.3"/></Appearance><Sphere radius="0.26"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Ball1" mass="0.337" position="-3.68 4.60 0.04">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.9 0.8" metallic="0" roughness="0.3"/></Appearance><Sphere radius="0.22"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Ball2" mass="0.188" position="-3.71 5.20 0.01">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.9 0.8" metallic="0" roughness="0.3"/></Appearance><Sphere radius="0.18"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Ball3" mass="0.209" position="-3.11 5.80 -0.52">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.9 0.8" metallic="0" roughness="0.3"/></Appearance><Sphere radius="0.19"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Ball4" mass="0.222" position="-3.12 6.40 0.39">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.9 0.8" metallic="0" roughness="0.3"/></Appearance><Sphere radius="0.19"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Ball5" mass="0.760" position="-3.44 7.00 0.15">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.9 0.8" metallic="0" roughness="0.3"/></Appearance><Sphere radius="0.29"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Ball6" mass="0.787" position="-2.88 7.60 -0.12">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.9 0.8" metallic="0" roughness="0.3"/></Appearance><Sphere radius="0.30"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Ball7" mass="0.297" position="-3.73 8.20 0.43">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.9 0.8" metallic="0" roughness="0.3"/></Appearance><Sphere radius="0.21"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Ball8" mass="0.307" position="-3.57 8.80 -0.46">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.9 0.8" metallic="0" roughness="0.3"/></Appearance><Sphere radius="0.22"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Ball9" mass="0.468" position="-2.49 9.40 -0.38">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.9 0.8" metallic="0" roughness="0.3"/></Appearance><Sphere radius="0.25"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Ball10" mass="0.445" position="-2.78 10.00 -0.15">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.9 0.8" metallic="0" roughness="0.3"/></Appearance><Sphere radius="0.25"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Ball11" mass="0.257" position="-3.70 10.60 -0.53">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.9 0.8" metallic="0" roughness="0.3"/></Appearance><Sphere radius="0.20"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Ball12" mass="0.310" position="-2.71 11.20 -0.09">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.9 0.8" metallic="0" roughness="0.3"/></Appearance><Sphere radius="0.22"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Ball13" mass="0.302" position="-2.86 11.80 -0.06">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.95 0.9 0.8" metallic="0" roughness="0.3"/></Appearance><Sphere radius="0.22"/></Shape></CollidableShape>
+      </RigidBody>
+      <!-- A pendulum: a heavy bob on a hinge above the right side, swinging into a row of dominoes. -->
+      <RigidBody DEF="Bob" mass="8" position="1.2 3 0">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.9 0.75 0.2" metallic="0.6" roughness="0.35"/></Appearance><Sphere radius="0.45"/></Shape></CollidableShape>
+      </RigidBody>
+      <SingleAxisHingeJoint anchorPoint="3.5 3 0" axis="0 0 1"><RigidBody USE="Bob" containerField="body2"/></SingleAxisHingeJoint>
+      <RigidBody DEF="Domino0" mass="0.6" position="3.60 0.5 0">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.92 0.92 0.95" metallic="0" roughness="0.4"/></Appearance><Box size="0.14 1 0.6"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Domino1" mass="0.6" position="4.15 0.5 0">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.92 0.92 0.95" metallic="0" roughness="0.4"/></Appearance><Box size="0.14 1 0.6"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Domino2" mass="0.6" position="4.70 0.5 0">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.92 0.92 0.95" metallic="0" roughness="0.4"/></Appearance><Box size="0.14 1 0.6"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Domino3" mass="0.6" position="5.25 0.5 0">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.92 0.92 0.95" metallic="0" roughness="0.4"/></Appearance><Box size="0.14 1 0.6"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Domino4" mass="0.6" position="5.80 0.5 0">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.92 0.92 0.95" metallic="0" roughness="0.4"/></Appearance><Box size="0.14 1 0.6"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Domino5" mass="0.6" position="6.35 0.5 0">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.92 0.92 0.95" metallic="0" roughness="0.4"/></Appearance><Box size="0.14 1 0.6"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Domino6" mass="0.6" position="6.90 0.5 0">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.92 0.92 0.95" metallic="0" roughness="0.4"/></Appearance><Box size="0.14 1 0.6"/></Shape></CollidableShape>
+      </RigidBody>
+      <RigidBody DEF="Domino7" mass="0.6" position="7.45 0.5 0">
+        <CollidableShape containerField="geometry"><Shape><Appearance><PhysicalMaterial baseColor="0.92 0.92 0.95" metallic="0" roughness="0.4"/></Appearance><Box size="0.14 1 0.6"/></Shape></CollidableShape>
+      </RigidBody>
+    </RigidBodyCollection>
+  </Scene>
+</X3D>

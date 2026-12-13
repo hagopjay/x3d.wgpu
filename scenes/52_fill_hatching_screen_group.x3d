@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile='Full' version='4.0'>
+<head>
+  <component name='Shape' level='3'/>
+  <component name='Layout' level='2'/>
+  <meta name='title' content='52_fill_hatching_screen_group.x3d'/>
+  <meta name='description' content='FillProperties and ScreenGroup. Six panels hatched with the six X3D hatch styles (horizontal, vertical, the two diagonals, square and diagonal crosshatch) in their own hatch colours over their fills; a sphere hatched but not filled, so it is only lines; and two map pins inside ScreenGroups, one near and one far, drawn the same size in pixels.'/>
+</head>
+<Scene>
+  <Viewpoint position='0 0 8' description='Hatching'/>
+  <Background skyColor='0.12 0.13 0.16'/>
+  <DirectionalLight direction='-0.3 -0.5 -0.8'/>
+  <Transform translation='-2.2 1.35 0'>
+    <Shape>
+      <Appearance><Material diffuseColor='0.59 0.52 0.35'/><FillProperties hatchStyle='1' hatchColor='0.35 0.2 0.05'/></Appearance>
+      <Rectangle2D size='1.8 1.1'/>
+    </Shape>
+  </Transform>
+  <Transform translation='0 1.35 0'>
+    <Shape>
+      <Appearance><Material diffuseColor='0.35 0.49 0.59'/><FillProperties hatchStyle='2' hatchColor='0.05 0.2 0.4'/></Appearance>
+      <Rectangle2D size='1.8 1.1'/>
+    </Shape>
+  </Transform>
+  <Transform translation='2.2 1.35 0'>
+    <Shape>
+      <Appearance><Material diffuseColor='0.42 0.56 0.35'/><FillProperties hatchStyle='3' hatchColor='0.1 0.3 0.05'/></Appearance>
+      <Rectangle2D size='1.8 1.1'/>
+    </Shape>
+  </Transform>
+  <Transform translation='-2.2 0 0'>
+    <Shape>
+      <Appearance><Material diffuseColor='0.59 0.39 0.39'/><FillProperties hatchStyle='4' hatchColor='0.45 0.05 0.05'/></Appearance>
+      <Rectangle2D size='1.8 1.1'/>
+    </Shape>
+  </Transform>
+  <Transform translation='0 0 0'>
+    <Shape>
+      <Appearance><Material diffuseColor='0.52 0.42 0.59'/><FillProperties hatchStyle='5' hatchColor='0.3 0.1 0.4'/></Appearance>
+      <Rectangle2D size='1.8 1.1'/>
+    </Shape>
+  </Transform>
+  <Transform translation='2.2 0 0'>
+    <Shape>
+      <Appearance><Material diffuseColor='0.63 0.63 0.59'/><FillProperties hatchStyle='6' hatchColor='0.2 0.2 0.2'/></Appearance>
+      <Rectangle2D size='1.8 1.1'/>
+    </Shape>
+  </Transform>
+  <Transform translation='-1.8 -1.55 0'>
+    <Shape>
+      <Appearance><Material diffuseColor='0.7 0.7 0.7'/><FillProperties filled='false' hatchStyle='5' hatchColor='1 0.8 0.3'/></Appearance>
+      <Sphere radius='0.8'/>
+    </Shape>
+  </Transform>
+  <Transform translation='0.9 -1.6 0'>
+    <Shape>
+      <Appearance><Material diffuseColor='0.4 0.42 0.45'/></Appearance>
+      <Box size='0.1 0.1 0.1'/>
+    </Shape>
+    <ScreenGroup DEF='NearPin'>
+      <Transform translation='0 22 0'>
+        <Shape>
+          <Appearance><Material emissiveColor='0.95 0.3 0.25' diffuseColor='0 0 0'/></Appearance>
+          <Disk2D outerRadius='11'/>
+        </Shape>
+      </Transform>
+      <Shape>
+        <Appearance><Material emissiveColor='0.95 0.3 0.25' diffuseColor='0 0 0'/></Appearance>
+        <TriangleSet2D vertices='-7 14 7 14 0 0'/>
+      </Shape>
+    </ScreenGroup>
+  </Transform>
+  <Transform translation='4.5 -3.5 -12'>
+    <Shape>
+      <Appearance><Material diffuseColor='0.4 0.42 0.45'/></Appearance>
+      <Box size='0.1 0.1 0.1'/>
+    </Shape>
+    <ScreenGroup>
+      <Transform translation='0 22 0'>
+        <Shape>
+          <Appearance><Material emissiveColor='0.25 0.6 0.95' diffuseColor='0 0 0'/></Appearance>
+          <Disk2D outerRadius='11'/>
+        </Shape>
+      </Transform>
+      <Shape>
+        <Appearance><Material emissiveColor='0.25 0.6 0.95' diffuseColor='0 0 0'/></Appearance>
+        <TriangleSet2D vertices='-7 14 7 14 0 0'/>
+      </Shape>
+    </ScreenGroup>
+  </Transform>
+</Scene>
+</X3D>

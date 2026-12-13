@@ -8,8 +8,8 @@
 //! - **GPU**: a compute shader (`cull.wgsl`) writes each draw's
 //!   *indirect* arguments; the CPU issues every draw with
 //!   `draw_indexed_indirect`, and the GPU skips the culled ones. That's the
-//!   first step of GPU-driven rendering: the next is merging meshes into one
-//!   buffer and replacing the per-draw calls with one `multi_draw_indexed_indirect`.
+//!   first step of GPU-driven rendering; `--cull occlusion` adds the second,
+//!   two-phase Hi-Z occlusion culling (`occlusion.rs`).
 
 use glam::{Mat4, Vec3, Vec4};
 
@@ -23,6 +23,8 @@ pub enum Cull {
     /// A compute pass writes indirect-draw arguments (falls back to CPU
     /// where the budget has no compute).
     Gpu,
+    /// GPU frustum culling plus two-phase Hi-Z occlusion culling (see `occlusion`).
+    Occlusion,
 }
 
 /// The six planes of `view_proj` (Gribb & Hartmann), normalised, for wgpu's
@@ -126,15 +128,16 @@ impl GpuCull {
         }
     }
 
-    /// Per scene: `index_counts[i]` for draw i (0 for non-indexed draws).
-    pub fn set_scene(&mut self, device: &wgpu::Device, index_counts: &[u32]) {
+    /// Per scene: `[index count, first instance]` for draw i (count 0 for non-indexed draws).
+    pub fn set_scene(&mut self, device: &wgpu::Device, index_counts: &[[u32; 2]]) {
         use wgpu::util::DeviceExt;
         self.count = index_counts.len() as u32;
         let n = index_counts.len().max(1);
         let mut args = vec![0u32; n * 5];
-        for (i, &c) in index_counts.iter().enumerate() {
+        for (i, &[c, first]) in index_counts.iter().enumerate() {
             args[i * 5] = c;
             args[i * 5 + 1] = 1;
+            args[i * 5 + 4] = first;
         }
         let args = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("indirect args"),
@@ -179,6 +182,16 @@ impl GpuCull {
         pass.set_bind_group(0, group, &[]);
         pass.dispatch_workgroups(self.count.div_ceil(64).max(1), 1, 1);
         drop(pass);
+        encoder.copy_buffer_to_buffer(&self.counter, 0, &self.readback, 0, 4);
+    }
+
+    /// The visible-draw counter (occlusion culling subtracts the hidden ones from it).
+    pub fn counter(&self) -> &wgpu::Buffer {
+        &self.counter
+    }
+
+    /// Copy the visible-draw counter for [`GpuCull::visible_blocking`] again (after occlusion culling changed it).
+    pub fn copy_count(&self, encoder: &mut wgpu::CommandEncoder) {
         encoder.copy_buffer_to_buffer(&self.counter, 0, &self.readback, 0, 4);
     }
 

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Full" version="4.0">
+  <head><meta name="description" content="glTF material extensions on PhysicalMaterial, carried as MetadataSet nodes named after the extension. Top row: the plain material; bottom row with the extension. Left to right: clearcoat (car paint), sheen (velvet), ior 2.4, specular colour, emissive strength 4."/></head>
+  <Scene>
+    <NavigationInfo headlight="false"/>
+    <Background skyColor="0.55 0.65 0.8"/>
+    <Viewpoint position="0 0 5.2" description="Extensions"/>
+    <EnvironmentLight intensity='1'>
+      <ComposedCubeMapTexture containerField='specularTexture'>
+          <ImageTexture containerField='frontTexture' url='"sky/front.png"'/>
+          <ImageTexture containerField='backTexture' url='"sky/back.png"'/>
+          <ImageTexture containerField='leftTexture' url='"sky/left.png"'/>
+          <ImageTexture containerField='rightTexture' url='"sky/right.png"'/>
+          <ImageTexture containerField='topTexture' url='"sky/top.png"'/>
+          <ImageTexture containerField='bottomTexture' url='"sky/bottom.png"'/>
+      </ComposedCubeMapTexture>
+    </EnvironmentLight>
+    <DirectionalLight direction="-0.4 -0.6 -1" intensity="1.6"/>
+    <Transform translation='-2.6 0.7 0'>
+      <Shape><Appearance><PhysicalMaterial baseColor='0.05 0.15 0.6' metallic='0.3' roughness='0.55'></PhysicalMaterial></Appearance><Sphere radius='0.55'/></Shape>
+    </Transform>
+    <Transform translation='-2.6 -0.7 0'>
+      <Shape><Appearance><PhysicalMaterial baseColor='0.05 0.15 0.6' metallic='0.3' roughness='0.55'><MetadataSet containerField='metadata' name='KHR_materials_clearcoat'><MetadataFloat containerField='value' name='clearcoatFactor' value='1'/><MetadataFloat containerField='value' name='clearcoatRoughnessFactor' value='0.03'/></MetadataSet></PhysicalMaterial></Appearance><Sphere radius='0.55'/></Shape>
+    </Transform>
+    <Transform translation='-1.3 0.7 0'>
+      <Shape><Appearance><PhysicalMaterial baseColor='0.25 0.02 0.12' metallic='0' roughness='0.9'></PhysicalMaterial></Appearance><Sphere radius='0.55'/></Shape>
+    </Transform>
+    <Transform translation='-1.3 -0.7 0'>
+      <Shape><Appearance><PhysicalMaterial baseColor='0.25 0.02 0.12' metallic='0' roughness='0.9'><MetadataSet containerField='metadata' name='KHR_materials_sheen'><MetadataFloat containerField='value' name='sheenColorFactor' value='1 0.5 0.75'/><MetadataFloat containerField='value' name='sheenRoughnessFactor' value='0.35'/></MetadataSet></PhysicalMaterial></Appearance><Sphere radius='0.55'/></Shape>
+    </Transform>
+    <Transform translation='0 0.7 0'>
+      <Shape><Appearance><PhysicalMaterial baseColor='0.02 0.02 0.03' metallic='0' roughness='0.12'></PhysicalMaterial></Appearance><Sphere radius='0.55'/></Shape>
+    </Transform>
+    <Transform translation='0 -0.7 0'>
+      <Shape><Appearance><PhysicalMaterial baseColor='0.02 0.02 0.03' metallic='0' roughness='0.12'><MetadataSet containerField='metadata' name='KHR_materials_ior'><MetadataFloat containerField='value' name='ior' value='2.4'/></MetadataSet></PhysicalMaterial></Appearance><Sphere radius='0.55'/></Shape>
+    </Transform>
+    <Transform translation='1.3 0.7 0'>
+      <Shape><Appearance><PhysicalMaterial baseColor='0.35 0.35 0.35' metallic='0' roughness='0.25'></PhysicalMaterial></Appearance><Sphere radius='0.55'/></Shape>
+    </Transform>
+    <Transform translation='1.3 -0.7 0'>
+      <Shape><Appearance><PhysicalMaterial baseColor='0.35 0.35 0.35' metallic='0' roughness='0.25'><MetadataSet containerField='metadata' name='KHR_materials_specular'><MetadataFloat containerField='value' name='specularFactor' value='1'/><MetadataFloat containerField='value' name='specularColorFactor' value='1 0.55 0.15'/></MetadataSet></PhysicalMaterial></Appearance><Sphere radius='0.55'/></Shape>
+    </Transform>
+    <Transform translation='2.6 0.7 0'>
+      <Shape><Appearance><PhysicalMaterial baseColor='0.05 0.05 0.05' metallic='0' roughness='0.6' emissiveColor='0.2 0.08 0.02'></PhysicalMaterial></Appearance><Sphere radius='0.55'/></Shape>
+    </Transform>
+    <Transform translation='2.6 -0.7 0'>
+      <Shape><Appearance><PhysicalMaterial baseColor='0.05 0.05 0.05' metallic='0' roughness='0.6' emissiveColor='0.2 0.08 0.02'><MetadataSet containerField='metadata' name='KHR_materials_emissive_strength'><MetadataFloat containerField='value' name='emissiveStrength' value='4'/></MetadataSet></PhysicalMaterial></Appearance><Sphere radius='0.55'/></Shape>
+    </Transform>
+  </Scene>
+</X3D>

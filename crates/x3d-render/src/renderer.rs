@@ -32,14 +32,17 @@ use crate::camera::OrbitCamera;
 use crate::cull::{self, Cull, GpuCull};
 use crate::custom::{self, Primitive, Program};
 use crate::gauss::Gauss;
+use crate::glass::Glass;
 use crate::gpu::Gpu;
 use crate::particles::Particles;
+use crate::points::Points;
 use crate::post::{HDR_FORMAT, Post};
 use crate::shadows::{self, ShadowMaps, ShadowPlan};
 use crate::splats::Splats;
 use crate::textures::{MaterialTextures, TextureCache};
 use crate::timing::{self, GpuTimer, PassTimes};
 use crate::uniforms::{DrawUniform, FrameUniform, GpuLight, MAX_LIGHTS};
+use crate::volume::Volumes;
 
 /// The shader compiled into the binary. `--shader path.wgsl` overrides it.
 pub const BUILTIN_SHADER: &str = include_str!("shaders/scene.wgsl");
@@ -153,6 +156,17 @@ pub struct RenderSettings {
     pub encode: Encode,
     /// Draw GaussianSplats without sorting (the "no sort" control of the S6 splat witness).
     pub unsorted_splats: bool,
+    /// Temporal anti-aliasing (jittered frames, reprojected history; see `temporal`). HDR path.
+    pub taa: bool,
+    /// Ground-truth ambient occlusion strength (0 = off, 1 = full; see `temporal`). HDR path.
+    pub ao: f32,
+    /// AO radius in scene units; 0 picks 4 % of the scene's size.
+    pub ao_radius: f32,
+    /// GPU point clouds keep only a share of their points where they crowd under a pixel (see `points`).
+    pub point_lod: bool,
+    /// Weighted-blended order-independent transparency instead of sorting transparent shapes (see
+    /// `oit`; needs float render targets).
+    pub oit: bool,
 }
 
 /// The linear → display curve.
@@ -180,7 +194,7 @@ pub enum IblModel {
 impl RenderSettings {
     /// True when the scene renders to a float target and goes through `post`.
     pub fn hdr(&self) -> bool {
-        self.tone_map != ToneMap::Off || self.bloom > 0.0
+        self.tone_map != ToneMap::Off || self.bloom > 0.0 || self.taa || self.ao > 0.0
     }
 }
 
@@ -204,6 +218,11 @@ impl Default for RenderSettings {
             ibl: IblModel::Multi,
             encode: Encode::Srgb,
             unsorted_splats: false,
+            taa: false,
+            ao: 0.0,
+            ao_radius: 0.0,
+            oit: false,
+            point_lod: true,
         }
     }
 }
@@ -219,6 +238,10 @@ pub struct FrameStats {
     pub instanced: u32,
     /// Particles moved by the compute pass.
     pub particles: u32,
+    /// Volumes ray-marched this frame.
+    pub volumes: u32,
+    /// Points in the GPU point clouds (before culling).
+    pub points_gpu: u32,
     pub pipeline_switches: u32,
     pub lights: u32,
     /// CPU time to record and submit.
@@ -227,6 +250,10 @@ pub struct FrameStats {
     pub culled: u32,
     /// Shadow depth passes rendered.
     pub shadow_passes: u32,
+    /// GeneratedCubeMapTexture faces drawn.
+    pub cube_faces: u32,
+    /// RenderedTexture pictures drawn.
+    pub rendered_textures: u32,
     /// GPU milliseconds per pass from timestamp queries (`timing::PASSES`),
     /// for the newest frame whose readback finished; `None` if unsupported.
     pub gpu: Option<PassTimes>,
@@ -241,6 +268,8 @@ enum GpuMesh {
         indices: wgpu::Buffer,
         index_count: u32,
         solid: bool,
+        /// Tangents and texture coordinate sets past the first (vertex buffer 1), when the mesh has them.
+        extra: Option<wgpu::Buffer>,
     },
     Wide {
         segments: wgpu::Buffer,
@@ -255,6 +284,10 @@ enum GpuMesh {
 }
 
 impl GpuMesh {
+    fn has_extra(&self) -> bool {
+        matches!(self, Self::Triangles { extra: Some(_), .. })
+    }
+
     fn topology(&self) -> Topology {
         match self {
             Self::Triangles { .. } => Topology::Triangles,
@@ -299,7 +332,17 @@ struct DrawItem {
     texture_bits: u32,
     texture_alpha: bool,
     light_mask: u32,
+    /// Bit i: ClipPlane i cuts this draw.
+    clip_mask: u32,
+    /// Bit i: TextureProjector i reaches this draw.
+    projector_mask: u32,
+    /// The GeneratedCubeMapTexture this draw reflects (left out of that cube's own pictures).
+    generated: Option<u32>,
+    /// Its X3D layer (0 outside a LayerSet).
+    layer: u32,
     transparent: bool,
+    /// X3D `Shape.castShadow`.
+    cast_shadow: bool,
     center: Vec3,
     /// Bounding-sphere radius (world), for frustum culling.
     radius: f32,
@@ -309,6 +352,8 @@ struct DrawItem {
     model: glam::Mat4,
     /// A ComposedShader: (program, slot in its uniform buffer).
     custom: Option<(usize, u32)>,
+    /// Its own vertex inputs (vertex buffer 1): an index into `Renderer::attribute_buffers`.
+    attributes: Option<usize>,
 }
 
 /// Every distinct pipeline we might need.
@@ -324,6 +369,37 @@ struct PipelineKey {
     program: Option<usize>,
     /// Drawing into the float HDR target instead of the output format.
     hdr: bool,
+    /// What the pass draws into.
+    target: PassTarget,
+    /// The mesh has a second vertex stream ([`x3d_scene::scene::ExtraVertex`]): drawn with `vs_extra`.
+    extra: bool,
+}
+
+/// A draw and the pipeline it is drawn with.
+type Keyed = (DrawItem, PipelineKey);
+
+/// A RenderedTexture the renderer draws (see `rendered.rs`).
+#[derive(Debug, Clone)]
+struct RenderedJob {
+    id: u32,
+    update: x3d_scene::CubeUpdate,
+    viewpoint: x3d_scene::Viewpoint,
+    /// `Renderer::draws` indices left out of its picture, sorted.
+    leave_out: Vec<usize>,
+}
+
+/// The kinds of pass a scene pipeline draws in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum PassTarget {
+    /// The frame (its colour format, or HDR; MSAA as set).
+    #[default]
+    Main,
+    /// A GeneratedCubeMapTexture face: RGBA8, one sample, mirrored (front faces clockwise).
+    Cube,
+    /// A RenderedTexture: RGBA8, one sample.
+    Texture,
+    /// Weighted-blended OIT: the accumulation and revealage targets (see `oit.rs`).
+    Oit,
 }
 
 #[derive(Debug)]
@@ -356,6 +432,8 @@ pub struct Renderer {
     env: Option<crate::environment::Prepared>,
     /// Fog as the shader reads it: [type, range, 0, 0] and its colour.
     fog: ([f32; 4], [f32; 4]),
+    /// The scene's LocalFogs as the frame holds them.
+    local_fogs: [[f32; 4]; 2 * crate::uniforms::MAX_LOCAL_FOGS],
     /// The scene's world bounds: what the sun's shadow map has to cover.
     bounds: Aabb,
     /// What this GPU can afford (from `Gpu::budget`).
@@ -364,8 +442,31 @@ pub struct Renderer {
     cache: Option<(wgpu::PipelineCache, std::path::PathBuf)>,
     timer: Option<GpuTimer>,
     gpu_cull: Option<GpuCull>,
+    /// Hi-Z occlusion culling (`Cull::Occlusion`), made the first time it is asked for per scene.
+    occlusion: Option<crate::occlusion::Occlusion>,
+    /// Each draw's index count, as the GPU-culling buffers hold it.
+    cull_counts: Vec<[u32; 2]>,
+    /// The device takes `first_instance` in indirect arguments (batch members can be GPU-culled).
+    indirect_first_instance: bool,
+    /// Clustered lighting for the lights past the 16 in the frame uniform (needs compute).
+    clusters: Option<crate::cluster::Clusters>,
+    /// TextureProjectors and their pictures.
+    projectors: crate::projectors::Projectors,
+    /// Live GeneratedCubeMapTextures: the passes (made when a scene first has one) and, per cube,
+    /// its `update` and the draws that reflect it.
+    reflect: Option<crate::reflect::Reflect>,
+    generated: Vec<(u32, x3d_scene::CubeUpdate, Vec<usize>)>,
+    /// RenderedTextures some draw shows (see `rendered.rs`).
+    rendered: Vec<RenderedJob>,
+    /// Weighted-blended OIT targets (`RenderSettings::oit`), made when first needed.
+    oit: Option<crate::oit::Oit>,
+    warned_oit: bool,
     particles: Option<Particles>,
     splats: Option<Splats>,
+    volumes: Volumes,
+    points: Option<Points>,
+    /// Spatial Glass panels over the scene (HDR path only).
+    glass: Option<Glass>,
     gauss: Option<Gauss>,
     /// Did the last frame cull on the GPU? (`gpu_visible` is meaningless otherwise.)
     culled_on_gpu: bool,
@@ -380,6 +481,10 @@ pub struct Renderer {
     draw_bytes: u64,
 
     meshes: Vec<GpuMesh>,
+    /// The GPU mesh of each scene mesh (by `Arc` identity), so a morphed mesh can be rewritten in place.
+    mesh_index_of: HashMap<usize, usize>,
+    /// Morph generations last uploaded.
+    morph_seen: Vec<u64>,
     draws: Vec<DrawItem>,
     textures: TextureCache,
     materials: Vec<Arc<MaterialTextures>>,
@@ -392,13 +497,27 @@ pub struct Renderer {
     /// Compiled ComposedShaders, and which (shader, sprites) each one is.
     programs: Vec<Program>,
     program_of: HashMap<(u32, bool), Option<usize>>,
+    /// Vertex buffer 1 of ComposedShader draws whose shaders read their own inputs, per (mesh, program).
+    attribute_buffers: Vec<wgpu::Buffer>,
+    attribute_of: HashMap<(usize, usize), usize>,
     shader_sources: Vec<ShaderSource>,
     shader_fields: Vec<Value>,
     lights: Vec<Light>,
+    /// `lights[k]` is `scene.lights[light_order[k]]`: see [`light_order`].
+    light_order: Vec<usize>,
     /// Bloom + tone mapping, created the first time HDR is switched on.
     post: Option<Post>,
+    /// TAA and GTAO (HDR path, needs compute).
+    temporal: Option<crate::temporal::Temporal>,
     background: Background,
+    /// The sky pass, when the Background is more than one colour.
+    sky: Option<crate::sky::Sky>,
     scene_headlight: bool,
+    /// The scene's ClipPlanes in world space (see [`FrameUniform::clip_planes`]).
+    clip_world: [[f32; 4]; crate::uniforms::MAX_CLIP_PLANES],
+    /// X3D layers (empty without a LayerSet) and which are drawn, back to front.
+    layers: Vec<x3d_scene::layering::Layer>,
+    layer_order: Vec<u32>,
     targets: Option<Targets>,
     warned_lights: bool,
 }
@@ -410,9 +529,12 @@ impl Renderer {
         let device = gpu.device.clone(); // 🦀 wgpu handles are cheap, reference-counted clones
         let sample_count = supported_samples(gpu, color_format, sample_count);
 
+        // Clustered lighting needs compute and storage buffers in the fragment stage: the same
+        // budget as GPU culling. Without it the shader is compiled without its `#cluster` blocks.
+        let clustered = gpu.budget.gpu_cull;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene.wgsl (built in)"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(BUILTIN_SHADER)),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(crate::cluster::scene_source(BUILTIN_SHADER, clustered))),
         });
 
         let uniform_entry = |dynamic: bool, size: usize| wgpu::BindGroupLayoutEntry {
@@ -425,53 +547,77 @@ impl Renderer {
             },
             count: None,
         };
+        let storage_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let mut frame_entries = vec![
+            uniform_entry(false, size_of::<FrameUniform>()),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::Cube,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ];
+        frame_entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 8,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        });
+        if clustered {
+            frame_entries.extend([storage_entry(6), storage_entry(7)]);
+        }
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("frame layout"),
-            entries: &[
-                uniform_entry(false, size_of::<FrameUniform>()),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::Cube,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+            entries: &frame_entries,
         });
         let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("draw layout"),
@@ -499,7 +645,17 @@ impl Renderer {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let frame_bind_group = frame_group(&device, &frame_layout, &frame_buffer, &shadow, &env_view, &env_sampler);
+        let clusters = clustered.then(|| crate::cluster::Clusters::new(&device));
+        let projectors = crate::projectors::Projectors::new(&device, &gpu.queue);
+        let frame_bind_group = frame_group(
+            &device,
+            &frame_layout,
+            &frame_buffer,
+            &shadow,
+            (&env_view, &env_sampler),
+            &projectors.view,
+            clusters.as_ref(),
+        );
 
         let align = device.limits().min_uniform_buffer_offset_alignment;
         let draw_stride = (size_of::<DrawUniform>() as u32).next_multiple_of(align);
@@ -530,14 +686,28 @@ impl Renderer {
             env_sampler,
             env: None,
             fog: ([0.0; 4], [0.0; 4]),
+            local_fogs: [[0.0; 4]; 2 * crate::uniforms::MAX_LOCAL_FOGS],
             bounds: Aabb::EMPTY,
             budget,
             cache,
             timer,
             particles: if budget_particles { Particles::new(&device) } else { None },
             splats: if budget_particles { Splats::new(&device) } else { None },
+            volumes: Volumes::new(&device),
+            points: if budget_particles { Points::new(&device) } else { None },
+            glass: None,
             gauss: if budget_particles { Gauss::new(&device) } else { None },
             gpu_cull,
+            occlusion: None,
+            cull_counts: Vec::new(),
+            indirect_first_instance: gpu.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE),
+            clusters,
+            projectors,
+            reflect: None,
+            generated: Vec::new(),
+            rendered: Vec::new(),
+            oit: None,
+            warned_oit: false,
             culled_on_gpu: false,
             warned_budget: false,
             draw_layout,
@@ -546,6 +716,8 @@ impl Renderer {
             draw_stride,
             draw_bytes: 0,
             meshes: Vec::new(),
+            mesh_index_of: HashMap::new(),
+            morph_seen: Vec::new(),
             draws: Vec::new(),
             textures,
             materials: Vec::new(),
@@ -554,13 +726,21 @@ impl Renderer {
             switches: Vec::new(),
             programs: Vec::new(),
             program_of: HashMap::new(),
+            attribute_buffers: Vec::new(),
+            attribute_of: HashMap::new(),
             shader_sources: Vec::new(),
             shader_fields: Vec::new(),
             lights: Vec::new(),
+            light_order: Vec::new(),
             background: Background::default(),
+            sky: None,
             scene_headlight: true,
+            clip_world: [[0.0; 4]; crate::uniforms::MAX_CLIP_PLANES],
+            layers: Vec::new(),
+            layer_order: Vec::new(),
             targets: None,
             post: None,
+            temporal: None,
             warned_lights: false,
             device,
         }
@@ -607,6 +787,12 @@ impl Renderer {
     /// Upload a scene: vertex/index buffers for each unique mesh, and one
     /// big uniform buffer holding every draw's matrices and material.
     pub fn set_scene(&mut self, scene: &Scene) {
+        self.light_order = light_order(&scene.lights, MAX_LIGHTS);
+        if let Some(t) = &mut self.temporal {
+            t.reset();
+        }
+        // Before the environment: that rebuilds the frame bind group, which holds the pictures.
+        self.projectors.set_scene(&self.device, &self.queue, scene);
         self.set_environment(scene);
         self.meshes.clear();
         self.draws.clear();
@@ -615,26 +801,50 @@ impl Renderer {
         self.guards = vec![Arc::from([])];
         self.programs.clear();
         self.program_of.clear();
+        self.attribute_buffers.clear();
+        self.attribute_of.clear();
         self.shader_sources.clone_from(&scene.shaders);
         self.shader_fields.clone_from(&scene.shader_fields);
         self.bounds = scene.bounds();
+        self.layers.clone_from(&scene.layers);
+        self.layer_order = scene.drawn_layers();
+        if self.layers.len() > crate::uniforms::MAX_LAYERS {
+            log::warn!("{} layers: only the first {} are drawn", self.layers.len(), crate::uniforms::MAX_LAYERS);
+        }
         let mut slots: Vec<u32> = Vec::new();
+        self.textures.set_background(&scene.background);
+        self.textures.set_rendered(&scene.rendered_textures);
+        if scene.clip_planes.len() > crate::uniforms::MAX_CLIP_PLANES {
+            log::warn!(
+                "{} ClipPlanes: the first {} cut, the rest are left out",
+                scene.clip_planes.len(),
+                crate::uniforms::MAX_CLIP_PLANES
+            );
+        }
+        self.set_clip_planes(scene);
         let mut material_of: HashMap<*const MaterialTextures, usize> = HashMap::new();
 
         // 🦀 `Arc::as_ptr` gives a stable identity for shared meshes, so a
         // DEF'd mesh USE'd 100 times is uploaded once.
         let mut index_of: HashMap<*const Mesh, usize> = HashMap::new();
         let mut twin_of: HashMap<u64, Vec<(Arc<Mesh>, usize)>> = HashMap::new();
+        // Large PointSets go to the GPU point-cloud path instead.
+        let clouds: std::collections::HashSet<usize> = match &mut self.points {
+            Some(p) => p.set_scene(&self.device, &self.queue, scene).into_iter().collect(),
+            None => Default::default(),
+        };
 
         for (source, draw) in scene.draws.iter().enumerate() {
             let mesh = &draw.mesh;
-            if mesh.indices.is_empty() {
+            if mesh.indices.is_empty() || clouds.contains(&source) {
                 continue;
             }
             let mesh_index = *index_of.entry(Arc::as_ptr(mesh)).or_insert_with(|| {
-                // Two meshes with the same bytes (written out twice in the file) are one mesh too.
+                // Two meshes with the same bytes (written out twice in the file) are one mesh too, unless one of
+                // them morphs: then it needs a buffer of its own.
+                let morphs = scene.morphs.iter().any(|m| Arc::ptr_eq(&m.mesh, mesh));
                 let twins = twin_of.entry(mesh_hash(mesh)).or_default();
-                if let Some(&(_, i)) = twins.iter().find(|(m, _)| same_mesh(m, mesh)) {
+                if let Some(&(_, i)) = twins.iter().find(|(m, _)| !morphs && same_mesh(m, mesh)) {
                     return i;
                 }
                 self.meshes.push(upload(&self.device, mesh));
@@ -650,12 +860,21 @@ impl Renderer {
                 self.materials.len() - 1
             });
             // 🦀 `fold` builds the bit mask: bit i = scene light i reaches this draw.
-            let light_mask = scene
-                .lights
+            let light_mask =
+                self.light_order.iter().map(|&i| &scene.lights[i]).take(32).enumerate().fold(0u32, |mask, (i, l)| {
+                    // A light lights its own layer only.
+                    if l.layer == draw.layer && l.reaches(&draw.scopes) { mask | 1 << i } else { mask }
+                });
+            let clip_mask = draw
+                .clips
                 .iter()
-                .take(32)
-                .enumerate()
-                .fold(0u32, |mask, (i, l)| if l.reaches(&draw.scopes) { mask | 1 << i } else { mask });
+                .filter(|&&c| (c as usize) < crate::uniforms::MAX_CLIP_PLANES)
+                .fold(0u32, |mask, &c| mask | 1 << c);
+            let projector_mask = self.projectors.mask(draw.layer, &draw.scopes);
+            let generated = match &draw.material.textures.reflection {
+                Some(x3d_scene::Reflection::Generated(g)) => Some(g.id),
+                _ => None,
+            };
             // A ComposedShader? Compile it once per (shader, sprites).
             let custom = draw.material.shader.and_then(|id| {
                 let sprites = mesh.topology == Topology::Points;
@@ -678,6 +897,22 @@ impl Renderer {
                 slots[program] += 1;
                 Some((program, slots[program] - 1))
             });
+            // FloatVertexAttribute & co.: packed for this program's inputs, once per (mesh, program).
+            let attributes = custom.and_then(|(program, _)| {
+                let wanted = &self.programs[program].attributes;
+                if wanted.is_empty() {
+                    return None;
+                }
+                Some(*self.attribute_of.entry((mesh_index, program)).or_insert_with(|| {
+                    let data = custom::attribute_data(wanted, mesh);
+                    self.attribute_buffers.push(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("ComposedShader attributes"),
+                        contents: bytemuck::cast_slice(&data),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    }));
+                    self.attribute_buffers.len() - 1
+                }))
+            });
             let lod = intern_lod(&mut self.lods, &draw.lod);
             let guard = intern_guard(&mut self.guards, &draw.switches);
             self.draws.push(DrawItem {
@@ -691,50 +926,146 @@ impl Renderer {
                 texture_bits,
                 texture_alpha,
                 light_mask,
+                clip_mask,
+                projector_mask,
+                generated,
+                layer: draw.layer,
                 transparent: false,
+                cast_shadow: draw.cast_shadow,
                 center: Vec3::ZERO,
                 radius: 0.0,
                 index: self.draws.len(),
                 model: draw.transform,
                 custom,
+                attributes,
             });
         }
         if let Some(p) = &mut self.particles {
-            p.set_scene(&self.device, scene);
+            p.set_scene(&self.device, &self.queue, scene);
         }
         if let Some(s) = &mut self.splats {
             s.set_scene(&self.device, &self.queue, scene);
         }
+        self.volumes.set_scene(&self.device, &self.queue, scene);
         if let Some(g) = &mut self.gauss {
             g.set_scene(&self.device, &self.queue, scene);
         }
         self.assign_batches();
+        self.generated.clear();
+        for (i, d) in self.draws.iter().enumerate() {
+            let Some(id) = d.generated else { continue };
+            match self.generated.iter_mut().find(|g| g.0 == id) {
+                Some(g) => g.2.push(i),
+                None => {
+                    let update = match &scene.draws[d.source].material.textures.reflection {
+                        Some(x3d_scene::Reflection::Generated(g)) => g.update,
+                        _ => x3d_scene::CubeUpdate::None,
+                    };
+                    self.generated.push((id, update, vec![i]));
+                }
+            }
+        }
+        let mut ids: Vec<u32> = self.generated.iter().map(|g| g.0).collect();
+        self.textures.keep_generated(&ids);
+        self.rendered = scene
+            .rendered_textures
+            .iter()
+            .filter(|r| self.textures.rendered_mut(r.id).is_some())
+            .take(crate::reflect::MAX_RENDERED)
+            .map(|r| {
+                // Left out: the draws that show it, and its excludeNodes.
+                let mut leave_out: Vec<usize> = self
+                    .draws
+                    .iter()
+                    .filter(|d| {
+                        let m = &scene.draws[d.source].material.textures;
+                        r.exclude.contains(&(d.source as u32))
+                            || m.slots().into_iter().flatten().any(|t| t.rendered_id() == Some(r.id))
+                    })
+                    .map(|d| d.index)
+                    .collect();
+                leave_out.sort_unstable();
+                RenderedJob { id: r.id, update: r.update, viewpoint: r.viewpoint.clone(), leave_out }
+            })
+            .collect();
+        if scene.rendered_textures.len() > crate::reflect::MAX_RENDERED {
+            log::warn!(
+                "{} RenderedTextures: the first {} shown are drawn",
+                scene.rendered_textures.len(),
+                crate::reflect::MAX_RENDERED
+            );
+        }
+        ids.extend(self.rendered.iter().map(|r| r.id));
+        if let Some(r) = &mut self.reflect {
+            r.keep(&ids);
+        }
+        if !ids.is_empty() && self.reflect.is_none() {
+            self.reflect = Some(crate::reflect::Reflect::new(&self.device, &self.queue));
+        }
+        if self.generated.len() > crate::reflect::MAX_PER_FRAME {
+            log::warn!(
+                "{} GeneratedCubeMapTextures: the first {} are drawn, the rest keep the Background",
+                self.generated.len(),
+                crate::reflect::MAX_PER_FRAME
+            );
+        }
+        self.mesh_index_of = index_of.iter().map(|(&k, &v)| (k as usize, v)).collect();
+        // a scene loaded mid-animation (x3d-view render --time) already has morphed points: upload them now
+        self.morph_seen = vec![u64::MAX; scene.morphs.len()];
+        self.upload_morphs(scene);
         if self.draw_bytes + (BATCH * size_of::<DrawUniform>()) as u64 > self.draw_buffer.size() {
             (self.draw_buffer, self.draw_bind_group) =
                 Self::draw_buffer(&self.device, &self.draw_layout, self.draw_bytes);
         }
         if let Some(gc) = &mut self.gpu_cull {
-            let counts: Vec<u32> = self
+            // With INDIRECT_FIRST_INSTANCE a batch member's place in its batch goes in the arguments too,
+            // so the GPU can skip it like any other draw.
+            let first_instance = self.indirect_first_instance;
+            let counts: Vec<[u32; 2]> = self
                 .draws
                 .iter()
                 .map(|d| match &self.meshes[d.mesh] {
-                    GpuMesh::Triangles { index_count, .. } => *index_count,
-                    GpuMesh::Wide { .. } => 0,
+                    GpuMesh::Triangles { index_count, .. } => {
+                        [*index_count, if first_instance && d.custom.is_none() { d.first } else { 0 }]
+                    }
+                    GpuMesh::Wide { .. } => [0, 0],
                 })
                 .collect();
             gc.set_scene(&self.device, &counts);
+            self.cull_counts = counts;
+            self.occlusion = None;
         }
         self.write_draw_uniforms(scene);
         for (program, n) in self.programs.iter_mut().zip(&slots) {
             program.reserve(&self.device, *n as usize);
         }
 
-        self.lights.clone_from(&scene.lights);
+        self.lights = self.light_order.iter().map(|&i| scene.lights[i]).collect();
         self.switches.clone_from(&scene.switches);
         self.background = scene.background.clone();
+        self.sky = (!self.background.is_plain()).then(|| {
+            let faces = self.background.panorama.each_ref().map(|t| {
+                t.as_ref().and_then(|t| {
+                    crate::environment::open(t).map_err(|e| log::warn!("Background image {e}; left out")).ok()
+                })
+            });
+            crate::sky::Sky::new(&self.device, &self.queue, &self.background, &faces)
+        });
         self.fog = scene.fog.map_or(([0.0; 4], [0.0; 4]), |f| {
             ([if f.exponential { 2.0 } else { 1.0 }, f.visibility_range, 0.0, 0.0], f.color.extend(1.0).to_array())
         });
+        self.local_fogs = [[0.0; 4]; 2 * crate::uniforms::MAX_LOCAL_FOGS];
+        for (i, f) in scene.local_fogs.iter().take(crate::uniforms::MAX_LOCAL_FOGS).enumerate() {
+            self.local_fogs[2 * i] = [if f.exponential { 2.0 } else { 1.0 }, f.visibility_range, 0.0, 0.0];
+            self.local_fogs[2 * i + 1] = f.color.extend(1.0).to_array();
+        }
+        if scene.local_fogs.len() > crate::uniforms::MAX_LOCAL_FOGS {
+            log::warn!(
+                "{} LocalFogs: the first {} are drawn, shapes in the others keep the scene's Fog",
+                scene.local_fogs.len(),
+                crate::uniforms::MAX_LOCAL_FOGS
+            );
+        }
         self.scene_headlight = scene.headlight;
         log::info!(
             "uploaded {} meshes, {} draws, {} materials ({} KiB of vertices, {} KiB of textures)",
@@ -749,17 +1080,50 @@ impl Renderer {
     /// Follow an animated scene: call after [`Scene::advance`] with what it
     /// changed. Cheap when nothing did.
     pub fn update(&mut self, scene: &Scene, changes: &Changes) {
+        // A Script added children: new draws, so everything is uploaded again (textures stay cached).
+        if changes.scene {
+            self.set_scene(scene);
+        }
         if changes.transforms || changes.materials {
             self.write_draw_uniforms(scene);
         }
+        if changes.transforms {
+            self.set_clip_planes(scene);
+            self.projectors.set_worlds(scene);
+        }
         if changes.lights {
-            self.lights.clone_from(&scene.lights);
+            if self.light_order.len() != scene.lights.len() {
+                self.light_order = light_order(&scene.lights, MAX_LIGHTS);
+            }
+            self.lights = self.light_order.iter().map(|&i| scene.lights[i]).collect();
         }
         if changes.switches {
             self.switches.clone_from(&scene.switches);
         }
         if changes.shader_fields {
             self.shader_fields.clone_from(&scene.shader_fields);
+        }
+        if changes.morphs {
+            self.upload_morphs(scene);
+        }
+    }
+
+    /// Rewrite the vertex buffer of every mesh whose Coordinate took new points since the last upload.
+    /// Same faces, same vertex count: the buffer is written in place, nothing is re-batched.
+    fn upload_morphs(&mut self, scene: &Scene) {
+        self.morph_seen.resize(scene.morphs.len(), 0);
+        for (seen, m) in self.morph_seen.iter_mut().zip(&scene.morphs) {
+            if *seen == m.generation {
+                continue;
+            }
+            *seen = m.generation;
+            let Some(&i) = self.mesh_index_of.get(&(Arc::as_ptr(&m.mesh) as usize)) else { continue };
+            if let Some(GpuMesh::Triangles { vertices, .. }) = self.meshes.get(i) {
+                let bytes: &[u8] = bytemuck::cast_slice(&m.vertices);
+                if bytes.len() as u64 == vertices.size() {
+                    self.queue.write_buffer(vertices, 0, bytes);
+                }
+            }
         }
     }
 
@@ -793,6 +1157,17 @@ impl Renderer {
         self.draw_bytes = u64::from(at);
     }
 
+    /// Place the scene's ClipPlanes in the world (they move with their Transforms). A disabled one cuts nothing.
+    fn set_clip_planes(&mut self, scene: &Scene) {
+        self.clip_world = [[0.0, 0.0, 0.0, 1.0]; crate::uniforms::MAX_CLIP_PLANES];
+        for (slot, c) in self.clip_world.iter_mut().zip(&scene.clip_planes) {
+            if c.enabled {
+                let m = scene.nodes.get(c.node as usize).map_or(glam::Mat4::IDENTITY, |n| n.world);
+                *slot = c.world(m).to_array();
+            }
+        }
+    }
+
     /// (Re)write every draw's matrices and material into the uniform buffer.
     fn write_draw_uniforms(&mut self, scene: &Scene) {
         let mut bytes = vec![0u8; (self.draw_bytes as usize).max(16)];
@@ -808,13 +1183,32 @@ impl Renderer {
             );
             let mut uniform = uniform;
             uniform.line[1] = (draw.label + 1) as f32; // the ObjectId view's colour (exact below 2^24)
+            uniform.light_mask[1] = item.clip_mask;
+            uniform.light_mask[2] = item.layer;
+            // Projector bits; the FillProperties bits above them come from the material.
+            uniform.light_mask[3] = (uniform.light_mask[3] & !crate::uniforms::draw_bits::PROJECTORS)
+                | (item.projector_mask & crate::uniforms::draw_bits::PROJECTORS);
+            uniform.khr[3] =
+                draw.fog.filter(|&f| (f as usize) < crate::uniforms::MAX_LOCAL_FOGS).map_or(0.0, |f| (f + 1) as f32);
+            // FogCoordinate depths ride in texcoord r, which a 3D texture's bounding-box coordinates replace.
+            if draw.mesh.fog_coords && draw.material.textures.volume.is_none() {
+                uniform.flags[1] |= 2;
+            }
+            if let Some(g) = draw.mesh.texgen {
+                crate::uniforms::set_texgen(&mut uniform, &g, draw.material.pbr.is_some());
+            }
+            crate::uniforms::set_texcoord_sets(&mut uniform, &draw.mesh);
             bytes[at..at + size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&uniform));
             // X_ITE's rule: blended if the material is transparent, the base
             // texture has alpha, or the colours come from a ColorRGBA node.
-            item.transparent = draw.material.is_transparent() || item.texture_alpha || draw.mesh.rgba_colors;
+            item.transparent = draw.material.blends(item.texture_alpha || draw.mesh.rgba_colors);
             let bounds = draw.world_bounds();
             item.center = bounds.center();
             item.radius = if bounds.is_empty() { 0.0 } else { bounds.size().length() * 0.5 };
+            // Other layers have cameras of their own: never culled by this one's frustum.
+            if item.layer != 0 {
+                item.radius = 1e18;
+            }
             item.model = draw.transform;
         }
         self.queue.write_buffer(&self.draw_buffer, 0, &bytes);
@@ -832,7 +1226,7 @@ impl Renderer {
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene.wgsl (reloaded)"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(crate::cluster::scene_source(source, self.clusters.is_some()))),
         });
         // Build one pipeline too: that catches entry points or bindings that
         // no longer match the Rust side.
@@ -843,9 +1237,11 @@ impl Renderer {
             wireframe: false,
             program: None,
             hdr: false,
+            target: PassTarget::Main,
+            extra: false,
         };
         let probe = self.create_pipeline(&module, key);
-        if let Some(err) = pollster::block_on(scope.pop()) {
+        if let Some(err) = crate::gpu::scope_error(scope.pop()) {
             return Err(err.to_string());
         }
         self.shader = module;
@@ -878,18 +1274,33 @@ impl Renderer {
             }
         };
         let topology = wgpu::PrimitiveTopology::TriangleList;
+        // Tangents and texture coordinate sets 2–4 → @location(4) … (7).
+        let extra_layout = wgpu::VertexBufferLayout {
+            array_stride: size_of::<x3d_scene::scene::ExtraVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x3, 6 => Float32x3, 7 => Float32x3],
+        };
+        let extra = key.extra && !wide;
+        let buffers = if extra { vec![Some(vertex_layout), Some(extra_layout)] } else { vec![Some(vertex_layout)] };
         self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(&format!("{key:?}")),
             layout: Some(&self.pipeline_layout),
             vertex: wgpu::VertexState {
                 module: shader,
-                entry_point: Some(if wide { "vs_wide" } else { "vs_main" }),
+                entry_point: Some(if wide {
+                    "vs_wide"
+                } else if extra {
+                    "vs_extra"
+                } else {
+                    "vs_main"
+                }),
                 compilation_options: Default::default(),
-                buffers: &[Some(vertex_layout)],
+                buffers: &buffers,
             },
             primitive: wgpu::PrimitiveState {
                 topology,
-                front_face: wgpu::FrontFace::Ccw, // X3D's ccw='true'
+                // X3D's ccw='true'; a cube face is drawn mirrored, which turns the winding round.
+                front_face: if key.target == PassTarget::Cube { wgpu::FrontFace::Cw } else { wgpu::FrontFace::Ccw },
                 cull_mode: key.cull.then_some(wgpu::Face::Back),
                 polygon_mode: if key.wireframe { wgpu::PolygonMode::Line } else { wgpu::PolygonMode::Fill },
                 ..Default::default()
@@ -903,16 +1314,27 @@ impl Renderer {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
-            multisample: wgpu::MultisampleState { count: self.sample_count, ..Default::default() },
+            multisample: wgpu::MultisampleState {
+                count: if matches!(key.target, PassTarget::Cube | PassTarget::Texture) { 1 } else { self.sample_count },
+                ..Default::default()
+            },
             fragment: Some(wgpu::FragmentState {
                 module: shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(if key.target == PassTarget::Oit { "fs_oit" } else { "fs_main" }),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: if key.hdr { HDR_FORMAT } else { self.color_format },
-                    blend: key.blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &match key.target {
+                    PassTarget::Main => vec![Some(wgpu::ColorTargetState {
+                        format: if key.hdr { HDR_FORMAT } else { self.color_format },
+                        blend: key.blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    PassTarget::Cube | PassTarget::Texture => vec![Some(wgpu::ColorTargetState {
+                        format: crate::textures::GENERATED_FORMAT,
+                        blend: key.blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    PassTarget::Oit => crate::oit::targets().to_vec(),
+                },
             }),
             multiview_mask: None,
             cache: self.cache.as_ref().map(|c| &c.0),
@@ -937,7 +1359,26 @@ impl Renderer {
                 })
                 .create_view(&Default::default())
         };
-        let depth = texture("depth", DEPTH_FORMAT, self.sample_count);
+        let depth = {
+            // TAA/GTAO and the Hi-Z pyramid read depth in a compute pass, where the GPU can run them.
+            let usage = if self.budget.gpu_cull {
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+            } else {
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+            };
+            self.device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("depth"),
+                    size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: self.sample_count,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: DEPTH_FORMAT,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
         let msaa = (self.sample_count > 1).then(|| texture("msaa colour", self.color_format, self.sample_count));
         self.targets = Some(Targets { size, depth, msaa });
     }
@@ -956,17 +1397,19 @@ impl Renderer {
         // The budget can veto what the settings ask for (a WebGL2-class GPU
         // gets no float targets); say so once.
         let hdr = settings.hdr() && self.budget.hdr;
-        let gpu_culling = settings.cull == Cull::Gpu && self.gpu_cull.is_some();
-        if ((settings.hdr() && !hdr) || (settings.cull == Cull::Gpu && !gpu_culling))
+        let wants_gpu_cull = matches!(settings.cull, Cull::Gpu | Cull::Occlusion);
+        let gpu_culling = wants_gpu_cull && self.gpu_cull.is_some();
+        if ((settings.hdr() && !hdr) || (wants_gpu_cull && !gpu_culling))
             && !std::mem::replace(&mut self.warned_budget, true)
         {
             log::warn!(
                 "the GPU budget turns off: {}{}(see `x3d-view adapters --budget`)",
                 if settings.hdr() && !hdr { "HDR/tone map/bloom " } else { "" },
-                if settings.cull == Cull::Gpu && !gpu_culling { "GPU culling (using CPU culling) " } else { "" }
+                if wants_gpu_cull && !gpu_culling { "GPU culling (using CPU culling) " } else { "" }
             );
         }
-        let cpu_culling = settings.cull == Cull::Cpu || (settings.cull == Cull::Gpu && !gpu_culling);
+        let cpu_culling = settings.cull == Cull::Cpu || (wants_gpu_cull && !gpu_culling);
+        let occluding = gpu_culling && settings.cull == Cull::Occlusion;
         self.culled_on_gpu = gpu_culling;
         if let Some(timer) = &mut self.timer {
             timer.begin_frame();
@@ -981,6 +1424,17 @@ impl Renderer {
         // In HDR the scene writes display values unclipped and unencoded;
         // exposure is applied once, by the tone-mapping pass.
         let srgb_out = self.color_format.is_srgb() && !hdr;
+        let temporal_on = hdr && self.budget.gpu_cull && (settings.taa || settings.ao > 0.0);
+        if temporal_on {
+            let samples = self.sample_count;
+            if self.temporal.as_ref().is_none_or(|t| t.samples() != samples) {
+                self.temporal = Some(crate::temporal::Temporal::new(&self.device, samples));
+            }
+        }
+        let jitter = match &self.temporal {
+            Some(t) if temporal_on => t.jitter(settings.taa, size),
+            _ => glam::Vec2::ZERO,
+        };
         let exposure = if hdr { 1.0 } else { settings.exposure };
 
         // --- 1. per-frame uniform ------------------------------------------
@@ -994,7 +1448,7 @@ impl Renderer {
             .into_iter()
             .chain(self.lights.iter().cloned())
             .collect();
-        let plan = if settings.shadows {
+        let mut plan = if settings.shadows {
             shadows::plan(
                 &scene_lights[..scene_lights.len().min(MAX_LIGHTS)],
                 camera,
@@ -1005,15 +1459,50 @@ impl Renderer {
         } else {
             ShadowPlan::none()
         };
+        // Projectors that stop at what they meet take shadow layers after the lights'.
+        let (projectors, projector_count) = self.projectors.frame(
+            &self.bounds,
+            settings.shadows.then_some(&mut plan),
+            if self.shadow.local_size > 0 { self.budget.local_shadow_layers } else { 0 },
+        );
         let mut lights: Vec<GpuLight> = scene_lights.iter().map(GpuLight::from).collect();
         for &(i, m) in &plan.local {
             lights[i].spot[2] = m as f32;
         }
-        if lights.len() > MAX_LIGHTS && !std::mem::replace(&mut self.warned_lights, true) {
-            log::warn!("{} lights; the shader takes {MAX_LIGHTS}, the rest are ignored", lights.len());
+        // Past the uniform's 16: global point and spot lights go to the light clusters (if this
+        // GPU has them); directional and scoped ones there have nowhere to go.
+        let extra: Vec<GpuLight> = if self.clusters.is_some() && lights.len() > MAX_LIGHTS {
+            scene_lights[MAX_LIGHTS..]
+                .iter()
+                .zip(&lights[MAX_LIGHTS..])
+                .filter(|(l, _)| {
+                    l.on && l.scope.is_none()
+                        && l.layer == 0
+                        && !matches!(l.kind, x3d_scene::LightKind::Directional { .. })
+                })
+                .map(|(_, g)| *g)
+                .take(crate::cluster::MAX_EXTRA)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let dropped = lights.len().saturating_sub(MAX_LIGHTS) - extra.len();
+        if dropped > 0 && !std::mem::replace(&mut self.warned_lights, true) {
+            log::warn!(
+                "{} lights; {} past the first {MAX_LIGHTS} are ignored{}",
+                lights.len(),
+                dropped,
+                if self.clusters.is_some() {
+                    " (only global point and spot lights, on, fit the light clusters)"
+                } else {
+                    " (this GPU has no clustered lighting)"
+                }
+            );
         }
+        let cluster_z = [near, far, (far / near.max(1e-6)).max(1.0001).ln(), 0.0];
+        let proj = glam::Mat4::from_translation(jitter.extend(0.0)) * camera.projection(aspect);
         let mut frame = FrameUniform {
-            view_proj: (camera.projection(aspect) * view).to_cols_array_2d(),
+            view_proj: (proj * view).to_cols_array_2d(),
             view: view.to_cols_array_2d(),
             camera_pos: camera.eye().extend(exposure).into(),
             params: [
@@ -1059,11 +1548,18 @@ impl Renderer {
             fog: self.fog.0,
             fog_color: self.fog.1,
             lights: [bytemuck::Zeroable::zeroed(); MAX_LIGHTS],
+            clusters: [crate::cluster::DIMS[0], crate::cluster::DIMS[1], crate::cluster::DIMS[2], extra.len() as u32],
+            cluster_z,
+            clip_planes: self.clip_world,
+            layers: self.gpu_layers(camera, proj, view, aspect, jitter),
+            projectors,
+            projector_count: [projector_count, 0, 0, 0],
+            local_fogs: self.local_fogs,
         };
         for (slot, light) in frame.lights.iter_mut().zip(&lights) {
             *slot = *light;
         }
-        stats.lights = frame.params[0];
+        stats.lights = frame.params[0] + frame.clusters[3];
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
 
         // --- 2. order the draws --------------------------------------------
@@ -1078,6 +1574,8 @@ impl Renderer {
                 wireframe: wireframe && m.topology() == Topology::Triangles && d.custom.is_none(),
                 program: d.custom.map(|(p, _)| p),
                 hdr,
+                target: PassTarget::Main,
+                extra: m.has_extra() && d.custom.is_none(),
             }
         };
         let planes = cull::frustum_planes(camera.projection(aspect) * view);
@@ -1090,7 +1588,8 @@ impl Renderer {
             // X3D LOD: draw only the level the camera's distance picks.
             // …and only the chosen child of each animated Switch.
             let switched_on = self.guards[d.guard].iter().all(|g| self.switches[g.switch as usize] == g.child as i32);
-            shown && switched_on && self.lods[d.lod].iter().all(|t| t.active(eye))
+            let drawn = self.layer_rank(d.layer).is_some();
+            shown && drawn && switched_on && self.lods[d.lod].iter().all(|t| t.active(eye))
         };
         let mut culled = 0;
         let (mut transparent, mut opaque): (Vec<DrawItem>, Vec<DrawItem>) = self
@@ -1099,7 +1598,7 @@ impl Renderer {
             .filter(selected)
             .filter(|d| {
                 // 🎨 CPU frustum culling: a bounding sphere entirely outside the view.
-                let keep = !cpu_culling || cull::sphere_visible(&planes, d.center, d.radius);
+                let keep = !cpu_culling || d.layer != 0 || cull::sphere_visible(&planes, d.center, d.radius);
                 culled += u32::from(!keep);
                 keep
             })
@@ -1120,7 +1619,7 @@ impl Renderer {
                 .draws
                 .iter()
                 .filter(selected)
-                .filter(|d| !d.transparent && !encloses(d))
+                .filter(|d| d.cast_shadow && !d.transparent && d.layer == 0 && !encloses(d))
                 .map(|d| (d.offset, d.first, d.mesh))
                 .collect();
             c.sort_unstable();
@@ -1128,9 +1627,49 @@ impl Renderer {
         };
         // Back to front: farthest first. `total_cmp` sorts floats without
         // panicking on NaN (f32 is only `PartialOrd`).
-        transparent.sort_by(|a, b| b.center.distance_squared(eye).total_cmp(&a.center.distance_squared(eye)));
+        // Layer by layer, back to front (another layer's eye is its own camera's).
+        let eye_of = |d: &DrawItem| match self.layers.get(d.layer as usize).and_then(x3d_scene::layering::Layer::eye) {
+            Some(e) if d.layer != 0 => e,
+            _ => eye,
+        };
+        transparent.sort_by(|a, b| {
+            self.layer_rank(a.layer)
+                .cmp(&self.layer_rank(b.layer))
+                .then_with(|| b.center.distance_squared(eye_of(b)).total_cmp(&a.center.distance_squared(eye_of(a))))
+        });
         let ordered: Vec<(DrawItem, PipelineKey)> =
             opaque.into_iter().chain(transparent).map(|d| (d, key_for(&d, &self.meshes))).collect();
+
+        // Weighted-blended OIT: the built-in transparent draws go to the accumulation pass instead.
+        let oit_on = settings.oit
+            && self.budget.hdr
+            && settings.view != DebugView::ObjectId
+            && ordered.iter().any(|(d, k)| d.transparent && k.program.is_none());
+        if settings.oit && !self.budget.hdr && !std::mem::replace(&mut self.warned_oit, true) {
+            log::warn!("order-independent transparency needs float render targets: sorted blending instead");
+        }
+        let (ordered, oit_items): (Vec<Keyed>, Vec<Keyed>) = if oit_on {
+            ordered.into_iter().partition(|(d, k)| !(d.transparent && k.program.is_none()))
+        } else {
+            (ordered, Vec::new())
+        };
+        let oit_items: Vec<Keyed> =
+            oit_items.into_iter().map(|(d, k)| (d, PipelineKey { target: PassTarget::Oit, ..k })).collect();
+        if oit_on {
+            let samples = self.sample_count;
+            if self.oit.as_ref().is_none_or(|o| !o.fits(size, samples)) {
+                self.oit = Some(crate::oit::Oit::new(&self.device, size, samples));
+            }
+            if let Some(o) = &mut self.oit {
+                o.prepare(&self.device, if hdr { HDR_FORMAT } else { self.color_format }, DEPTH_FORMAT);
+            }
+        }
+        for (_, key) in &oit_items {
+            if !self.pipelines.contains_key(key) {
+                let p = self.create_pipeline(&self.shader, *key);
+                self.pipelines.insert(*key, p);
+            }
+        }
 
         // Build any pipelines this frame needs (before the pass borrows them).
         let mut broken: Vec<PipelineKey> = Vec::new();
@@ -1187,13 +1726,28 @@ impl Renderer {
         }
 
         // --- 3. record the render pass -------------------------------------
-        let targets = self.targets.as_ref().expect("ensure_targets ran");
+        // 🦀 Taken out for the frame (and put back before submitting): the passes below borrow it
+        // while `self` is borrowed mutably for the cube faces.
+        let targets = self.targets.take().expect("ensure_targets ran");
         // The ObjectId view clears to 0, "nothing there", whatever the Background says.
         let clear = if settings.view == DebugView::ObjectId {
             wgpu::Color::TRANSPARENT
         } else {
             clear_color(&self.background, srgb_out)
         };
+        let sky_on = settings.view != DebugView::ObjectId && self.sky.is_some();
+        if let Some(sky) = self.sky.as_mut().filter(|_| sky_on) {
+            let format = if hdr { HDR_FORMAT } else { self.color_format };
+            sky.prepare(
+                &self.device,
+                &self.queue,
+                view,
+                camera.projection(aspect),
+                format,
+                self.sample_count,
+                srgb_out,
+            );
+        }
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         if !plan.passes.is_empty() {
             if self.shadow.pipeline.is_none() {
@@ -1223,15 +1777,51 @@ impl Renderer {
             self.shadow.record(&mut encoder, &plan, &self.draw_bind_group, &casters, &timing);
             stats.shadow_passes = plan.passes.len() as u32;
         }
+        // Rendered textures, then live reflections (which may show them): the scene pass samples both.
+        if !self.rendered.is_empty() && settings.view != DebugView::ObjectId {
+            self.render_rendered(&mut encoder, &frame, settings, &mut stats);
+        }
+        if !self.generated.is_empty() && settings.view != DebugView::ObjectId {
+            self.render_generated(&mut encoder, &frame, settings, &mut stats);
+        }
+        if let Some(c) = &mut self.clusters {
+            c.record(&self.queue, &mut encoder, &extra, view, proj, near, far);
+        }
         if gpu_culling && let Some(gc) = &self.gpu_cull {
             let timing = self.timer.as_mut().and_then(|t| t.compute(timing::CULL));
             gc.record(&self.queue, &mut encoder, &planes, timing);
         }
+        if occluding && self.occlusion.is_none() {
+            self.occlusion = self.gpu_cull.as_ref().and_then(|gc| {
+                crate::occlusion::Occlusion::new(&self.device, self.sample_count, gc, &self.cull_counts)
+            });
+        }
+        let occlusion = if occluding { self.occlusion.as_mut() } else { None };
+        // Phase 1 issues the opaque draws that read indirect arguments; everything else waits for phase 2.
+        let n_opaque = ordered.iter().take_while(|(d, _)| !d.transparent).count();
+        if let (Some(occ), Some(gc)) = (occlusion, self.gpu_cull.as_ref()) {
+            let mut phase1 = vec![0u32; self.draws.len()];
+            for (d, _) in &ordered[..n_opaque] {
+                if indirect_draw(d, &self.meshes, self.indirect_first_instance) {
+                    phase1[d.index] = 1;
+                }
+            }
+            let vp = camera.projection(aspect) * view;
+            occ.record_split(&self.device, &self.queue, &mut encoder, gc, &phase1, vp, size);
+        }
         if let Some(p) = &mut self.particles {
             p.prepare(&self.device, if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
-            p.record(&self.queue, &mut encoder, camera, aspect);
+            p.record(&self.queue, &mut encoder, camera, size);
             stats.particles = p.count();
         }
+        if let Some(p) = &mut self.points {
+            p.prepare(&self.device, if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
+            p.record(&self.queue, &mut encoder, camera, size, (settings.line_scale, settings.point_lod));
+            stats.points_gpu = p.count();
+        }
+        self.volumes.prepare(&self.device, if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
+        self.volumes.write(&self.queue, camera, aspect, settings.headlight.unwrap_or(self.scene_headlight));
+        stats.volumes = self.volumes.count() as u32;
         if let Some(s) = &mut self.splats {
             let target = (if hdr { HDR_FORMAT } else { self.color_format }, self.sample_count);
             s.prepare(&self.device, &self.queue, camera, size, target);
@@ -1246,120 +1836,136 @@ impl Renderer {
             g.prepare(&self.device, &self.queue, camera, size, target, hdr, ts);
         }
         let indirect = if gpu_culling { self.gpu_cull.as_ref().and_then(|g| g.args.as_ref()) } else { None };
+        // Glass draws after the scene into the same targets, so the scene keeps its colour and depth.
+        let glass_on = hdr && self.glass.as_ref().is_some_and(Glass::active);
+        let keep = if glass_on || temporal_on { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard };
         {
             // With MSAA we draw into the multisampled texture and *resolve*
             // (average) it into the real target at the end of the pass.
             let (view, resolve_target, store) = match (&self.post, &targets.msaa) {
                 (Some(post), _) if hdr => match post.scene_targets() {
-                    (msaa, Some(resolve)) => (msaa, Some(resolve), wgpu::StoreOp::Discard),
+                    (msaa, Some(resolve)) => (msaa, Some(resolve), keep),
                     (view, None) => (view, None, wgpu::StoreOp::Store),
                 },
                 (_, Some(msaa)) => (msaa, Some(target), wgpu::StoreOp::Discard),
                 (_, None) => (target, None, wgpu::StoreOp::Store),
+            };
+            let two_phase = occluding && self.occlusion.is_some();
+            let depth_store = if two_phase { wgpu::StoreOp::Store } else { keep };
+            // With OIT the frame is finished (and resolved) by the composite pass, after the accumulation.
+            let (scene_resolve, scene_store, scene_depth_store) = if oit_on {
+                (None, wgpu::StoreOp::Store, wgpu::StoreOp::Store)
+            } else {
+                (resolve_target, store, depth_store)
+            };
+            // 🦀 The timestamp writes borrow the timer for the passes, while drawing borrows `self`:
+            // take the timer out for the duration and put it back below.
+            let mut timer = self.timer.take();
+            let mut timestamps = timer.as_mut().and_then(|t| t.pass(timing::SCENE));
+            if two_phase {
+                // Phase 1: what was visible last frame, into colour and depth kept for phase 2.
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("scene (occlusion phase 1)"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &targets.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: timestamps.take(),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                if let Some(sky) = self.sky.as_ref().filter(|_| sky_on) {
+                    stats.draw_calls += sky.draw(&mut pass);
+                }
+                self.record_draws(
+                    &mut pass,
+                    &self.frame_bind_group,
+                    &ordered[..n_opaque],
+                    indirect,
+                    &|_| false,
+                    &mut stats,
+                );
+                drop(pass);
+                if let (Some(occ), Some(gc)) = (&self.occlusion, &self.gpu_cull) {
+                    occ.record_test(&self.device, &mut encoder, &targets.depth);
+                    gc.copy_count(&mut encoder);
+                }
+            }
+            let (load_color, load_depth) = if two_phase {
+                (wgpu::LoadOp::Load, wgpu::LoadOp::Load)
+            } else {
+                (wgpu::LoadOp::Clear(clear), wgpu::LoadOp::Clear(1.0))
             };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
-                    resolve_target,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store },
+                    resolve_target: scene_resolve,
+                    ops: wgpu::Operations { load: load_color, store: scene_store },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    depth_ops: Some(wgpu::Operations { load: load_depth, store: scene_depth_store }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: self.timer.as_mut().and_then(|t| t.pass(timing::SCENE)),
+                timestamp_writes: timestamps,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.frame_bind_group, &[]);
-            let mut current: Option<PipelineKey> = None;
-            let mut next = 0;
-            while next < ordered.len() {
-                let (item, key) = &ordered[next];
-                next += 1;
-                if let Some((p, slot)) = item.custom {
-                    // A ComposedShader: its own pipeline layout and uniform block.
-                    let program = &self.programs[p];
-                    if current != Some(*key) {
-                        let format = if key.hdr { HDR_FORMAT } else { self.color_format };
-                        let Some(pipeline) = program.get(primitive(key), key.blend, format) else { continue };
-                        pass.set_pipeline(pipeline);
-                        current = Some(*key);
-                        stats.pipeline_switches += 1;
-                    }
-                    pass.set_bind_group(0, &program.bind_group, &[slot * program.stride]);
-                    match &self.meshes[item.mesh] {
-                        GpuMesh::Triangles { vertices, indices, index_count, .. } => {
-                            pass.set_vertex_buffer(0, vertices.slice(..));
-                            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                            match indirect {
-                                Some(args) => pass.draw_indexed_indirect(args, item.index as u64 * 20),
-                                None => pass.draw_indexed(0..*index_count, 0, 0..1),
-                            }
-                        }
-                        GpuMesh::Wide { vertices, indices, index_count, topology: Topology::Lines, .. } => {
-                            pass.set_vertex_buffer(0, vertices.slice(..));
-                            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                            pass.draw_indexed(0..*index_count, 0, 0..1);
-                        }
-                        // Sprites: 6 vertices per point, the point as the instance.
-                        GpuMesh::Wide { vertices, index_count, .. } => {
-                            pass.set_vertex_buffer(0, vertices.slice(..));
-                            pass.draw(0..6, 0..*index_count);
-                        }
-                    }
-                    stats.draw_calls += 1;
-                    continue;
+            if let Some(sky) = self.sky.as_ref().filter(|_| sky_on && !two_phase) {
+                stats.draw_calls += sky.draw(&mut pass);
+            }
+            if two_phase {
+                // Phase 2: the newly visible opaque draws (phase 1 issued the direct ones already),
+                // then every transparent one, all from the arguments the Hi-Z test wrote.
+                let args2 = self.occlusion.as_ref().map(crate::occlusion::Occlusion::args2);
+                let (meshes, fi) = (&self.meshes, self.indirect_first_instance);
+                self.record_draws(
+                    &mut pass,
+                    &self.frame_bind_group,
+                    &ordered[..n_opaque],
+                    args2,
+                    &|d| !indirect_draw(d, meshes, fi),
+                    &mut stats,
+                );
+                if let Some(p) = self.points.as_ref().filter(|_| settings.view != DebugView::ObjectId) {
+                    stats.draw_calls += p.draw(&mut pass);
                 }
-                if current != Some(*key) {
-                    pass.set_pipeline(&self.pipelines[key]);
-                    // A ComposedShader may have used group 0: rebind the frame.
-                    pass.set_bind_group(0, &self.frame_bind_group, &[]);
-                    current = Some(*key);
-                    stats.pipeline_switches += 1;
+                self.record_draws(
+                    &mut pass,
+                    &self.frame_bind_group,
+                    &ordered[n_opaque..],
+                    args2,
+                    &|_| false,
+                    &mut stats,
+                );
+            } else {
+                // Opaque draws, the point clouds (opaque too), then the transparent draws.
+                let (opaque, rest) = ordered.split_at(n_opaque);
+                self.record_draws(&mut pass, &self.frame_bind_group, opaque, indirect, &|_| false, &mut stats);
+                if let Some(p) = self.points.as_ref().filter(|_| settings.view != DebugView::ObjectId) {
+                    stats.draw_calls += p.draw(&mut pass);
                 }
-                pass.set_bind_group(1, &self.draw_bind_group, &[item.offset]);
-                pass.set_bind_group(2, &self.materials[item.material].bind_group, &[]);
-                match &self.meshes[item.mesh] {
-                    GpuMesh::Triangles { vertices, indices, index_count, .. } => {
-                        pass.set_vertex_buffer(0, vertices.slice(..));
-                        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                        // 🎨 GPU-driven: the cull pass decided this draw's instance count. (Batch members past
-                        // the first would need first-instance in indirect args, which WebGPU makes optional.)
-                        match indirect {
-                            Some(args) if item.first == 0 => pass.draw_indexed_indirect(args, item.index as u64 * 20),
-                            Some(_) => pass.draw_indexed(0..*index_count, 0, item.first..item.first + 1),
-                            None => {
-                                let start = item.first;
-                                let mut end = start + 1;
-                                while let Some((n, k)) = ordered.get(next)
-                                    && k == key
-                                    && n.offset == item.offset
-                                    && n.first == end
-                                    && n.custom.is_none()
-                                {
-                                    (end, next) = (end + 1, next + 1);
-                                }
-                                stats.instanced += end - start - 1;
-                                pass.draw_indexed(0..*index_count, 0, start..end);
-                            }
-                        }
-                    }
-                    // 6 vertices (one quad) × one instance per segment.
-                    GpuMesh::Wide { segments, count, .. } => {
-                        pass.set_vertex_buffer(0, segments.slice(..));
-                        pass.draw(0..6, 0..*count);
-                    }
-                }
-                stats.draw_calls += 1;
+                self.record_draws(&mut pass, &self.frame_bind_group, rest, indirect, &|_| false, &mut stats);
             }
             // Glow (particles, additive splats) is not a thing anyone sees as an object: left out of ObjectId.
             let ids = settings.view == DebugView::ObjectId;
             if let Some(p) = self.particles.as_ref().filter(|_| !ids) {
                 stats.draw_calls += p.draw(&mut pass);
+            }
+            if !ids {
+                stats.draw_calls += self.volumes.draw(&mut pass);
             }
             if let Some(s) = self.splats.as_ref().filter(|_| !ids) {
                 stats.draw_calls += s.draw(&mut pass);
@@ -1367,11 +1973,83 @@ impl Renderer {
             if let Some(g) = &self.gauss {
                 stats.draw_calls += g.draw(&mut pass);
             }
+            drop(pass);
+            if let Some(oit) = self.oit.as_ref().filter(|_| oit_on) {
+                // Accumulate every built-in transparent draw, tested against (not writing) the opaque depth.
+                let args =
+                    if two_phase { self.occlusion.as_ref().map(crate::occlusion::Occlusion::args2) } else { indirect };
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("transparency (OIT accumulation)"),
+                    color_attachments: &oit.attachments(),
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &targets.depth,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                self.record_draws(&mut pass, &self.frame_bind_group, &oit_items, args, &|_| false, &mut stats);
+                drop(pass);
+                // Lay the average over the frame, resolve it; ComposedShader transparents follow, sorted.
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("transparency (OIT composite)"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &targets.depth,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: depth_store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                oit.composite(&mut pass, if hdr { HDR_FORMAT } else { self.color_format });
+                stats.draw_calls += 1;
+                drop(pass);
+            }
+            self.timer = timer;
         } // 🦀 the pass borrows the encoder; it must end (drop) before `finish`
 
+        if glass_on && let (Some(g), Some(post)) = (self.glass.as_mut(), self.post.as_ref()) {
+            g.record(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                post.scene_texture(),
+                post.scene_targets(),
+                &targets.depth,
+                self.sample_count,
+                camera,
+                size,
+                0.0,
+            );
+            stats.draw_calls += 2;
+        }
+        if temporal_on && let (Some(t), Some(post)) = (self.temporal.as_mut(), self.post.as_ref()) {
+            let radius = if settings.ao_radius > 0.0 { settings.ao_radius } else { 0.04 * self.bounds.size().length() };
+            let f = crate::temporal::FrameIn {
+                proj: camera.projection(aspect),
+                view,
+                size,
+                taa: settings.taa,
+                ao: settings.ao,
+                ao_radius: radius.max(1e-3),
+            };
+            let resolved = post.scene_targets().1.unwrap_or(post.scene_targets().0);
+            t.record(&self.device, &self.queue, &mut encoder, &targets.depth, post.scene_texture(), resolved, &f);
+        }
         if let Some(post) = self.post.as_ref().filter(|_| hdr) {
             post.run(&self.queue, &mut encoder, target, settings, self.timer.as_mut());
         }
+
+        self.targets = Some(targets);
 
         // --- 4. submit -----------------------------------------------------
         if let Some(timer) = &self.timer {
@@ -1386,6 +2064,382 @@ impl Renderer {
         stats
     }
 
+    /// What a cube face or a RenderedTexture sees from `eye`: layer 0's draws in built-in shading
+    /// (opaque in batch order, then transparent far to near), less those `leave_out` names, keyed
+    /// for `target` with their pipelines made.
+    fn target_draws(
+        &mut self,
+        settings: &RenderSettings,
+        eye: Vec3,
+        target: PassTarget,
+        leave_out: &dyn Fn(&DrawItem) -> bool,
+    ) -> Vec<(DrawItem, PipelineKey)> {
+        let selected = |d: &&DrawItem| {
+            let shown = match self.meshes[d.mesh].topology() {
+                Topology::Triangles => true,
+                Topology::Lines => settings.show_lines,
+                Topology::Points => settings.show_points,
+            };
+            shown
+                && d.layer == 0
+                && d.custom.is_none()
+                && !leave_out(d)
+                && self.guards[d.guard].iter().all(|g| self.switches[g.switch as usize] == g.child as i32)
+                && self.lods[d.lod].iter().all(|t| t.active(eye))
+        };
+        let (mut transparent, mut opaque): (Vec<DrawItem>, Vec<DrawItem>) =
+            self.draws.iter().filter(selected).partition(|d| d.transparent);
+        opaque.sort_by_key(|d| (d.offset, d.first));
+        transparent.sort_by(|a, b| b.center.distance_squared(eye).total_cmp(&a.center.distance_squared(eye)));
+        let ordered: Vec<(DrawItem, PipelineKey)> = opaque
+            .into_iter()
+            .chain(transparent)
+            .map(|d| {
+                let m = &self.meshes[d.mesh];
+                let key = PipelineKey {
+                    topology: m.topology(),
+                    blend: d.transparent,
+                    cull: settings.cull_back_faces && m.solid(),
+                    wireframe: false,
+                    program: None,
+                    hdr: false,
+                    target,
+                    extra: m.has_extra(),
+                };
+                (d, key)
+            })
+            .collect();
+        for (_, key) in &ordered {
+            if !self.pipelines.contains_key(key) {
+                let p = self.create_pipeline(&self.shader, *key);
+                self.pipelines.insert(*key, p);
+            }
+        }
+        ordered
+    }
+
+    /// Draw every RenderedTexture due for a picture (see `rendered.rs`) from its viewpoint, the draws
+    /// that show it and its excludeNodes left out.
+    fn render_rendered(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &FrameUniform,
+        settings: &RenderSettings,
+        stats: &mut FrameStats,
+    ) {
+        if self.reflect.is_none() {
+            self.reflect = Some(crate::reflect::Reflect::new(&self.device, &self.queue));
+        }
+        let Some(mut reflect) = self.reflect.take() else { return };
+        let background = self.textures.background_cube().map(|c| c.view.clone());
+        let jobs: Vec<RenderedJob> = self
+            .rendered
+            .iter()
+            .filter(|j| {
+                self.textures
+                    .rendered_mut(j.id)
+                    .is_some_and(|t| !t.rendered || j.update == x3d_scene::CubeUpdate::Always)
+            })
+            .cloned()
+            .collect();
+        // A picture can show another one: on the first frame the others hold nothing yet, so the
+        // pictures are drawn twice then, the second time showing each other's first.
+        let first = jobs.iter().any(|j| self.textures.rendered_mut(j.id).is_some_and(|t| !t.rendered));
+        let rounds = if first && jobs.len() > 1 { 2 } else { 1 };
+        let jobs: Vec<(usize, RenderedJob)> = (0..rounds).flat_map(|_| jobs.iter().cloned().enumerate()).collect();
+        for (k, job) in jobs {
+            let Some(target) = self.textures.rendered_mut(job.id) else { continue };
+            target.rendered = true;
+            let (size, color, depth) = ((target.width, target.height), target.color.clone(), target.depth.clone());
+            let eye = job.viewpoint.position;
+            let ordered = self
+                .target_draws(settings, eye, PassTarget::Texture, &|d| job.leave_out.binary_search(&d.index).is_ok());
+            let range = crate::rendered::near_far(&job.viewpoint, &self.bounds);
+            let (camera, inv) = crate::rendered::frame(frame, &job.viewpoint, size, range);
+            let buffer = reflect.write_camera_frame(&self.device, &self.queue, job.id, &camera);
+            let group = frame_group(
+                &self.device,
+                &self.frame_layout,
+                buffer,
+                &self.shadow,
+                (&self.env_view, &self.env_sampler),
+                &self.projectors.view,
+                self.clusters.as_ref(),
+            );
+            let sky = background.as_ref().map(|b| reflect.camera_sky_group(&self.device, &self.queue, k, size, inv, b));
+            let clear = clear_color(&self.background, false);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("RenderedTexture"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some(sky) = &sky {
+                reflect.draw_camera_sky(&mut pass, sky, k);
+            }
+            self.record_draws(&mut pass, &group, &ordered, None, &|_| false, stats);
+            stats.draw_calls += 1;
+            stats.rendered_textures += 1;
+        }
+        self.reflect = Some(reflect);
+    }
+
+    /// Draw the scene into the six faces of every GeneratedCubeMapTexture due for a picture (see
+    /// `reflect.rs`), from the centre of the shapes that reflect it, those shapes left out.
+    fn render_generated(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &FrameUniform,
+        settings: &RenderSettings,
+        stats: &mut FrameStats,
+    ) {
+        let Some(background) = self.textures.background_cube().map(|c| c.view.clone()) else { return };
+        let Some(mut reflect) = self.reflect.take() else { return };
+        let jobs: Vec<(u32, Vec<usize>)> = self
+            .generated
+            .iter()
+            .take(crate::reflect::MAX_PER_FRAME)
+            .filter(|(id, update, _)| {
+                self.textures
+                    .generated_mut(*id)
+                    .is_some_and(|t| !t.rendered || *update == x3d_scene::CubeUpdate::Always)
+            })
+            .map(|(id, _, members)| (*id, members.clone()))
+            .collect();
+        for (k, (id, members)) in jobs.into_iter().enumerate() {
+            let Some(target) = self.textures.generated_mut(id) else { continue };
+            target.rendered = true;
+            let (size, faces, depth) = (target.size, target.faces.clone(), target.depth.clone());
+            let eye = members.iter().map(|&m| self.draws[m].center).sum::<Vec3>() / members.len().max(1) as f32;
+
+            // What the cube sees: layer 0, built-in shading, everything but the shapes that reflect it.
+            let ordered = self.target_draws(settings, eye, PassTarget::Cube, &|d| d.generated == Some(id));
+
+            let range = crate::reflect::near_far(eye, &self.bounds);
+            let frames: [FrameUniform; 6] =
+                std::array::from_fn(|f| crate::reflect::face_frame(frame, f, eye, size, range));
+            let buffers = reflect.write_frames(&self.device, &self.queue, id, &frames);
+            let groups: Vec<wgpu::BindGroup> = buffers
+                .iter()
+                .map(|b| {
+                    frame_group(
+                        &self.device,
+                        &self.frame_layout,
+                        b,
+                        &self.shadow,
+                        (&self.env_view, &self.env_sampler),
+                        &self.projectors.view,
+                        self.clusters.as_ref(),
+                    )
+                })
+                .collect();
+            let sky = reflect.sky_group(&self.device, &self.queue, k, size, &background);
+            for (f, (face, group)) in faces.iter().zip(&groups).enumerate() {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("GeneratedCubeMapTexture face"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: face,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                reflect.draw_sky(&mut pass, &sky, k, f);
+                self.record_draws(&mut pass, group, &ordered, None, &|_| false, stats);
+                stats.draw_calls += 1;
+            }
+            stats.cube_faces += 6;
+        }
+        self.reflect = Some(reflect);
+    }
+
+    /// Where layer `i` is drawn among the layers, back (0) to front; `None` when it is not drawn.
+    fn layer_rank(&self, i: u32) -> Option<usize> {
+        if self.layers.is_empty() {
+            return (i == 0).then_some(0);
+        }
+        self.layer_order.iter().filter(|&&l| (l as usize) < crate::uniforms::MAX_LAYERS).position(|&l| l == i)
+    }
+
+    /// Each layer's camera, viewport and depth slice for this frame. The layer drawn first keeps
+    /// almost the whole depth range; each later one gets a thin slice in front of the ones before.
+    fn gpu_layers(
+        &self,
+        camera: &OrbitCamera,
+        proj: glam::Mat4,
+        view: glam::Mat4,
+        aspect: f32,
+        jitter: glam::Vec2,
+    ) -> [crate::uniforms::GpuLayer; crate::uniforms::MAX_LAYERS] {
+        use crate::uniforms::{GpuLayer, MAX_LAYERS};
+        let mut out = [GpuLayer::PLAIN; MAX_LAYERS];
+        out[0].eye = camera.eye().extend(0.0).to_array();
+        out[0].view_proj = (proj * view).to_cols_array_2d();
+        (out[0].fog, out[0].fog_color) = self.fog;
+        if self.layers.is_empty() {
+            return out;
+        }
+        const SLICE: f32 = 1.0 / 1024.0;
+        let drawn: Vec<u32> = self.layer_order.iter().copied().filter(|&l| (l as usize) < MAX_LAYERS).collect();
+        let n = drawn.len() as f32;
+        let jitter = glam::Mat4::from_translation(jitter.extend(0.0));
+        for (rank, &i) in drawn.iter().enumerate() {
+            let layer = self.layers.get(i as usize).cloned().unwrap_or_default();
+            let k = rank as f32;
+            // z' = near + z·(far − near) of its slice.
+            let (near, far) =
+                if rank == 0 { ((n - 1.0) * SLICE, 1.0) } else { ((n - 1.0 - k) * SLICE, (n - k) * SLICE) };
+            let (layer_view, layer_proj) = match layer.view_projection(aspect) {
+                Some(vp) => vp,
+                None => (view, camera.projection(layer.aspect(aspect))),
+            };
+            out[i as usize] = GpuLayer {
+                view_proj: (layer.to_window() * jitter * layer_proj * layer_view).to_cols_array_2d(),
+                eye: layer.eye().unwrap_or(camera.eye()).extend(0.0).to_array(),
+                depth: [far - near, near, 0.0, 0.0],
+                rect: layer.ndc_rect(),
+                fog: if i == 0 { self.fog.0 } else { [0.0; 4] },
+                fog_color: if i == 0 { self.fog.1 } else { [0.0; 4] },
+            };
+            if let Some(f) = layer.fog.filter(|_| i != 0) {
+                out[i as usize].fog = [if f.exponential { 2.0 } else { 1.0 }, f.visibility_range, 0.0, 0.0];
+                out[i as usize].fog_color = f.color.extend(1.0).to_array();
+            }
+        }
+        out
+    }
+
+    /// Issue `ordered` (minus what `skip` rejects) into `pass`; with `indirect`, indexed draws read
+    /// their instance count from it (GPU culling).
+    fn record_draws(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        frame: &wgpu::BindGroup,
+        ordered: &[(DrawItem, PipelineKey)],
+        indirect: Option<&wgpu::Buffer>,
+        skip: &dyn Fn(&DrawItem) -> bool,
+        stats: &mut FrameStats,
+    ) {
+        pass.set_bind_group(0, frame, &[]);
+        let mut current: Option<PipelineKey> = None;
+        let mut next = 0;
+        while next < ordered.len() {
+            let (item, key) = &ordered[next];
+            next += 1;
+            if skip(item) {
+                continue;
+            }
+            if let Some((p, slot)) = item.custom {
+                // A ComposedShader: its own pipeline layout and uniform block.
+                let program = &self.programs[p];
+                if current != Some(*key) {
+                    let format = if key.hdr { HDR_FORMAT } else { self.color_format };
+                    let Some(pipeline) = program.get(primitive(key), key.blend, format) else { continue };
+                    pass.set_pipeline(pipeline);
+                    current = Some(*key);
+                    stats.pipeline_switches += 1;
+                }
+                pass.set_bind_group(0, &program.bind_group, &[slot * program.stride]);
+                if let Some(a) = item.attributes {
+                    pass.set_vertex_buffer(1, self.attribute_buffers[a].slice(..));
+                }
+                match &self.meshes[item.mesh] {
+                    GpuMesh::Triangles { vertices, indices, index_count, .. } => {
+                        pass.set_vertex_buffer(0, vertices.slice(..));
+                        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                        match indirect {
+                            Some(args) => pass.draw_indexed_indirect(args, item.index as u64 * 20),
+                            None => pass.draw_indexed(0..*index_count, 0, 0..1),
+                        }
+                    }
+                    GpuMesh::Wide { vertices, indices, index_count, topology: Topology::Lines, .. } => {
+                        pass.set_vertex_buffer(0, vertices.slice(..));
+                        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..*index_count, 0, 0..1);
+                    }
+                    // Sprites: 6 vertices per point, the point as the instance.
+                    GpuMesh::Wide { vertices, index_count, .. } => {
+                        pass.set_vertex_buffer(0, vertices.slice(..));
+                        pass.draw(0..6, 0..*index_count);
+                    }
+                }
+                stats.draw_calls += 1;
+                continue;
+            }
+            if current != Some(*key) {
+                pass.set_pipeline(&self.pipelines[key]);
+                // A ComposedShader may have used group 0: rebind the frame.
+                pass.set_bind_group(0, frame, &[]);
+                current = Some(*key);
+                stats.pipeline_switches += 1;
+            }
+            pass.set_bind_group(1, &self.draw_bind_group, &[item.offset]);
+            pass.set_bind_group(2, &self.materials[item.material].bind_group, &[]);
+            match &self.meshes[item.mesh] {
+                GpuMesh::Triangles { vertices, indices, index_count, extra, .. } => {
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    if let (Some(extra), true) = (extra, key.extra) {
+                        pass.set_vertex_buffer(1, extra.slice(..));
+                    }
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    // 🎨 GPU-driven: the cull pass decided this draw's instance count. (Batch members past
+                    // the first would need first-instance in indirect args, which WebGPU makes optional.)
+                    match indirect {
+                        Some(args) if item.first == 0 || self.indirect_first_instance => {
+                            pass.draw_indexed_indirect(args, item.index as u64 * 20);
+                        }
+                        Some(_) => pass.draw_indexed(0..*index_count, 0, item.first..item.first + 1),
+                        None => {
+                            let start = item.first;
+                            let mut end = start + 1;
+                            while let Some((n, k)) = ordered.get(next)
+                                && k == key
+                                && n.offset == item.offset
+                                && n.first == end
+                                && n.custom.is_none()
+                            {
+                                (end, next) = (end + 1, next + 1);
+                            }
+                            stats.instanced += end - start - 1;
+                            pass.draw_indexed(0..*index_count, 0, start..end);
+                        }
+                    }
+                }
+                // 6 vertices (one quad) × one instance per segment.
+                GpuMesh::Wide { segments, count, .. } => {
+                    pass.set_vertex_buffer(0, segments.slice(..));
+                    pass.draw(0..6, 0..*count);
+                }
+            }
+            stats.draw_calls += 1;
+        }
+    }
+
     /// Move the particles' clock; call once per frame before [`Renderer::render`].
     pub fn advance_particles(&mut self, scene: &Scene, seconds: f64) {
         if let Some(p) = &mut self.particles {
@@ -1393,6 +2447,10 @@ impl Renderer {
         }
         if let Some(s) = &mut self.splats {
             s.follow(scene);
+        }
+        self.volumes.advance(scene);
+        if let Some(p) = &mut self.points {
+            p.advance(scene);
         }
         if let Some(g) = &mut self.gauss {
             g.follow(scene);
@@ -1402,6 +2460,12 @@ impl Renderer {
     /// The GaussianSplats drawn as 3D Gaussians, where the GPU can draw them.
     pub fn gauss_mut(&mut self) -> Option<&mut Gauss> {
         self.gauss.as_mut()
+    }
+
+    /// Spatial Glass over the scene, with the device and queue its uploads need. Glass draws only on the HDR path.
+    pub fn glass_mut(&mut self) -> (&mut Glass, &wgpu::Device, &wgpu::Queue) {
+        let g = self.glass.get_or_insert_with(|| Glass::new(&self.device));
+        (g, &self.device, &self.queue)
     }
 
     /// The GaussianSplats, where the GPU can draw them.
@@ -1459,6 +2523,22 @@ fn primitive(key: &PipelineKey) -> Primitive {
 }
 
 /// Index of a LOD tag list in `lods` (0 = empty), adding it if new.
+/// The order the renderer keeps a scene's lights in. The frame uniform has `slots` places; past
+/// them only global point and spot lights that are on have somewhere to go (the light clusters).
+/// So when there are too many, the lights nothing else can carry (directional, scoped, in another
+/// layer, or casting shadows) take the uniform's places first, each group in scene order. A scene
+/// that fits keeps its own order.
+fn light_order(lights: &[Light], slots: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..lights.len()).collect();
+    if lights.len() >= slots {
+        let needs_slot = |l: &Light| {
+            matches!(l.kind, x3d_scene::LightKind::Directional { .. }) || l.scope.is_some() || l.layer != 0 || l.shadows
+        };
+        order.sort_by_key(|&i| !needs_slot(&lights[i]));
+    }
+    order
+}
+
 fn intern_lod(lods: &mut Vec<Arc<[LodTag]>>, tags: &Arc<[LodTag]>) -> usize {
     if tags.is_empty() {
         return 0;
@@ -1489,6 +2569,12 @@ fn same_mesh(a: &Mesh, b: &Mesh) -> bool {
         && a.solid == b.solid
         && a.indices == b.indices
         && bytemuck::cast_slice::<_, u8>(&a.vertices) == bytemuck::cast_slice::<_, u8>(&b.vertices)
+        && a.attributes == b.attributes
+        && a.fog_coords == b.fog_coords
+        && a.texgen == b.texgen
+        && a.texcoord_sets == b.texcoord_sets
+        && a.set_texgen == b.set_texgen
+        && bytemuck::cast_slice::<_, u8>(&a.extra) == bytemuck::cast_slice::<_, u8>(&b.extra)
 }
 
 fn upload(device: &wgpu::Device, mesh: &Mesh) -> GpuMesh {
@@ -1501,10 +2587,16 @@ fn upload(device: &wgpu::Device, mesh: &Mesh) -> GpuMesh {
         |a: u32, b: u32| Segment { a: v(a).position, b: v(b).position, color_a: v(a).color, color_b: v(b).color };
     match mesh.topology {
         Topology::Triangles => GpuMesh::Triangles {
-            vertices: buffer(bytemuck::cast_slice(&mesh.vertices), wgpu::BufferUsages::VERTEX),
+            // COPY_DST: a morphing mesh (CoordinateInterpolator) is rewritten in place by `upload_morphs`.
+            vertices: buffer(
+                bytemuck::cast_slice(&mesh.vertices),
+                wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            ),
             indices: buffer(bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
             index_count: mesh.indices.len() as u32,
             solid: mesh.solid,
+            extra: (mesh.extra.len() == mesh.vertices.len() && !mesh.extra.is_empty())
+                .then(|| buffer(bytemuck::cast_slice(&mesh.extra), wgpu::BufferUsages::VERTEX)),
         },
         topology => {
             let segments: Vec<Segment> = match topology {
@@ -1553,21 +2645,24 @@ fn frame_group(
     layout: &wgpu::BindGroupLayout,
     frame_buffer: &wgpu::Buffer,
     shadow: &ShadowMaps,
-    env_view: &wgpu::TextureView,
-    env_sampler: &wgpu::Sampler,
+    (env_view, env_sampler): (&wgpu::TextureView, &wgpu::Sampler),
+    projectors: &wgpu::TextureView,
+    clusters: Option<&crate::cluster::Clusters>,
 ) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("frame bind group"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&shadow.sun_array) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&shadow.sampler) },
-            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&shadow.local_array) },
-            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(env_view) },
-            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(env_sampler) },
-        ],
-    })
+    let mut entries = vec![
+        wgpu::BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&shadow.sun_array) },
+        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&shadow.sampler) },
+        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&shadow.local_array) },
+        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(env_view) },
+        wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(env_sampler) },
+        wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(projectors) },
+    ];
+    if let Some(c) = clusters {
+        entries.push(wgpu::BindGroupEntry { binding: 6, resource: c.lights.as_entire_binding() });
+        entries.push(wgpu::BindGroupEntry { binding: 7, resource: c.grid.as_entire_binding() });
+    }
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("frame bind group"), layout, entries: &entries })
 }
 
 /// A cube texture (Rgba16Float) from per-mip, per-face half-float texels.
@@ -1637,8 +2732,16 @@ impl Renderer {
             &self.frame_layout,
             &self.frame_buffer,
             &self.shadow,
-            &self.env_view,
-            &self.env_sampler,
+            (&self.env_view, &self.env_sampler),
+            &self.projectors.view,
+            self.clusters.as_ref(),
         );
     }
+}
+
+/// Does this draw take its instance count from the indirect arguments (when GPU culling)?
+/// Lines and sprites are always issued directly, and so are batch members past the first
+/// unless the device has INDIRECT_FIRST_INSTANCE.
+fn indirect_draw(d: &DrawItem, meshes: &[GpuMesh], first_instance: bool) -> bool {
+    matches!(meshes[d.mesh], GpuMesh::Triangles { .. }) && (d.custom.is_some() || d.first == 0 || first_instance)
 }

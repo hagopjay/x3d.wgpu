@@ -338,3 +338,15 @@ fn splat_groups_match_ray_casting_and_a_box_hides_one() {
     assert!(cbehind > behind, "with the shield gone the hidden group must be reported");
     assert!(cbad > 2 * bad.max(1), "the planted fault was not caught");
 }
+
+/// Runs last under `--test-threads=1` (libtest sorts by name): no wgpu validation error escaped an
+/// error scope in this binary. wgpu only logs those, and a rejected command draws nothing.
+#[test]
+fn zz_wgpu_validation_stayed_clean() {
+    let n = x3d_render::gpu::uncaptured_errors();
+    assert!(
+        n == 0,
+        "{n} uncaptured wgpu validation error(s): {}",
+        x3d_render::gpu::last_uncaptured_errors().join(" | ")
+    );
+}

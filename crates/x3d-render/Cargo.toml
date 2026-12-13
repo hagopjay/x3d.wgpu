@@ -17,6 +17,7 @@ bytemuck = { workspace = true }
 wgpu = { workspace = true, features = ["naga-ir"] }
 pollster = { workspace = true }
 thiserror = { workspace = true }
+x3d-physics = { workspace = true }
 anyhow = { workspace = true }
 log = { workspace = true }
 env_logger = { workspace = true }
@@ -35,8 +36,10 @@ web-time = "1"
 [features]
 # 🦀 `cargo build --no-default-features` gives a headless-only renderer
 # (no windowing crates at all) — handy for CI and servers.
-default = ["window"]
+default = ["window", "ecmascript"]
 window = ["dep:winit"]
+# Run ECMAScript Scripts (Boa, a JavaScript engine in pure Rust).
+ecmascript = ["x3d-scene/ecmascript"]
 
 [lints]
 workspace = true

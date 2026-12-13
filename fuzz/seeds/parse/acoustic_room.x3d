@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Full" version="4.1">
+  <head>
+    <component name="Sound" level="2"/>
+    <meta name="description" content="AcousticProperties. A hall with hard, shiny stone walls and floor (absorption 0.05, specular 0.8) and a soft curtained back wall (absorption 0.7, diffuse 0.3). A SpatialSound plays a 220 Hz tone from the brass horn. The browser viewer (Sound on) adds the room's reverb: Sabine's formula over the box the acoustic surfaces span gives about 0.8 s, and their reflected energy sets how loud it is (x3d-view info prints the room)."/>
+  </head>
+  <Scene>
+    <Viewpoint position="0 2 9" orientation="1 0 0 -0.08" description="Hall"/>
+    <Background skyColor="0.05 0.05 0.07"/>
+    <NavigationInfo headlight="false"/>
+    <PointLight location="0 3.6 2" intensity="0.9" ambientIntensity="0.35" radius="20" global="true"/>
+    <PointLight location="-3 2 -2" color="1 0.85 0.6" intensity="0.5" radius="12" global="true"/>
+
+    <!-- Hard stone: floor, ceiling and side walls (the front stays open for the camera). -->
+    <Transform translation="0 0 0">
+      <Shape>
+        <Appearance DEF="Stone">
+          <Material diffuseColor="0.72 0.7 0.66" specularColor="0.4 0.4 0.4" shininess="0.5"/>
+          <AcousticProperties description="polished stone" absorption="0.05" specular="0.8" diffuse="0.15"/>
+        </Appearance>
+        <Box size="10 0.1 10"/>
+      </Shape>
+    </Transform>
+    <Transform translation="0 4.5 0"><Shape><Appearance USE="Stone"/><Box size="10 0.1 10"/></Shape></Transform>
+    <Transform translation="-5 2.25 0"><Shape><Appearance USE="Stone"/><Box size="0.1 4.5 10"/></Shape></Transform>
+    <Transform translation="5 2.25 0"><Shape><Appearance USE="Stone"/><Box size="0.1 4.5 10"/></Shape></Transform>
+
+    <!-- A heavy curtain on the back wall. -->
+    <Transform translation="0 2.25 -5">
+      <Shape>
+        <Appearance>
+          <Material diffuseColor="0.5 0.08 0.1"/>
+          <AcousticProperties description="velvet curtain" absorption="0.7" diffuse="0.3"/>
+        </Appearance>
+        <Box size="10 4.5 0.1"/>
+      </Shape>
+    </Transform>
+
+    <!-- The horn and its tone. -->
+    <Transform translation="1.5 1 -2" rotation="0 1 0 0.5">
+      <Transform rotation="1 0 0 1.5708">
+        <Shape>
+          <Appearance><Material diffuseColor="0.8 0.6 0.2" specularColor="0.9 0.8 0.5" shininess="0.8"/></Appearance>
+          <Cone bottomRadius="0.5" height="1.2"/>
+        </Shape>
+      </Transform>
+      <SpatialSound location="0 0 0.6" direction="0 0 1" referenceDistance="1" gain="0.3">
+        <OscillatorSource frequency="220" type="TRIANGLE"/>
+      </SpatialSound>
+    </Transform>
+    <Transform translation="-1.5 0.5 -1">
+      <Shape><Appearance USE="Stone"/><Box size="1 1 1"/></Shape>
+    </Transform>
+  </Scene>
+</X3D>

@@ -23,6 +23,42 @@ struct U {
     ids: [u32; 4],
     color: [f32; 4],
     ramp: [[f32; 4]; 8],
+    shape: [u32; 4],
+    tex: [u32; 4],
+    viewport: [f32; 4],
+    tex_keys: [[f32; 4]; 2],
+    tex_rects: [[f32; 4]; 8],
+}
+
+/// The emitter's pieces (the first point of each carrying the running share of length or area in w),
+/// then the bounding triangles; and the piece count.
+fn shapes(p: &ParticleSystem) -> (Vec<[f32; 4]>, u32) {
+    use x3d_scene::EmitterShape as E;
+    let (pts, per) = match &p.emitter {
+        E::Point => (&[][..], 1),
+        E::Polyline(v) => (&v[..], 2),
+        E::Surface(v) | E::Volume(v) => (&v[..], 3),
+    };
+    let pieces = pts.len() / per;
+    let weight = |c: &[glam::Vec3]| match per {
+        2 => c[0].distance(c[1]),
+        _ => (c[1] - c[0]).cross(c[2] - c[0]).length() * 0.5,
+    };
+    let total: f32 = pts.chunks_exact(per).map(weight).sum::<f32>().max(1e-12);
+    let mut out = Vec::with_capacity(pts.len() + p.bounds.len() + 1);
+    let mut run = 0.0;
+    for c in pts.chunks_exact(per) {
+        // Volume emitters sample inside, not by area: every piece the same share (unused).
+        run += if matches!(p.emitter, E::Volume(_)) { 1.0 / pieces as f32 } else { weight(c) / total };
+        for (k, v) in c.iter().enumerate() {
+            out.push(v.extend(if k == 0 { run } else { 0.0 }).into());
+        }
+    }
+    out.extend(p.bounds.iter().map(|v| v.extend(0.0).to_array()));
+    if out.is_empty() {
+        out.push([0.0; 4]);
+    }
+    (out, pieces as u32)
 }
 
 #[derive(Debug)]
@@ -33,6 +69,8 @@ struct System {
     sim: wgpu::BindGroup,
     draw: wgpu::BindGroup,
     seeded: bool,
+    pieces: u32,
+    textured: bool,
 }
 
 #[derive(Debug)]
@@ -43,6 +81,7 @@ pub struct Particles {
     step: wgpu::ComputePipeline,
     shader: wgpu::ShaderModule,
     pipeline: Option<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    sampler: wgpu::Sampler,
     systems: Vec<System>,
     frame: u32,
     dt: f32,
@@ -69,11 +108,34 @@ impl Particles {
         };
         let sim_layout = layout(
             "particle step",
-            &[entry(0, S::COMPUTE, B::Uniform), entry(1, S::COMPUTE, B::Storage { read_only: false })],
+            &[
+                entry(0, S::COMPUTE, B::Uniform),
+                entry(1, S::COMPUTE, B::Storage { read_only: false }),
+                entry(3, S::COMPUTE, B::Storage { read_only: true }),
+            ],
         );
         let draw_layout = layout(
             "particle draw",
-            &[entry(0, S::VERTEX, B::Uniform), entry(2, S::VERTEX, B::Storage { read_only: true })],
+            &[
+                entry(0, S::VERTEX_FRAGMENT, B::Uniform),
+                entry(2, S::VERTEX, B::Storage { read_only: true }),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: S::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: S::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
         );
         let sim_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("particle step"),
@@ -98,6 +160,12 @@ impl Particles {
             step,
             shader,
             pipeline: None,
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("particle texture"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
             systems: Vec::new(),
             frame: 0,
             dt: 0.0,
@@ -105,10 +173,11 @@ impl Particles {
         })
     }
 
-    pub fn set_scene(&mut self, device: &wgpu::Device, scene: &Scene) {
+    pub fn set_scene(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) {
         self.last = None;
         self.dt = 0.0;
         let cap = (device.limits().max_storage_buffer_binding_size / 32).min(1 << 21) as u32;
+        let white = texture(device, queue, &image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])));
         self.systems = (scene.particles.iter())
             .map(|p| {
                 let mut spec = p.clone();
@@ -125,18 +194,54 @@ impl Particles {
                     usage: wgpu::BufferUsages::STORAGE,
                     mapped_at_creation: false,
                 });
-                let group = |layout, binding| {
-                    device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("particles"),
-                        layout,
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding, resource: state.as_entire_binding() },
-                        ],
-                    })
+                let (shape_data, pieces) = shapes(&spec);
+                use wgpu::util::DeviceExt;
+                let shape = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("particle emitter and bounds"),
+                    contents: bytemuck::cast_slice(&shape_data),
+                    usage: wgpu::BufferUsages::STORAGE,
+                });
+                let picture = spec.texture.as_ref().and_then(|t| {
+                    let img = match &t.inline {
+                        Some(bytes) => image::load_from_memory(bytes),
+                        None => image::open(&t.path),
+                    };
+                    img.map_err(|e| log::warn!("particle texture {}: {e}", t.path.display())).ok()
+                });
+                let textured = picture.is_some();
+                let view = match picture {
+                    Some(img) => texture(device, queue, &img.to_rgba8()),
+                    None => white.clone(),
                 };
-                let (sim, draw) = (group(&self.sim_layout, 1), group(&self.draw_layout, 2));
-                System { model: scene.nodes[spec.node as usize].world, spec, uniform, sim, draw, seeded: false }
+                let sim = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("particle step"),
+                    layout: &self.sim_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: state.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: shape.as_entire_binding() },
+                    ],
+                });
+                let draw = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("particle draw"),
+                    layout: &self.draw_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: state.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&view) },
+                        wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    ],
+                });
+                System {
+                    model: scene.nodes[spec.node as usize].world,
+                    spec,
+                    uniform,
+                    sim,
+                    draw,
+                    seeded: false,
+                    pieces,
+                    textured,
+                }
             })
             .collect();
     }
@@ -160,11 +265,13 @@ impl Particles {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         camera: &OrbitCamera,
-        aspect: f32,
+        size: (u32, u32),
     ) {
         if self.systems.is_empty() {
             return;
         }
+        let aspect = size.0 as f32 / size.1.max(1) as f32;
+        let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
         self.frame = self.frame.wrapping_add(1);
         let view = camera.view();
         let inv = view.inverse();
@@ -175,6 +282,11 @@ impl Particles {
                 *slot = c.extend(*key).into();
             }
             let scale = s.model.x_axis.truncate().length();
+            let (mut tex_keys, mut tex_rects) = ([[0.0; 4]; 2], [[0.0; 4]; 8]);
+            for (n, (key, rect)) in p.tex_ramp.iter().take(8).enumerate() {
+                tex_keys[n / 4][n % 4] = *key;
+                tex_rects[n] = rect.to_array();
+            }
             let u = U {
                 view_proj: (camera.projection(aspect) * view).to_cols_array_2d(),
                 model: s.model.to_cols_array_2d(),
@@ -184,10 +296,25 @@ impl Particles {
                 dir: p.direction.extend(p.cos_cone).into(),
                 acc: p.acceleration.extend(p.life).into(),
                 wind: p.wind.extend(p.drag).into(),
-                sim: [self.dt, p.floor.unwrap_or(-1e30), p.variation, p.life_variation],
+                sim: [self.dt, 0.0, p.variation, p.life_variation],
                 ids: [p.count, self.frame, k as u32 * 7919, p.ramp.len().min(8) as u32],
                 color: p.color.extend(p.alpha).into(),
                 ramp,
+                shape: [
+                    match p.emitter {
+                        x3d_scene::EmitterShape::Point => 0,
+                        x3d_scene::EmitterShape::Polyline(_) => 1,
+                        x3d_scene::EmitterShape::Surface(_) => 2,
+                        x3d_scene::EmitterShape::Volume(_) => 3,
+                    },
+                    s.pieces,
+                    (p.bounds.len() / 3) as u32,
+                    p.geometry.code(),
+                ],
+                tex: [u32::from(s.textured), p.tex_ramp.len().min(8) as u32, 0, 0],
+                viewport: [w, h, 1.0 / w, 1.0 / h],
+                tex_keys,
+                tex_rects,
             };
             queue.write_buffer(&s.uniform, 0, bytemuck::bytes_of(&u));
         }
@@ -258,4 +385,26 @@ impl Particles {
         }
         self.systems.len() as u32
     }
+}
+
+fn texture(device: &wgpu::Device, queue: &wgpu::Queue, img: &image::RgbaImage) -> wgpu::TextureView {
+    let (w, h) = img.dimensions();
+    let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+    let t = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("particle texture"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        t.as_image_copy(),
+        img.as_raw(),
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) },
+        size,
+    );
+    t.create_view(&Default::default())
 }

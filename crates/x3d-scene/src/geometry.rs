@@ -156,6 +156,15 @@ impl Polygons {
 
     /// Triangulate (fan), compute or apply normals, and weld duplicates.
     pub fn tessellate(&self) -> Mesh {
+        let mut mesh = self.tessellate_unwelded();
+        mesh.weld();
+        mesh
+    }
+
+    /// [`Self::tessellate`] without the weld: one vertex per face corner, so the vertex count and order depend only on
+    /// the faces, never on the points. A mesh whose points move (CoordinateInterpolator) needs that: welding merges
+    /// corners that happen to coincide (coplanar neighbours on a faceted mesh), and that changes as the shape does.
+    pub fn tessellate_unwelded(&self) -> Mesh {
         let face_normals: Vec<Vec3> = self.faces.iter().map(|f| self.newell(f)).collect();
 
         // For smoothing: which faces touch each coordinate?
@@ -228,17 +237,98 @@ impl Polygons {
                     texcoord: corner_tex(fi, k, c).into(),
                 });
             }
-            for k in 1..face.len() as u32 - 1 {
-                // ccw=false means the file lists corners clockwise: flip.
-                let (b, c) = if self.ccw { (k, k + 1) } else { (k + 1, k) };
-                indices.extend([base, base + b, base + c]);
+            // ccw=false means the file lists corners clockwise: flip.
+            let mut emit = |a: u32, b: u32, c: u32| {
+                let (b, c) = if self.ccw { (b, c) } else { (c, b) };
+                indices.extend([base + a, base + b, base + c]);
+            };
+            match (face.len() > 3).then(|| ear_clip(&self.points, face)).flatten() {
+                Some(tris) => tris.into_iter().for_each(|[a, b, c]| emit(a, b, c)),
+                None => (1..face.len() as u32 - 1).for_each(|k| emit(0, k, k + 1)),
             }
         }
         let mut mesh = Mesh::new(Topology::Triangles, vertices, indices);
         mesh.has_colors = !matches!(self.colors, Binding::None);
-        mesh.weld();
         mesh
     }
+}
+
+/// Triangles for a polygon that is not convex, as corners of `face` in its own winding; `None` for
+/// a convex one (which the caller fans, as before) or a degenerate one.
+///
+/// 🎨 *Ear clipping*: in the polygon's plane, a corner whose triangle with its two neighbours turns
+/// the polygon's way and holds no other corner is an "ear"; cut it off and repeat. A fan from
+/// corner 0 is only right for convex polygons: on an L, a star or a letter outline it draws
+/// triangles outside the shape. X3D leaves `convex='false'` to the author, and an Extrusion's caps
+/// are often concave without saying so, so every polygon is tested and only concave ones clipped.
+pub fn ear_clip(points: &[Vec3], face: &[u32]) -> Option<Vec<[u32; 3]>> {
+    let n = face.len();
+    let p3 = |k: usize| points[face[k] as usize];
+    // Newell's normal gives the plane and which way round the corners go.
+    let normal = (0..n).fold(Vec3::ZERO, |acc, i| {
+        let (a, b) = (p3(i), p3((i + 1) % n));
+        acc + Vec3::new((a.y - b.y) * (a.z + b.z), (a.z - b.z) * (a.x + b.x), (a.x - b.x) * (a.y + b.y))
+    });
+    if !normal.is_finite() || normal.length_squared() < 1e-24 {
+        return None;
+    }
+    // Drop the normal's largest axis; flip one kept axis if needed so the polygon runs CCW in 2D.
+    let a = normal.abs();
+    let (u, v) = if a.x >= a.y && a.x >= a.z {
+        (1, 2)
+    } else if a.y >= a.z {
+        (2, 0)
+    } else {
+        (0, 1)
+    };
+    let drop = 3 - u - v;
+    let sign = normal[drop].signum();
+    let p: Vec<Vec2> = (0..n).map(|k| Vec2::new(p3(k)[u], p3(k)[v] * sign)).collect();
+    let cross = |a: Vec2, b: Vec2, c: Vec2| (b - a).perp_dot(c - a);
+    let scale = p.iter().fold(0.0f32, |m, q| m.max(q.abs().max_element())).max(1e-30);
+    let eps = 1e-7 * scale * scale;
+    if (0..n).all(|k| cross(p[(k + n - 1) % n], p[k], p[(k + 1) % n]) >= -eps) {
+        return None; // convex: the fan is right
+    }
+    // On the edge counts as inside: a corner on the cut a–c would leave the rest touching itself.
+    let inside =
+        |q: Vec2, a: Vec2, b: Vec2, c: Vec2| cross(a, b, q) >= -eps && cross(b, c, q) >= -eps && cross(c, a, q) >= -eps;
+    let mut left: Vec<usize> = (0..n).collect();
+    let mut tris = Vec::with_capacity(n - 2);
+    while left.len() > 3 {
+        let m = left.len();
+        let ear = (0..m).find(|&i| {
+            let (a, b, c) = (left[(i + m - 1) % m], left[i], left[(i + 1) % m]);
+            cross(p[a], p[b], p[c]) > eps
+                && !left.iter().any(|&k| {
+                    k != a
+                        && k != b
+                        && k != c
+                        && p[k] != p[a]
+                        && p[k] != p[b]
+                        && p[k] != p[c]
+                        && inside(p[k], p[a], p[b], p[c])
+                })
+        });
+        // A self-intersecting outline can run out of ears: cut the sharpest turn and go on.
+        let i = ear.unwrap_or_else(|| {
+            (0..m)
+                .max_by(|&x, &y| {
+                    let t = |i: usize| cross(p[left[(i + m - 1) % m]], p[left[i]], p[left[(i + 1) % m]]);
+                    t(x).total_cmp(&t(y))
+                })
+                .unwrap_or(0)
+        });
+        let (a, b, c) = (left[(i + m - 1) % m], left[i], left[(i + 1) % m]);
+        if cross(p[a], p[b], p[c]).abs() > eps {
+            tris.push([a as u32, b as u32, c as u32]); // a sliver of no area is dropped, not drawn backwards
+        }
+        left.remove(i);
+    }
+    if cross(p[left[0]], p[left[1]], p[left[2]]).abs() > eps {
+        tris.push([left[0] as u32, left[1] as u32, left[2] as u32]);
+    }
+    Some(tris)
 }
 
 /// Polylines (IndexedLineSet / LineSet) → a line *list* (pairs of indices).
@@ -470,6 +560,21 @@ pub fn cone(bottom_radius: f32, height: f32, parts: Parts, segments: u32) -> Mes
     b.finish()
 }
 
+/// A copy of `mesh` whose texture coordinates are its positions mapped onto its bounding box: (0, 0, 0) at
+/// the minimum corner, (1, 1, 1) at the maximum, one axis each (a flat axis gets ½). The default for 3D
+/// textures (19775-1 33.2.2).
+pub fn box_texcoords(mesh: &Mesh) -> Mesh {
+    let (lo, hi) = (mesh.bounds.min, mesh.bounds.max);
+    let size = hi - lo;
+    let mut out = mesh.clone();
+    for v in &mut out.vertices {
+        let p = Vec3::from(v.position);
+        let t = Vec3::select(size.cmpgt(Vec3::splat(1e-12)), (p - lo) / size, Vec3::splat(0.5));
+        v.texcoord = t.into();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,6 +599,74 @@ mod tests {
         for m in [cuboid(Vec3::splat(2.0)), sphere(1.0, 24), cylinder(1.0, 2.0, all, 24), cone(1.0, 2.0, all, 24)] {
             assert!(!m.indices.is_empty());
             assert_outward(&m);
+        }
+    }
+
+    /// Twice the area the triangles cover, in the polygon's plane (z = 0 here).
+    fn covered(points: &[Vec3], face: &[u32], tris: &[[u32; 3]]) -> f32 {
+        tris.iter()
+            .map(|t| {
+                let p = |k: u32| points[face[k as usize] as usize];
+                (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).z
+            })
+            .sum()
+    }
+
+    #[test]
+    fn concave_polygons_are_ear_clipped() {
+        // An L: area 3. A fan from corner 0 covers outside it.
+        let l = [(0., 0.), (2., 0.), (2., 1.), (1., 1.), (1., 2.), (0., 2.)].map(|(x, y)| Vec3::new(x, y, 0.0));
+        let face: Vec<u32> = (0..6).collect();
+        let tris = ear_clip(&l, &face).expect("concave");
+        assert_eq!(tris.len(), 4);
+        assert!((covered(&l, &face, &tris) - 6.0).abs() < 1e-5, "every triangle inside and turning the same way");
+        // The same L, clockwise: the triangles keep the face's own winding.
+        let rev: Vec<u32> = (0..6).rev().collect();
+        let tris = ear_clip(&l, &rev).unwrap();
+        assert!((covered(&l, &rev, &tris) + 6.0).abs() < 1e-5);
+        // A star, in a plane facing +X.
+        let star: Vec<Vec3> = (0..10)
+            .map(|i| {
+                let (r, a) = (if i % 2 == 0 { 1.0 } else { 0.4 }, i as f32 * std::f32::consts::TAU / 10.0);
+                Vec3::new(0.0, r * a.cos(), r * a.sin())
+            })
+            .collect();
+        let face: Vec<u32> = (0..10).collect();
+        let tris = ear_clip(&star, &face).unwrap();
+        assert_eq!(tris.len(), 8);
+        let area: f32 = tris
+            .iter()
+            .map(|t| {
+                let p = |k: u32| star[t[k as usize] as usize];
+                (p(1) - p(0)).cross(p(2) - p(0)).x
+            })
+            .sum();
+        let exact = 10.0 * 0.5 * 1.0 * 0.4 * (std::f32::consts::TAU / 10.0).sin();
+        assert!((area * 0.5 - exact).abs() < 1e-4, "{area} vs {exact}");
+        // Convex and degenerate polygons are left to the fan.
+        let square = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)].map(|(x, y)| Vec3::new(x, y, 0.0));
+        assert!(ear_clip(&square, &[0, 1, 2, 3]).is_none());
+        assert!(ear_clip(&[Vec3::ZERO; 5], &[0, 1, 2, 3, 4]).is_none());
+    }
+
+    #[test]
+    fn a_concave_face_tessellates_inside_its_outline() {
+        let points = [(0., 0.), (2., 0.), (2., 1.), (1., 1.), (1., 2.), (0., 2.)].map(|(x, y)| Vec3::new(x, y, 0.0));
+        for ccw in [true, false] {
+            // Starting at (2, 1), a fan's second triangle (2,1)-(1,2)-(0,2) covers the notch.
+            let face = (2..8).map(|k| k % 6).collect();
+            let p = Polygons { points: points.to_vec(), faces: vec![face], ccw, ..Default::default() };
+            let m = p.tessellate();
+            assert_outward(&m);
+            let area: f32 = m
+                .indices
+                .chunks_exact(3)
+                .map(|t| {
+                    let q = |i: u32| Vec3::from(m.vertices[i as usize].position);
+                    (q(t[1]) - q(t[0])).cross(q(t[2]) - q(t[0])).length() * 0.5
+                })
+                .sum();
+            assert!((area - 3.0).abs() < 1e-5, "ccw={ccw}: {area}");
         }
     }
 

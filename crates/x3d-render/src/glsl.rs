@@ -40,7 +40,11 @@ const UNIFORM_TYPES: &[&str] =
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GlslError {
-    #[error("vertex attribute `{0}` isn't one X3D provides (x3d_Vertex, x3d_Normal, x3d_Color, x3d_TexCoord0)")]
+    #[error(
+        "vertex attribute `{0}` isn't one X3D provides: x3d_Vertex, x3d_Normal, x3d_Color, x3d_TexCoord0, or a float, \
+         vec2-4, mat3 or mat4 fed by the geometry's FloatVertexAttribute, Matrix3VertexAttribute or \
+         Matrix4VertexAttribute of that name"
+    )]
     UnknownAttribute(String),
     #[error("uniform `{name}` is `{first}` in one stage and `{second}` in the other")]
     TypeClash { name: String, first: String, second: String },
@@ -57,6 +61,36 @@ pub struct Translated {
     pub fragment: String,
     /// `(type, name)` of every block member.
     pub uniforms: Vec<(String, String)>,
+    /// The vertex shader's own inputs (not the built-ins), fed from a second vertex buffer.
+    pub attributes: Vec<Attribute>,
+}
+
+/// A named vertex input fed by the geometry's `attrib` nodes: `columns` locations from `location` on, each
+/// `rows` floats (a float or vecN has one column; a matN, N).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attribute {
+    pub name: String,
+    pub location: u32,
+    pub columns: u8,
+    pub rows: u8,
+}
+
+/// The first location past the built-in attributes, and the limit (WebGPU guarantees 16).
+pub const FIRST_EXTRA_LOCATION: u32 = 4;
+pub const MAX_LOCATIONS: u32 = 16;
+
+/// The shape of a vertex input type an `attrib` can fill.
+fn attribute_shape(ty: &str) -> Option<(u8, u8)> {
+    match ty {
+        "float" => Some((1, 1)),
+        "vec2" => Some((1, 2)),
+        "vec3" => Some((1, 3)),
+        "vec4" => Some((1, 4)),
+        "mat2" => Some((2, 2)),
+        "mat3" => Some((3, 3)),
+        "mat4" => Some((4, 4)),
+        _ => None,
+    }
 }
 
 /// One GLSL declaration we lift out of the source.
@@ -236,13 +270,34 @@ pub fn translate(vertex: &str, fragment: &str, sprites: bool) -> Result<Translat
         vs.outputs.iter().enumerate().map(|(i, d)| (d.name.as_str(), (i, d))).collect();
 
     let mut v = format!("#version 450\n{block}");
+    let mut attributes = Vec::new();
+    let mut next = FIRST_EXTRA_LOCATION;
     for a in &vs.inputs {
-        let loc = ATTRIBUTES
-            .iter()
-            .find(|(n, _)| *n == a.name)
-            .map(|(_, l)| *l)
-            .ok_or_else(|| GlslError::UnknownAttribute(a.name.clone()))?;
-        let _ = writeln!(v, "layout(location = {loc}) in {} {};", a.ty, a.name);
+        if let Some(loc) = ATTRIBUTES.iter().find(|(n, _)| *n == a.name).map(|(_, l)| *l) {
+            let _ = writeln!(v, "layout(location = {loc}) in {} {};", a.ty, a.name);
+            continue;
+        }
+        // The shader's own input: read from the geometry's attrib of the same name.
+        let (columns, rows) = attribute_shape(&a.ty).ok_or_else(|| GlslError::UnknownAttribute(a.name.clone()))?;
+        if next + u32::from(columns) > MAX_LOCATIONS {
+            return Err(GlslError::Unsupported(format!(
+                "more than {} attribute locations (at `{}`)",
+                MAX_LOCATIONS - FIRST_EXTRA_LOCATION,
+                a.name
+            )));
+        }
+        if columns == 1 {
+            let _ = writeln!(v, "layout(location = {next}) in {} {};", a.ty, a.name);
+        } else {
+            // A matrix input is a run of column vectors (naga takes no matrix inputs); the name rebuilds it.
+            let cols: Vec<String> = (0..columns).map(|c| format!("x3d_attrib_{}_{c}", a.name)).collect();
+            for (c, col) in cols.iter().enumerate() {
+                let _ = writeln!(v, "layout(location = {}) in vec{rows} {col};", next + c as u32);
+            }
+            let _ = writeln!(v, "#define {} {}({})", a.name, a.ty, cols.join(", "));
+        }
+        attributes.push(Attribute { name: a.name.clone(), location: next, columns, rows });
+        next += u32::from(columns);
     }
     for (i, o) in vs.outputs.iter().enumerate() {
         let _ = writeln!(v, "layout(location = {i}) {} out {} {};", o.qualifiers.join(" "), o.ty, o.name);
@@ -284,7 +339,7 @@ void main() {
         v.push_str(&vs.body);
     }
     f.push_str(&fs.body);
-    Ok(Translated { vertex: v, fragment: f, uniforms })
+    Ok(Translated { vertex: v, fragment: f, uniforms, attributes })
 }
 
 #[cfg(test)]
@@ -358,11 +413,31 @@ void main() { x3d_FragColor = vColor * vKind * gl_PointCoord.x; }";
 
     #[test]
     fn helpful_errors() {
-        let e = translate("in vec4 position; void main(){}", "out vec4 c; void main(){}", false).unwrap_err();
+        let e = translate("in ivec4 position; void main(){}", "out vec4 c; void main(){}", false).unwrap_err();
         assert_eq!(e, GlslError::UnknownAttribute("position".into()));
         let e = translate("void main(){}", "in vec3 nowhere; out vec4 c; void main(){}", false).unwrap_err();
         assert_eq!(e, GlslError::MissingVarying("nowhere".into()));
         let e = translate("uniform sampler2D tex; void main(){}", "out vec4 c; void main(){}", false).unwrap_err();
+        assert!(matches!(e, GlslError::Unsupported(_)));
+    }
+
+    #[test]
+    fn own_attributes_take_locations_from_4() {
+        let t = translate(
+            "in vec4 x3d_Vertex; in float heat; in mat3 frame; in vec2 wind; out vec3 c; \
+             void main(){ c = frame * vec3(heat, wind); gl_Position = x3d_Vertex; }",
+            "in vec3 c; out vec4 o; void main(){ o = vec4(c, 1.0); }",
+            false,
+        )
+        .unwrap();
+        let shape: Vec<(&str, u32, u8, u8)> =
+            t.attributes.iter().map(|a| (a.name.as_str(), a.location, a.columns, a.rows)).collect();
+        assert_eq!(shape, [("heat", 4, 1, 1), ("frame", 5, 3, 3), ("wind", 8, 1, 2)]);
+        assert!(t.vertex.contains("layout(location = 4) in float heat;"));
+        assert!(t.vertex.contains("layout(location = 7) in vec3 x3d_attrib_frame_2;"));
+        assert!(t.vertex.contains("#define frame mat3(x3d_attrib_frame_0, x3d_attrib_frame_1, x3d_attrib_frame_2)"));
+        let many = (0..4).map(|i| format!("in mat4 m{i};")).collect::<String>();
+        let e = translate(&format!("{many} void main(){{}}"), "out vec4 c; void main(){}", false).unwrap_err();
         assert!(matches!(e, GlslError::Unsupported(_)));
     }
 

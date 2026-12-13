@@ -16,6 +16,8 @@ fuzz_target!(|data: &[u8]| {
     let mut parts = body.splitn(2, |&b| b == 0xFF);
     let vertex = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
     let fragment = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
-    let src = x3d_scene::ShaderSource { label: "fuzz".into(), vertex, fragment, fields: Vec::new() };
+    // Bit 1 of the last byte: the two stages are WGSL instead of GLSL.
+    let wgsl = data.last().is_some_and(|f| f & 2 == 2);
+    let src = x3d_scene::ShaderSource { label: "fuzz".into(), vertex, fragment, fields: Vec::new(), wgsl };
     let _ = x3d_render::custom::compile(&src, sprites);
 });

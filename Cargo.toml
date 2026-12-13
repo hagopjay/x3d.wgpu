@@ -4,7 +4,7 @@
 # renderer depends on it.
 [workspace]
 resolver = "3"
-members = ["crates/x3d-scene", "crates/x3d-render", "crates/x3d-web"]
+members = ["crates/x3d-scene", "crates/x3d-physics", "crates/x3d-render", "crates/x3d-web"]
 
 # 🦀 Shared metadata: member crates say `edition.workspace = true`.
 [workspace.package]
@@ -17,6 +17,7 @@ repository = "https://github.com/hagopjay/x3d.wgpu"
 # 🦀 One place to pin versions. Members write `glam = { workspace = true }`.
 [workspace.dependencies]
 x3d-scene = { path = "crates/x3d-scene" }
+x3d-physics = { path = "crates/x3d-physics" }
 glam = { version = "0.34", features = ["bytemuck"] }
 roxmltree = "0.21"
 thiserror = "2"
@@ -28,7 +29,7 @@ wgpu = "30"
 winit = "0.30"
 pollster = "0.4"
 clap = { version = "4", features = ["derive"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 flate2 = "1"
 proptest = "1"
 serde_json = "1"

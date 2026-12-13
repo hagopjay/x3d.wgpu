@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Full" version="4.0">
+  <head><meta name="description" content="Environmental sensors. A ProximitySensor around the viewer starts a lamp warming up on entry; a VisibilitySensor on the sign raises a green flag while the sign is on screen; a TransformSensor watches a ball roll through a glass box and lights the box while the ball is inside. The still at load shows every sensor idle; render it with --time 1 to see them fire."/></head>
+  <Scene>
+    <Viewpoint position="0 1.6 8" orientation="1 0 0 -0.12" fieldOfView="0.9" description="Entrance"/>
+    <NavigationInfo headlight="false"/>
+    <Background skyColor="0.12 0.13 0.16"/>
+    <DirectionalLight direction="-0.4 -1 -0.6" intensity="0.8"/>
+    <DirectionalLight direction="0.5 -0.3 0.8" intensity="0.25" color="0.6 0.7 1"/>
+
+    <!-- The floor. -->
+    <Transform translation="0 -0.05 0"><Shape><Appearance><Material diffuseColor="0.3 0.3 0.32"/></Appearance><Box size="12 0.1 8"/></Shape></Transform>
+
+    <!-- 1. ProximitySensor around the entrance: entering starts the lamp. -->
+    <ProximitySensor DEF="Entrance" center="0 1.6 8" size="6 6 6"/>
+    <TimeSensor DEF="Warm" cycleInterval="1.5"/>
+    <ColorInterpolator DEF="Glow" key="0 1" keyValue="0.05 0.05 0.05 1 0.75 0.35"/>
+    <Transform translation="-3 1.2 -1">
+      <Shape><Appearance><Material DEF="Bulb" diffuseColor="0.2 0.2 0.2" emissiveColor="0.05 0.05 0.05"/></Appearance><Sphere radius="0.5"/></Shape>
+      <Transform translation="0 -0.65 0"><Shape><Appearance><Material diffuseColor="0.15 0.15 0.15"/></Appearance><Cylinder radius="0.08" height="1.3"/></Shape></Transform>
+    </Transform>
+    <ROUTE fromNode="Entrance" fromField="enterTime" toNode="Warm" toField="set_startTime"/>
+    <ROUTE fromNode="Warm" fromField="fraction_changed" toNode="Glow" toField="set_fraction"/>
+    <ROUTE fromNode="Glow" fromField="value_changed" toNode="Bulb" toField="set_emissiveColor"/>
+
+    <!-- 2. VisibilitySensor on the sign: the flag goes up while the sign is on screen. -->
+    <Transform translation="3 1.4 -1">
+      <VisibilitySensor DEF="SignSeen" size="1.6 1 0.2"/>
+      <Shape><Appearance><Material diffuseColor="0.2 0.35 0.7"/></Appearance><Box size="1.6 1 0.2"/></Shape>
+      <Transform translation="0 -0.95 0"><Shape><Appearance><Material diffuseColor="0.15 0.15 0.15"/></Appearance><Cylinder radius="0.06" height="0.9"/></Shape></Transform>
+    </Transform>
+    <Transform DEF="Flag" translation="3 2.3 -1" visible="false">
+      <Shape><Appearance><Material diffuseColor="0.2 0.8 0.3" emissiveColor="0.05 0.3 0.1"/></Appearance><Box size="0.6 0.35 0.05"/></Shape>
+    </Transform>
+    <ROUTE fromNode="SignSeen" fromField="isActive" toNode="Flag" toField="set_visible"/>
+
+    <!-- 3. TransformSensor: the glass box lights while the rolling ball is inside it. -->
+    <TimeSensor DEF="Roll" cycleInterval="4" loop="true"/>
+    <PositionInterpolator DEF="Path" key="0 0.5 1" keyValue="-1.8 0.35 1.5 1.8 0.35 1.5 -1.8 0.35 1.5"/>
+    <Transform DEF="Ball" translation="-1.8 0.35 1.5">
+      <Shape><Appearance><Material diffuseColor="0.85 0.25 0.2" specularColor="0.6 0.6 0.6" shininess="0.6"/></Appearance><Sphere radius="0.3"/></Shape>
+    </Transform>
+    <ROUTE fromNode="Roll" fromField="fraction_changed" toNode="Path" toField="set_fraction"/>
+    <ROUTE fromNode="Path" fromField="value_changed" toNode="Ball" toField="set_translation"/>
+    <Transform translation="0 0.5 1.5">
+      <TransformSensor DEF="Gate" size="1.2 1 1.2"><Transform USE="Ball" containerField="targetObject"/></TransformSensor>
+      <Shape><Appearance><Material diffuseColor="0.6 0.8 0.9" transparency="0.75"/></Appearance><Box size="1.2 1 1.2"/></Shape>
+      <Transform DEF="GateLit" visible="false">
+        <Shape><Appearance><Material diffuseColor="0 0 0" emissiveColor="1 0.85 0.3" transparency="0.6"/></Appearance><Box size="1.25 1.05 1.25"/></Shape>
+      </Transform>
+    </Transform>
+    <ROUTE fromNode="Gate" fromField="isActive" toNode="GateLit" toField="set_visible"/>
+  </Scene>
+</X3D>

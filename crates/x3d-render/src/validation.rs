@@ -321,6 +321,12 @@ pub fn assert_clean(who: &str) {
         c.unexpected_errors,
         message_ids(&all).join(", ")
     );
+    let wgpu_errors = crate::gpu::uncaptured_errors();
+    assert!(
+        wgpu_errors == 0,
+        "{who}: {wgpu_errors} wgpu validation error(s) that no error scope caught: {}",
+        crate::gpu::last_uncaptured_errors().join(" | ")
+    );
 }
 
 #[cfg(test)]

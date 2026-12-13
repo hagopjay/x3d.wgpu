@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Immersive" version="4.0">
+  <head><meta name="description" content="Scope glyph for air tracks (scenes/27_dis_scope.x3d)"/></head>
+  <Scene>
+    <!-- The track: a filled glyph and a brighter outline. -->
+    <Shape>
+      <Appearance><UnlitMaterial emissiveColor="0.41 1 0.69" transparency="0.15"/></Appearance>
+      <IndexedFaceSet solid="false" coordIndex="0 1 2 3 -1"><Coordinate point="70 0 0 -40 0 38 -16 0 0 -40 0 -38"/></IndexedFaceSet>
+    </Shape>
+    <Shape>
+      <Appearance><UnlitMaterial emissiveColor="1 1 1"/><LineProperties linewidthScaleFactor="2"/></Appearance>
+      <IndexedLineSet coordIndex="0 1 2 3 0 -1"><Coordinate point="70 0 0 -40 0 38 -16 0 0 -40 0 -38"/></IndexedLineSet>
+    </Shape>
+    <!-- Its wake: bright at the tail, gone 420 m behind. -->
+    <Shape>
+      <Appearance><UnlitMaterial emissiveColor="1 1 1"/></Appearance>
+      <IndexedFaceSet solid="false" colorPerVertex="true" coordIndex="0 1 2 -1">
+        <Coordinate point="-20 -1 14 -20 -1 -14 -420 -1 0"/>
+        <ColorRGBA color="0.41 1 0.69 0.75 0.41 1 0.69 0.75 0.41 1 0.69 0"/>
+      </IndexedFaceSet>
+    </Shape>
+    <!-- A heading vector and a halo. -->
+    <Shape>
+      <Appearance><UnlitMaterial emissiveColor="0.41 1 0.69"/></Appearance>
+      <IndexedLineSet coordIndex="0 1 -1"><Coordinate point="70 0 0 230 0 0"/></IndexedLineSet>
+    </Shape>
+    <Transform rotation="1 0 0 -1.5707963">
+      <Shape>
+        <Appearance><UnlitMaterial emissiveColor="0.41 1 0.69" transparency="0.4"/></Appearance>
+        <Circle2D radius="95"/>
+      </Shape>
+    </Transform>
+  </Scene>
+</X3D>

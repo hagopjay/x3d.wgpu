@@ -44,6 +44,9 @@ enum Command {
         screenshot: Option<PathBuf>,
         #[arg(long)]
         exit_after: Option<u32>,
+        /// Start in truth mode (the live path tracer; X toggles it).
+        #[arg(long)]
+        truth: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -61,6 +64,19 @@ enum Command {
         /// Seconds after loading: TimeSensors and ROUTEs run up to this moment.
         #[arg(long, default_value_t = 0.0)]
         time: f64,
+        /// Truth mode: path trace this many samples per pixel instead of rasterizing (needs compute).
+        #[arg(long, default_value_t = 0)]
+        truth: u32,
+        /// Truth mode: run the à-trous denoiser over the result (for previews at a few samples per pixel).
+        #[arg(long)]
+        denoise: bool,
+        /// Truth mode: the longest path, in bounces.
+        #[arg(long, default_value_t = 8)]
+        bounces: u32,
+        /// Feed the scripted DIS exercise (what `dis-send` sends) into the scene's DIS nodes up to `--time`,
+        /// on a virtual clock: a reproducible still of a DIS scene without a network.
+        #[arg(long)]
+        exercise: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -94,6 +110,52 @@ enum Command {
         file: PathBuf,
         #[arg(long, default_value_t = 60)]
         frames: usize,
+        #[arg(long)]
+        viewpoint: Option<usize>,
+        #[arg(long, default_value_t = 0.0)]
+        time: f64,
+        /// Refill every PointSet with this many points of a made-up scan (times the GPU point-cloud path).
+        #[arg(long)]
+        points: Option<usize>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// A/B test renderer features: for each scene and feature, time the same orbit with the feature
+    /// off (A) and on (B) in alternating rounds, diff a still of each, and write a self-contained
+    /// HTML report (plus JSON samples and a Chrome trace if asked). `--list` names the features.
+    Abtest {
+        /// Scenes to test (one or more).
+        #[arg(required_unless_present = "list")]
+        files: Vec<PathBuf>,
+        /// Features to switch, comma-separated (default: all of `--list`).
+        #[arg(long, value_delimiter = ',')]
+        feature: Vec<String>,
+        /// Your own A side, e.g. "cull=off,msaa=1" (needs --b; replaces --feature).
+        #[arg(long, requires = "b")]
+        a: Option<String>,
+        /// Your own B side, e.g. "cull=gpu".
+        #[arg(long, requires = "a")]
+        b: Option<String>,
+        /// Frames per side, split over the rounds.
+        #[arg(long, default_value_t = 120)]
+        frames: usize,
+        /// Alternating rounds (A B, B A, …); each builds a fresh renderer.
+        #[arg(long, default_value_t = 4)]
+        rounds: usize,
+        #[arg(long, default_value = "abtest.html")]
+        report: PathBuf,
+        /// Also write every sample as JSON.
+        #[arg(long)]
+        json: Option<PathBuf>,
+        /// Also write a Chrome trace (Perfetto, chrome://tracing).
+        #[arg(long)]
+        trace: Option<PathBuf>,
+        /// Time only; skip the stills and their diff.
+        #[arg(long)]
+        no_images: bool,
+        /// List the built-in features and exit.
+        #[arg(long)]
+        list: bool,
         #[arg(long)]
         viewpoint: Option<usize>,
         #[arg(long, default_value_t = 0.0)]
@@ -189,6 +251,24 @@ enum Command {
         #[arg(long, value_enum, default_value_t = Profile::Auto)]
         profile: Profile,
     },
+    /// Send the scripted DIS exercise (31 invented tracks over all nine dead-reckoning algorithms) over UDP,
+    /// for `view` on a scene with a DISEntityManager, or any other DIS application.
+    DisSend {
+        /// Multicast group, broadcast address (ending .255) or host.
+        #[arg(long, default_value = "239.1.2.3")]
+        address: String,
+        #[arg(long, default_value_t = 3000)]
+        port: u16,
+        /// Stop after this many seconds (default: run until stopped).
+        #[arg(long)]
+        seconds: Option<f64>,
+        /// Send every track at this rate (Hz) instead of by the 1 m / 3° thresholds.
+        #[arg(long)]
+        rate: Option<f64>,
+        /// How many of the 31 tracks.
+        #[arg(long, default_value_t = 31)]
+        tracks: usize,
+    },
 }
 
 /// Options shared by `view` and `render`.
@@ -264,6 +344,21 @@ struct Common {
     /// Linear → display: srgb (the standard) or gamma22 (what X_ITE writes).
     #[arg(long, value_enum, default_value_t = Encode::Srgb)]
     encode: Encode,
+    /// Temporal anti-aliasing (renders in HDR; a still accumulates 16 jittered frames).
+    #[arg(long)]
+    taa: bool,
+    /// Ground-truth ambient occlusion strength, 0–1 (0 = off; renders in HDR).
+    #[arg(long, default_value_t = 0.0)]
+    ao: f32,
+    /// AO radius in scene units (0 = 4 % of the scene's size).
+    #[arg(long, default_value_t = 0.0)]
+    ao_radius: f32,
+    /// Order-independent transparency (weighted-blended) instead of sorting transparent shapes.
+    #[arg(long)]
+    oit: bool,
+    /// Draw every point of large PointSets (no thinning out where points crowd under a pixel).
+    #[arg(long)]
+    no_point_lod: bool,
 }
 
 impl Common {
@@ -286,6 +381,11 @@ impl Common {
             ibl: self.ibl,
             encode: self.encode,
             unsorted_splats: self.unsorted_splats,
+            taa: self.taa,
+            ao: self.ao,
+            ao_radius: self.ao_radius,
+            oit: self.oit,
+            point_lod: !self.no_point_lod,
         }
     }
     fn load_options(&self) -> LoadOptions {
@@ -316,7 +416,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         #[cfg(feature = "window")]
-        Command::View { file, shader, screenshot, exit_after, common } => {
+        Command::View { file, shader, screenshot, exit_after, truth, common } => {
             x3d_render::viewer::run(x3d_render::viewer::ViewerOptions {
                 scene: file,
                 shader,
@@ -328,6 +428,7 @@ fn main() -> Result<()> {
                 load: common.load_options(),
                 screenshot,
                 exit_after,
+                truth,
             })
         }
         Command::Conform { dir, receipt, backend } => {
@@ -354,15 +455,94 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Bench { file, frames, viewpoint, time, common } => {
+        Command::Abtest {
+            files,
+            feature,
+            a,
+            b,
+            frames,
+            rounds,
+            report,
+            json,
+            trace,
+            no_images,
+            list,
+            viewpoint,
+            time,
+            common,
+        } => {
+            use x3d_render::abtest;
+            if list {
+                for (name, about, a, b) in abtest::PRESETS {
+                    println!("{name:<9} {about}\n          A: {a}   B: {b}");
+                }
+                return Ok(());
+            }
+            let base = Shot {
+                size: (common.size.0, common.size.1),
+                msaa: common.msaa,
+                settings: common.settings(),
+                viewpoint,
+            };
+            let features: Vec<abtest::Feature> = match (&a, &b) {
+                (Some(a), Some(b)) => vec![abtest::custom(&base, a, b).map_err(anyhow::Error::msg)?],
+                _ if feature.is_empty() => abtest::PRESETS
+                    .iter()
+                    .map(|p| abtest::preset(p.0, &base))
+                    .collect::<Result<_, _>>()
+                    .map_err(anyhow::Error::msg)?,
+                _ => feature
+                    .iter()
+                    .map(|f| abtest::preset(f, &base))
+                    .collect::<Result<_, _>>()
+                    .map_err(anyhow::Error::msg)?,
+            };
+            let gpu = Gpu::headless_with(common.backend, common.profile)?;
+            let mut out = abtest::AbReport::new(&gpu, base.size, frames, rounds);
+            for file in &files {
+                let mut scene = x3d_scene::load_with(file, &common.load_options())
+                    .with_context(|| format!("loading {}", file.display()))?;
+                scene.advance(0.0);
+                if let Some(i) = viewpoint {
+                    check_viewpoint(&scene, i)?;
+                    scene.bind_viewpoint(i);
+                    scene.advance(0.0);
+                }
+                scene.advance_to(time);
+                let name =
+                    file.file_stem().map_or_else(|| file.display().to_string(), |s| s.to_string_lossy().into_owned());
+                for f in &features {
+                    eprintln!("{name}: {} ({} against {})", f.name, f.a.label, f.b.label);
+                    out.cases.push(abtest::run_case(&gpu, &scene, &name, f, frames, rounds, !no_images)?);
+                }
+            }
+            print!("{out}");
+            std::fs::write(&report, abtest::html(&out)).with_context(|| format!("writing {}", report.display()))?;
+            println!("report: {}", report.display());
+            if let Some(path) = json {
+                std::fs::write(&path, serde_json::to_string_pretty(&abtest::json(&out))?)?;
+                println!("samples: {}", path.display());
+            }
+            if let Some(path) = trace {
+                std::fs::write(&path, serde_json::to_string(&abtest::trace(&out))?)?;
+                println!("trace: {} (open in https://ui.perfetto.dev)", path.display());
+            }
+            Ok(())
+        }
+        Command::Bench { file, frames, viewpoint, time, points, common } => {
             let mut scene = x3d_scene::load_with(&file, &common.load_options())
                 .with_context(|| format!("loading {}", file.display()))?;
+            if let Some(n) = points {
+                let clouds = x3d_render::bench::densify_points(&mut scene, n);
+                println!("{clouds} PointSet(s) refilled with {n} points each");
+            }
             scene.advance(0.0);
             if let Some(i) = viewpoint {
+                check_viewpoint(&scene, i)?;
                 scene.bind_viewpoint(i);
                 scene.advance(0.0);
             }
-            scene.advance(time);
+            scene.advance_to(time);
             let gpu = Gpu::headless_with(common.backend, common.profile)?;
             let shot = Shot {
                 size: (common.size.0, common.size.1),
@@ -386,13 +566,11 @@ fn main() -> Result<()> {
                 .with_context(|| format!("loading {}", file.display()))?;
             scene.advance(0.0);
             if let Some(i) = viewpoint {
-                if i >= scene.viewpoints.len() {
-                    bail!("viewpoint {i} doesn't exist; the scene has {}", scene.viewpoints.len());
-                }
+                check_viewpoint(&scene, i)?;
                 scene.bind_viewpoint(i);
                 scene.advance(0.0);
             }
-            scene.advance(time);
+            scene.advance_to(time);
             let gpu = Gpu::headless_with(common.backend, common.profile)?;
             let mut r = x3d_render::Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
             r.set_scene(&scene);
@@ -442,25 +620,46 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Render { file, output, viewpoint, sheet, time, common } => {
+        Command::Render { file, output, viewpoint, sheet, time, truth, denoise, bounces, exercise, common } => {
             let t0 = Instant::now();
             let mut scene = x3d_scene::load_with(&file, &common.load_options())
                 .with_context(|| format!("loading {}", file.display()))?;
-            // Like a browser's first frame: animations show their state at `time`.
-            scene.advance(0.0); // load: the first Viewpoint is bound, intros start
+            // Like a browser's first frame: animations show their state at `time`. The camera stands where the
+            // shot is taken from the start, so ProximitySensors and VisibilitySensors see it.
+            if let Some(i) = viewpoint {
+                check_viewpoint(&scene, i)?;
+            }
+            let aspect = common.size.0 as f32 / common.size.1.max(1) as f32;
+            scene.set_view(
+                x3d_render::headless::camera_for(&scene, viewpoint).viewer(aspect),
+                common.size.0,
+                common.size.1,
+            );
+            let mut scripts = x3d_render::scripts::Scripts::new(&scene, file.parent());
+            scripts.advance(&mut scene, 0.0); // load: the first Viewpoint is bound, intros start
             if let Some(i) = viewpoint {
                 scene.bind_viewpoint(i);
-                scene.advance(0.0);
+                scripts.advance(&mut scene, 0.0);
             }
-            scene.advance(time);
+            if exercise {
+                let mut sender = x3d_scene::dis::exercise::Sender::new(x3d_scene::dis::exercise::Exercise::standard());
+                x3d_scene::dis::exercise::play(&mut scene, &mut sender, time, 0.05, |s, t| {
+                    scripts.advance_to(s, t);
+                });
+            } else {
+                scripts.advance_to(&mut scene, time);
+            }
+            for line in scripts.log() {
+                eprintln!("{line}");
+            }
+            // Rigid bodies: simulate from load to `time` in fixed steps (reproducible).
+            x3d_physics::Physics::new(&scene).step_to(&mut scene, time);
             let t_load = t0.elapsed();
             if !scene.report.is_lossless() {
                 eprint!("{}", scene.report);
             }
             if let Some(i) = viewpoint {
-                if i >= scene.viewpoints.len() {
-                    bail!("viewpoint {i} doesn't exist; the scene has {}", scene.viewpoints.len());
-                }
+                check_viewpoint(&scene, i)?;
             }
             let gpu = Gpu::headless_with(common.backend, common.profile)?;
             let shot = Shot {
@@ -470,7 +669,21 @@ fn main() -> Result<()> {
                 viewpoint,
             };
             let t1 = Instant::now();
-            let image = if sheet {
+            let image = if truth > 0 {
+                if !gpu.budget.gpu_cull {
+                    bail!("truth mode needs compute shaders, which {} does not offer", gpu.describe());
+                }
+                let camera = x3d_render::headless::camera_for(&scene, viewpoint);
+                let options = x3d_render::pathtrace::TruthOptions {
+                    spp: truth,
+                    exposure: shot.settings.exposure,
+                    headlight: shot.settings.headlight.unwrap_or(scene.headlight),
+                    tone_map: shot.settings.tone_map,
+                    denoise,
+                    bounces,
+                };
+                x3d_render::pathtrace::render(&gpu, &scene, &camera, shot.size, &options)?
+            } else if sheet {
                 x3d_render::render_sheet(&gpu, &scene, &shot)?
             } else {
                 x3d_render::render_scene(&gpu, &scene, &shot)?
@@ -602,6 +815,12 @@ fn main() -> Result<()> {
             for (i, vp) in scene.viewpoints.iter().enumerate() {
                 println!("viewpoint {i}: {:?} at {:.2}", vp.description, vp.position);
             }
+            if let Some(r) = x3d_scene::sound::Room::of(&scene) {
+                println!(
+                    "acoustic room: RT60 {:.2} s, reverb level {:.2} ({:.0} m³, {:.0} m² of AcousticProperties surfaces)",
+                    r.rt60, r.wet, r.volume, r.area
+                );
+            }
             if shapes {
                 for d in &scene.draws {
                     let m = &d.material;
@@ -687,6 +906,9 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::DisSend { address, port, seconds, rate, tracks } => {
+            x3d_render::disnet::send_exercise(&address, port, seconds, rate, tracks)
+        }
         Command::Adapters { backend, budget, profile } => {
             let adapters = x3d_render::gpu::list_adapters(backend);
             if adapters.is_empty() {
@@ -705,6 +927,20 @@ fn main() -> Result<()> {
 }
 
 /// `Door@588.2` → a click on `Door` 0.5882 s after loading.
+/// `--viewpoint N` names a Viewpoint the scene has. A wrong number used to fall back to framing
+/// the whole scene, which in CI gives a plausible but wrong picture.
+fn check_viewpoint(scene: &x3d_scene::Scene, i: usize) -> Result<()> {
+    if i < scene.viewpoints.len() {
+        return Ok(());
+    }
+    let list: Vec<String> =
+        scene.viewpoints.iter().enumerate().map(|(k, vp)| format!("  {k}: {}", vp.description)).collect();
+    if list.is_empty() {
+        bail!("viewpoint {i} doesn't exist: the scene has no Viewpoint (leave --viewpoint out to frame it)");
+    }
+    bail!("viewpoint {i} doesn't exist; the scene has {}:\n{}", list.len(), list.join("\n"))
+}
+
 fn parse_click(spec: &str) -> Result<x3d_scene::probe::Click> {
     let (group, ms) = spec.rsplit_once('@').context("a click is DEF@MS, e.g. Button@500")?;
     let ms: f64 = ms.trim().parse().with_context(|| format!("`{ms}` is not a time in ms"))?;

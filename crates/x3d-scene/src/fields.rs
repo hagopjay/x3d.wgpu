@@ -42,16 +42,48 @@ pub fn tokens(s: &str) -> impl Iterator<Item = &str> + '_ {
     s.split(|c: char| c.is_ascii_whitespace() || c == ',').filter(|t| !t.is_empty())
 }
 
+/// One SFFloat token. Rust's `parse` also takes `NaN`, `inf` and `infinity`, and rounds
+/// `1e39` to infinity; none of those is an X3D number (19776-1 5.3.4: "IEEE single-precision
+/// floating point", written in decimal), and one NaN in a translation poisons every world
+/// matrix and bounding box below it, so they are refused here, where every field is read.
+pub fn float(t: &str) -> Result<f32, FieldError> {
+    t.parse::<f32>().ok().filter(|x| x.is_finite()).ok_or_else(|| FieldError::BadNumber(t.to_owned()))
+}
+
+/// One SFDouble / SFTime token, finite as [`float`] is.
+pub fn double(t: &str) -> Result<f64, FieldError> {
+    t.parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| FieldError::BadNumber(t.to_owned()))
+}
+
+/// One SFInt32 token: decimal, or hexadecimal with `0x` / `0X` (19776-1 5.3.6, as SFImage
+/// pixels are usually written). A hex value above `0x7FFFFFFF` keeps its 32 bits, as in C:
+/// `0xFFFFFFFF` is −1.
+pub fn int(t: &str) -> Result<i32, FieldError> {
+    let bad = || FieldError::BadNumber(t.to_owned());
+    let (neg, body) = match t.strip_prefix('-') {
+        Some(b) => (true, b),
+        None => (false, t.strip_prefix('+').unwrap_or(t)),
+    };
+    match body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        Some(hex) if !hex.starts_with(['+', '-']) => {
+            let v = u32::from_str_radix(hex, 16).map_err(|_| bad())? as i32;
+            Ok(if neg { v.wrapping_neg() } else { v })
+        }
+        Some(_) => Err(bad()),
+        None => t.parse::<i32>().map_err(|_| bad()),
+    }
+}
+
 /// Parse every token as `f32`.
 pub fn floats(s: &str) -> impl Iterator<Item = Result<f32, FieldError>> + '_ {
-    tokens(s).map(|t| t.parse::<f32>().map_err(|_| FieldError::BadNumber(t.to_owned())))
+    tokens(s).map(float)
 }
 
 /// Parse every token as `i32` (for index lists like `coordIndex`).
 pub fn ints(s: &str) -> Result<Vec<i32>, FieldError> {
     // 🦀 Collecting an iterator of `Result<T, E>` into `Result<Vec<T>, E>`
     // stops at the first error. One of the most useful tricks in Rust.
-    tokens(s).map(|t| t.parse::<i32>().map_err(|_| FieldError::BadNumber(t.to_owned()))).collect()
+    tokens(s).map(int).collect()
 }
 
 /// Exactly `N` floats, e.g. an SFVec3f.
@@ -91,11 +123,37 @@ pub fn grouped<const N: usize>(s: &str) -> Result<Vec<[f32; N]>, FieldError> {
 /// works automatically. That is the power of traits + generics.
 pub trait FieldValue: Sized {
     fn parse_field(s: &str) -> Result<Self, FieldError>;
+    /// The value of an SFFloat or MFFloat field that holds angles, written in a file whose
+    /// `UNIT category='angle'` multiplies by `k` to reach radians. Other types are unchanged
+    /// (SFRotation converts while it parses, see [`angle_unit`]).
+    #[doc(hidden)]
+    fn in_angle_unit(self, _k: f32) -> Self {
+        self
+    }
+}
+
+thread_local! {
+    static ANGLE_UNIT: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
+}
+
+/// The factor from the angle unit of the file being read to radians (19775-1 4.3.6 and the
+/// UNIT statement): every SFRotation and MFRotation angle parsed on this thread is multiplied
+/// by it. 1 unless a loader set it; `set_angle_unit` returns the previous value to restore.
+pub fn angle_unit() -> f64 {
+    ANGLE_UNIT.get()
+}
+
+#[doc(hidden)]
+pub fn set_angle_unit(k: f64) -> f64 {
+    ANGLE_UNIT.replace(k)
 }
 
 impl FieldValue for f32 {
     fn parse_field(s: &str) -> Result<Self, FieldError> {
         fixed::<1>(s).map(|[x]| x) // 🦀 destructure a 1-element array
+    }
+    fn in_angle_unit(self, k: f32) -> Self {
+        self * k
     }
 }
 
@@ -147,7 +205,7 @@ impl FieldValue for Vec4 {
 impl FieldValue for Quat {
     fn parse_field(s: &str) -> Result<Self, FieldError> {
         let [x, y, z, angle] = fixed_f64::<4>(s)?;
-        Ok(rotation_f64(glam::DVec3::new(x, y, z), angle))
+        Ok(rotation_f64(glam::DVec3::new(x, y, z), angle * angle_unit()))
     }
 }
 
@@ -163,7 +221,7 @@ pub fn rotation_f64(axis: glam::DVec3, angle: f64) -> Quat {
 }
 
 fn doubles(s: &str) -> Result<Vec<f64>, FieldError> {
-    tokens(s).map(|t| t.parse::<f64>().map_err(|_| FieldError::BadNumber(t.to_owned()))).collect()
+    tokens(s).map(double).collect()
 }
 
 /// [`fixed`] in f64.
@@ -174,6 +232,9 @@ pub fn fixed_f64<const N: usize>(s: &str) -> Result<[f64; N], FieldError> {
 impl FieldValue for Vec<f32> {
     fn parse_field(s: &str) -> Result<Self, FieldError> {
         floats(s).collect()
+    }
+    fn in_angle_unit(self, k: f32) -> Self {
+        self.into_iter().map(|x| x * k).collect()
     }
 }
 
@@ -203,7 +264,34 @@ impl FieldValue for Vec<Vec4> {
 
 impl FieldValue for f64 {
     fn parse_field(s: &str) -> Result<Self, FieldError> {
-        s.trim().parse().map_err(|_| FieldError::BadNumber(s.trim().to_owned()))
+        <[f64; 1]>::try_from(doubles(s)?)
+            .map(|[x]| x)
+            .map_err(|v| FieldError::WrongCount { expected: 1, found: v.len() })
+    }
+}
+
+/// SFVec3d: geospatial coordinates stay in f64.
+impl FieldValue for glam::DVec3 {
+    fn parse_field(s: &str) -> Result<Self, FieldError> {
+        fixed_f64::<3>(s).map(glam::DVec3::from)
+    }
+}
+
+/// MFVec3d.
+impl FieldValue for Vec<glam::DVec3> {
+    fn parse_field(s: &str) -> Result<Self, FieldError> {
+        let v = doubles(s)?;
+        if v.len() % 3 != 0 {
+            return Err(FieldError::NotAMultiple { group: 3, found: v.len() });
+        }
+        Ok(v.chunks_exact(3).map(|r| glam::DVec3::new(r[0], r[1], r[2])).collect())
+    }
+}
+
+/// MFDouble.
+impl FieldValue for Vec<f64> {
+    fn parse_field(s: &str) -> Result<Self, FieldError> {
+        doubles(s)
     }
 }
 
@@ -214,7 +302,8 @@ impl FieldValue for Vec<Quat> {
         if v.len() % 4 != 0 {
             return Err(FieldError::NotAMultiple { group: 4, found: v.len() });
         }
-        Ok(v.chunks_exact(4).map(|r| rotation_f64(glam::DVec3::new(r[0], r[1], r[2]), r[3])).collect())
+        let k = angle_unit();
+        Ok(v.chunks_exact(4).map(|r| rotation_f64(glam::DVec3::new(r[0], r[1], r[2]), r[3] * k)).collect())
     }
 }
 
@@ -226,17 +315,37 @@ impl FieldValue for Vec<bool> {
 }
 
 /// MFString: `'"EXAMINE" "ANY"'` → `["EXAMINE", "ANY"]`.
-/// Good enough for the fields we read; escaped quotes are not handled.
+///
+/// Each string is in double quotes; inside one, `\"` is a quote and `\\` a backslash
+/// (19776-1 5.3.14, SFString). A backslash before anything else is kept as it is, so a
+/// Windows path written with single backslashes survives. Text between strings is
+/// ignored, and an unclosed string runs to the end. A value with no quote at all is one
+/// string, as many exporters write `url='file.png'`.
 impl FieldValue for Vec<String> {
     fn parse_field(s: &str) -> Result<Self, FieldError> {
         if !s.contains('"') {
             return Ok(vec![s.trim().to_owned()]);
         }
-        Ok(s.split('"')
-            .skip(1)
-            .step_by(2) // every second piece is inside quotes
-            .map(str::to_owned)
-            .collect())
+        let mut out = Vec::new();
+        let mut chars = s.chars();
+        while chars.by_ref().any(|c| c == '"') {
+            let mut item = String::new();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => break,
+                    '\\' => match chars.clone().next() {
+                        Some(e @ ('"' | '\\')) => {
+                            item.push(e);
+                            chars.next();
+                        }
+                        _ => item.push('\\'),
+                    },
+                    c => item.push(c),
+                }
+            }
+            out.push(item);
+        }
+        Ok(out)
     }
 }
 
@@ -290,6 +399,47 @@ mod tests {
     #[test]
     fn scientific_notation() {
         assert_eq!(f32::parse_field("1e-3").unwrap(), 0.001);
+        assert_eq!(f32::parse_field("+.5E+1").unwrap(), 5.0);
+    }
+
+    #[test]
+    fn non_finite_numbers_are_refused() {
+        for bad in ["NaN", "nan", "inf", "-inf", "infinity", "1e39", "-1e39"] {
+            assert!(f32::parse_field(bad).is_err(), "{bad}");
+            assert!(Vec3::parse_field(&format!("0 {bad} 0")).is_err(), "{bad}");
+        }
+        assert!(Quat::parse_field("0 1 0 NaN").is_err());
+        assert!(Vec::<Quat>::parse_field("0 1 0 0 0 1 0 inf").is_err());
+        assert!(f64::parse_field("inf").is_err() && f64::parse_field("1e309").is_err());
+        assert_eq!(f64::parse_field(" 1e300 ").unwrap(), 1e300, "large but finite doubles are fine");
+        assert!(f64::parse_field("1 2").is_err(), "an SFTime is one number");
+        assert_eq!(f32::parse_field("3.4e38").unwrap(), 3.4e38);
+    }
+
+    #[test]
+    fn sfint32_takes_hex() {
+        assert_eq!(i32::parse_field("0x10").unwrap(), 16);
+        assert_eq!(i32::parse_field("0XfF").unwrap(), 255);
+        assert_eq!(i32::parse_field("-0x10").unwrap(), -16);
+        assert_eq!(i32::parse_field("0xFFFFFFFF").unwrap(), -1, "32 bits kept, as SFImage pixels are");
+        assert_eq!(ints("1, -1 +2 0x7FFFFFFF").unwrap(), [1, -1, 2, i32::MAX]);
+        for bad in ["0x", "0x-1", "0x+1", "0x100000000", "1.5", "0b1", "--1"] {
+            assert!(i32::parse_field(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mfstring_escapes() {
+        let v: Vec<String> = FieldValue::parse_field(r#""say \"hi\"" "back\\slash" "C:\models\a.png""#).unwrap();
+        assert_eq!(v, [r#"say "hi""#, r"back\slash", r"C:\models\a.png"]);
+        let v: Vec<String> = FieldValue::parse_field(r#""" "a""#).unwrap();
+        assert_eq!(v, ["", "a"], "an empty string is a string");
+        let v: Vec<String> = FieldValue::parse_field(r#""open"#).unwrap();
+        assert_eq!(v, ["open"]);
+        let v: Vec<String> = FieldValue::parse_field("plain.png").unwrap();
+        assert_eq!(v, ["plain.png"]);
+        let v: Vec<String> = FieldValue::parse_field(r#""ecmascript: x = \"a,b\";""#).unwrap();
+        assert_eq!(v, [r#"ecmascript: x = "a,b";"#]);
     }
 }
 

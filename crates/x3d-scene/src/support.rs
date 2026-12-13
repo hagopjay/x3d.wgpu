@@ -31,6 +31,13 @@ impl Support {
 }
 
 const DRAWN: &[&str] = &[
+    "MovieTexture",
+    "TextureProjector",
+    "TextureProjectorParallel",
+    "GeneratedCubeMapTexture",
+    "RenderedTexture",
+    "Text",
+    "FontStyle",
     "Transform",
     "Group",
     "StaticGroup",
@@ -69,6 +76,7 @@ const DRAWN: &[&str] = &[
     "PixelTexture",
     "TextureCoordinate",
     "TextureCoordinate3D",
+    "TextureCoordinate4D",
     "TextureTransform",
     "TextureTransform3D",
     "TextureTransformMatrix3D",
@@ -81,18 +89,51 @@ const DRAWN: &[&str] = &[
     "SpotLight",
     "EnvironmentLight",
     "ComposedCubeMapTexture",
+    "ImageCubeMapTexture",
+    "MultiTexture",
+    "ClipPlane",
+    "Billboard",
+    "LayerSet",
+    "Layer",
+    "LayoutLayer",
+    "LayoutGroup",
+    "Layout",
+    "Viewport",
+    "ScreenFontStyle",
+    "ViewpointGroup",
+    "LoadSensor",
     "Viewpoint",
+    "OrthoViewpoint",
     "NavigationInfo",
     "Background",
     "Fog",
+    "LocalFog",
+    "FogCoordinate",
     "TimeSensor",
     "ScalarInterpolator",
     "PositionInterpolator",
     "PositionInterpolator2D",
     "ColorInterpolator",
     "OrientationInterpolator",
+    "CoordinateInterpolator",
+    "CoordinateInterpolator2D",
+    "NormalInterpolator",
     "IntegerSequencer",
     "BooleanSequencer",
+    "SplinePositionInterpolator",
+    "SplinePositionInterpolator2D",
+    "SplineScalarInterpolator",
+    "SquadOrientationInterpolator",
+    "EaseInEaseOut",
+    "Arc2D",
+    "ArcClose2D",
+    "Circle2D",
+    "Disk2D",
+    "Polyline2D",
+    "Polypoint2D",
+    "Rectangle2D",
+    "TriangleSet2D",
+    "TextureBackground",
     "BooleanFilter",
     "BooleanToggle",
     "TimeTrigger",
@@ -103,46 +144,91 @@ const DRAWN: &[&str] = &[
     "PointEmitter",
     "ConeEmitter",
     "ExplosionEmitter",
+    "PolylineEmitter",
+    "SurfaceEmitter",
+    "VolumeEmitter",
     "ForcePhysicsModel",
     "WindPhysicsModel",
     "BoundedPhysicsModel",
     "ComposedShader",
     "ShaderPart",
+    "ProgramShader",
+    "ShaderProgram",
+    "PackagedShader",
     "ROUTE",
+    // Expanded into its body before loading (proto.rs).
+    "ProtoInstance",
+    // Read as f32 points, like Coordinate (GeoCoordinate keeps f64 for the geospatial nodes).
+    "CoordinateDouble",
+    "TextureProperties",
+    // X3D 4.1.
+    "FontLibrary",
+    "InlineGeometry",
+    "ScreenGroup",
+    "FillProperties",
+    "FloatVertexAttribute",
+    "Matrix3VertexAttribute",
+    "Matrix4VertexAttribute",
+    // Made exact: back faces lit with the back fields; every generator mode on the GPU; every coordinate set
+    // and transform per MultiTexture stage; per-vertex tangents for normal maps; traced first reflections.
+    "TwoSidedMaterial",
+    "TextureCoordinateGenerator",
+    "MultiTextureCoordinate",
+    "MultiTextureTransform",
+    "Tangent",
+    "AcousticProperties",
 ];
 
-const APPROXIMATED: &[&str] =
-    &["Billboard", "OrthoViewpoint", "MultiTextureCoordinate", "TextureCoordinateGenerator", "TwoSidedMaterial"];
+/// Nothing is approximated whatever the scene says. (Some fields still are, and the report names them.)
+const APPROXIMATED: &[&str] = &[];
 
 const SILENT: &[&str] =
     &["WorldInfo", "ProtoDeclare", "ExternProtoDeclare", "IMPORT", "EXPORT", "IS", "connect", "field", "fieldValue"];
 
 /// Conditional: BooleanToggle and PositionInterpolator2D need a ROUTE;
-/// TouchSensor needs a ROUTE and a click (`x3d-view behaviour --click`);
-/// ComposedCubeMapTexture is read only by an EnvironmentLight; and these three
-/// are approximated only in some cases, so the report says so only then:
-/// MultiTextureCoordinate (when there is a second set), TextureCoordinateGenerator
-/// (when the mode is not COORD), TwoSidedMaterial (when the back colours differ).
+/// the pointing-device sensors (Touch, Plane, Cylinder, Sphere), the environmental sensors
+/// (Proximity, Visibility, Transform) and the keyboard sensors (Key, String) need a ROUTE from them;
+/// a Script runs when its code is ECMAScript (feature `ecmascript`), Wasm or WGSL and a host runs it.
 const CONDITIONAL: &[&str] = &[
     "BooleanToggle",
     "TouchSensor",
+    "PlaneSensor",
+    "CylinderSensor",
+    "SphereSensor",
+    "ProximitySensor",
+    "VisibilitySensor",
+    "TransformSensor",
+    "KeySensor",
+    "StringSensor",
+    "Script",
     "PositionInterpolator2D",
-    "ComposedCubeMapTexture",
-    "MultiTextureCoordinate",
-    "TextureCoordinateGenerator",
-    "TwoSidedMaterial",
 ];
 
 pub fn static_support(name: &str) -> Support {
-    if CONDITIONAL.contains(&name) {
+    if CONDITIONAL.contains(&name)
+        || crate::picking::PICK_SENSORS.contains(&name)
+        || matches!(name, "GeoTouchSensor" | "GeoProximitySensor")
+        || crate::dis::DIS_NODES.contains(&name) && name != "EspduTransform"
+    {
         Support::Conditional
     } else if DRAWN.contains(&name)
+        || crate::follow::FOLLOWERS.contains(&name)
+        || crate::nurbs::NURBS_NODES.contains(&name)
+        || crate::hanim::HANIM_NODES.contains(&name)
+        || crate::geo::GEO_NODES.contains(&name) && !matches!(name, "GeoMetadata" | "GeoOrigin")
+        || crate::volume::VOLUME_NODES.contains(&name)
+        || crate::texture3d::TEXTURE3D_NODES.contains(&name)
+        || name == "PickableGroup"
+        || name == "EspduTransform"
+        || crate::sound::is_sound_node(name)
+        || crate::physics::PHYSICS_NODES.contains(&name)
         || name.starts_with("CAD") && matches!(name, "CADAssembly" | "CADLayer" | "CADPart" | "CADFace")
     {
         Support::Drawn
     } else if APPROXIMATED.contains(&name) {
         Support::Approximated
-    } else if SILENT.contains(&name) {
+    } else if SILENT.contains(&name) || name.starts_with("Metadata") || matches!(name, "GeoMetadata" | "GeoOrigin") {
+        // Metadata carries data, no picture (some of it is read: S8 `sync`, glTF material extensions).
         Support::Silent
     } else {
         Support::Skipped
@@ -156,9 +242,28 @@ mod tests {
     #[test]
     fn classes() {
         assert_eq!(static_support("Box"), Support::Drawn);
-        assert_eq!(static_support("Billboard"), Support::Approximated);
+        assert_eq!(static_support("Billboard"), Support::Drawn);
         assert_eq!(static_support("WorldInfo"), Support::Silent);
-        assert_eq!(static_support("Text"), Support::Skipped);
+        assert_eq!(static_support("Text"), Support::Drawn);
+        assert_eq!(static_support("ScreenFontStyle"), Support::Drawn);
+        assert_eq!(static_support("Inline3D"), Support::Skipped);
         assert_eq!(static_support("CADPart"), Support::Drawn);
+        assert_eq!(static_support("PositionDamper"), Support::Drawn);
+        assert_eq!(static_support("CoordinateChaser"), Support::Drawn);
+        for handled in ["ProtoInstance", "CoordinateDouble", "TextureProperties"] {
+            assert_eq!(static_support(handled), Support::Drawn, "{handled}");
+        }
+        for exact in [
+            "TwoSidedMaterial",
+            "TextureCoordinateGenerator",
+            "MultiTextureCoordinate",
+            "MultiTextureTransform",
+            "Tangent",
+            "AcousticProperties",
+        ] {
+            assert_eq!(static_support(exact), Support::Drawn, "{exact}");
+        }
+        assert_eq!(static_support("EspduTransform"), Support::Drawn);
+        assert_eq!(static_support("SignalPdu"), Support::Conditional);
     }
 }

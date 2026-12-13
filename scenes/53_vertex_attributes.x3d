@@ -1,0 +1,101 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<X3D profile='Full' version='4.0'>
+<head>
+  <component name='Shaders' level='1'/>
+  <meta name='title' content='53_vertex_attributes.x3d'/>
+  <meta name='description' content='Per-vertex shader inputs from FloatVertexAttribute, Matrix3VertexAttribute and Matrix4VertexAttribute. Left: an ElevationGrid whose GLSL shader colours it by a one-component heat attribute (cold blue to hot yellow over the bump). Middle: a ribbon whose points each carry a mat3 turning about Y; the GLSL shader colours each by where its turned Z axis points. Right: a WGSL shader reads a three-component tint and a Matrix4VertexAttribute as four column inputs (bend_0 to bend_3) and moves each point by its own matrix, bowing the strip. The data was made by a script.'/>
+</head>
+<Scene>
+  <Viewpoint position='0 0.2 5.5' description='Attributes'/>
+  <Background skyColor='0.1 0.11 0.14'/>
+  <Transform translation='-2.3 -0.3 0' rotation='1 0 0 0.6' scale='1.8 1.8 1.8'>
+    <Transform translation='-0.5 0 -0.5'>
+      <Shape>
+        <Appearance>
+          <ComposedShader language='GLSL'>
+            <ShaderPart type='VERTEX'><![CDATA[#version 300 es
+precision highp float;
+uniform mat4 x3d_ProjectionMatrix;
+uniform mat4 x3d_ModelViewMatrix;
+in vec4 x3d_Vertex;
+in float heat;
+out float vHeat;
+void main() {
+  vHeat = heat;
+  gl_Position = x3d_ProjectionMatrix * x3d_ModelViewMatrix * x3d_Vertex;
+}]]></ShaderPart>
+            <ShaderPart type='FRAGMENT'><![CDATA[#version 300 es
+precision highp float;
+in float vHeat;
+out vec4 color;
+void main() {
+  vec3 cold = vec3(0.1, 0.2, 0.6), warm = vec3(0.95, 0.45, 0.1), hot = vec3(1.0, 0.95, 0.6);
+  vec3 c = vHeat < 0.5 ? mix(cold, warm, vHeat * 2.0) : mix(warm, hot, vHeat * 2.0 - 1.0);
+  color = vec4(c, 1.0);
+}]]></ShaderPart>
+          </ComposedShader>
+        </Appearance>
+        <ElevationGrid xDimension='9' zDimension='9' xSpacing='0.125' zSpacing='0.125' height='0.004579 0.01098 0.02052 0.02986 0.03383 0.02986 0.02052 0.01098 0.004579 0.01098 0.02635 0.04923 0.07163 0.08116 0.07163 0.04923 0.02635 0.01098 0.02052 0.04923 0.09197 0.1338 0.1516 0.1338 0.09197 0.04923 0.02052 0.02986 0.07163 0.1338 0.1947 0.2206 0.1947 0.1338 0.07163 0.02986 0.03383 0.08116 0.1516 0.2206 0.25 0.2206 0.1516 0.08116 0.03383 0.02986 0.07163 0.1338 0.1947 0.2206 0.1947 0.1338 0.07163 0.02986 0.02052 0.04923 0.09197 0.1338 0.1516 0.1338 0.09197 0.04923 0.02052 0.01098 0.02635 0.04923 0.07163 0.08116 0.07163 0.04923 0.02635 0.01098 0.004579 0.01098 0.02052 0.02986 0.03383 0.02986 0.02052 0.01098 0.004579' solid='false'>
+          <FloatVertexAttribute name='heat' numComponents='1' value='0.01832 0.04394 0.08208 0.1194 0.1353 0.1194 0.08208 0.04394 0.01832 0.04394 0.1054 0.1969 0.2865 0.3247 0.2865 0.1969 0.1054 0.04394 0.08208 0.1969 0.3679 0.5353 0.6065 0.5353 0.3679 0.1969 0.08208 0.1194 0.2865 0.5353 0.7788 0.8825 0.7788 0.5353 0.2865 0.1194 0.1353 0.3247 0.6065 0.8825 1 0.8825 0.6065 0.3247 0.1353 0.1194 0.2865 0.5353 0.7788 0.8825 0.7788 0.5353 0.2865 0.1194 0.08208 0.1969 0.3679 0.5353 0.6065 0.5353 0.3679 0.1969 0.08208 0.04394 0.1054 0.1969 0.2865 0.3247 0.2865 0.1969 0.1054 0.04394 0.01832 0.04394 0.08208 0.1194 0.1353 0.1194 0.08208 0.04394 0.01832'/>
+        </ElevationGrid>
+      </Shape>
+    </Transform>
+  </Transform>
+  <Transform translation='0 0 0' scale='0.8 0.8 0.8'>
+    <Shape>
+      <Appearance>
+        <ComposedShader language='GLSL'>
+          <ShaderPart type='VERTEX'><![CDATA[#version 300 es
+precision highp float;
+uniform mat4 x3d_ProjectionMatrix;
+uniform mat4 x3d_ModelViewMatrix;
+in vec4 x3d_Vertex;
+in mat3 frame;
+out vec3 vFacing;
+void main() {
+  vFacing = frame * vec3(0.0, 0.0, 1.0);
+  gl_Position = x3d_ProjectionMatrix * x3d_ModelViewMatrix * x3d_Vertex;
+}]]></ShaderPart>
+          <ShaderPart type='FRAGMENT'><![CDATA[#version 300 es
+precision highp float;
+in vec3 vFacing;
+out vec4 color;
+void main() {
+  color = vec4(0.5 + 0.5 * vFacing.x, 0.35, 0.5 + 0.5 * vFacing.z, 1.0);
+}]]></ShaderPart>
+        </ComposedShader>
+      </Appearance>
+      <IndexedFaceSet coordIndex='0 2 3 1 -1 2 4 5 3 -1 4 6 7 5 -1 6 8 9 7 -1 8 10 11 9 -1 10 12 13 11 -1 12 14 15 13 -1 14 16 17 15 -1 16 18 19 17 -1 18 20 21 19 -1 20 22 23 21 -1 22 24 25 23 -1' solid='false'>
+        <Coordinate point='-1 -0.8 0 -1 0.8 0 -0.8333 -0.8 0 -0.8333 0.8 0 -0.6667 -0.8 0 -0.6667 0.8 0 -0.5 -0.8 0 -0.5 0.8 0 -0.3333 -0.8 0 -0.3333 0.8 0 -0.1667 -0.8 0 -0.1667 0.8 0 0 -0.8 0 0 0.8 0 0.1667 -0.8 0 0.1667 0.8 0 0.3333 -0.8 0 0.3333 0.8 0 0.5 -0.8 0 0.5 0.8 0 0.6667 -0.8 0 0.6667 0.8 0 0.8333 -0.8 0 0.8333 0.8 0 1 -0.8 0 1 0.8 0'/>
+        <Matrix3VertexAttribute name='frame' value='1 0 -0 0 1 0 0 0 1 1 0 -0 0 1 0 0 0 1 0.9239 0 -0.3827 0 1 0 0.3827 0 0.9239 0.9239 0 -0.3827 0 1 0 0.3827 0 0.9239 0.7071 0 -0.7071 0 1 0 0.7071 0 0.7071 0.7071 0 -0.7071 0 1 0 0.7071 0 0.7071 0.3827 0 -0.9239 0 1 0 0.9239 0 0.3827 0.3827 0 -0.9239 0 1 0 0.9239 0 0.3827 6.123e-17 0 -1 0 1 0 1 0 6.123e-17 6.123e-17 0 -1 0 1 0 1 0 6.123e-17 -0.3827 0 -0.9239 0 1 0 0.9239 0 -0.3827 -0.3827 0 -0.9239 0 1 0 0.9239 0 -0.3827 -0.7071 0 -0.7071 0 1 0 0.7071 0 -0.7071 -0.7071 0 -0.7071 0 1 0 0.7071 0 -0.7071 -0.9239 0 -0.3827 0 1 0 0.3827 0 -0.9239 -0.9239 0 -0.3827 0 1 0 0.3827 0 -0.9239 -1 0 -1.225e-16 0 1 0 1.225e-16 0 -1 -1 0 -1.225e-16 0 1 0 1.225e-16 0 -1 -0.9239 0 0.3827 0 1 0 -0.3827 0 -0.9239 -0.9239 0 0.3827 0 1 0 -0.3827 0 -0.9239 -0.7071 0 0.7071 0 1 0 -0.7071 0 -0.7071 -0.7071 0 0.7071 0 1 0 -0.7071 0 -0.7071 -0.3827 0 0.9239 0 1 0 -0.9239 0 -0.3827 -0.3827 0 0.9239 0 1 0 -0.9239 0 -0.3827 -1.837e-16 0 1 0 1 0 -1 0 -1.837e-16 -1.837e-16 0 1 0 1 0 -1 0 -1.837e-16'/>
+      </IndexedFaceSet>
+    </Shape>
+  </Transform>
+  <Transform translation='2.1 0 0'>
+    <Shape>
+      <Appearance>
+        <ComposedShader language='WGSL'>
+          <ShaderPart type='VERTEX'><![CDATA[
+struct X3D { x3d_ProjectionMatrix: mat4x4f, x3d_ModelViewMatrix: mat4x4f }
+@group(0) @binding(0) var<uniform> u: X3D;
+struct Out { @builtin(position) clip: vec4f, @location(0) tint: vec3f }
+@vertex fn vs(@location(0) p: vec3f, @location(4) tint: vec3f,
+              @location(5) bend_0: vec4f, @location(6) bend_1: vec4f, @location(7) bend_2: vec4f, @location(8) bend_3: vec4f) -> Out {
+    let bend = mat4x4f(bend_0, bend_1, bend_2, bend_3);
+    return Out(u.x3d_ProjectionMatrix * u.x3d_ModelViewMatrix * bend * vec4f(p, 1.0), tint);
+}
+]]></ShaderPart>
+          <ShaderPart type='FRAGMENT'><![CDATA[
+@fragment fn fs(@location(0) tint: vec3f) -> @location(0) vec4f { return vec4f(tint, 1.0); }
+]]></ShaderPart>
+        </ComposedShader>
+      </Appearance>
+      <IndexedFaceSet coordIndex='0 1 3 2 -1 2 3 5 4 -1 4 5 7 6 -1 6 7 9 8 -1 8 9 11 10 -1 10 11 13 12 -1 12 13 15 14 -1 14 15 17 16 -1 16 17 19 18 -1' solid='false'>
+        <Coordinate point='-0.35 -1 0 0.35 -1 0 -0.35 -0.7778 0 0.35 -0.7778 0 -0.35 -0.5556 0 0.35 -0.5556 0 -0.35 -0.3333 0 0.35 -0.3333 0 -0.35 -0.1111 0 0.35 -0.1111 0 -0.35 0.1111 0 0.35 0.1111 0 -0.35 0.3333 0 0.35 0.3333 0 -0.35 0.5556 0 0.35 0.5556 0 -0.35 0.7778 0 0.35 0.7778 0 -0.35 1 0 0.35 1 0'/>
+        <FloatVertexAttribute name='tint' numComponents='3' value='0 0.9 1 0 0.9 1 0.1111 0.8444 0.9333 0.1111 0.8444 0.9333 0.2222 0.7889 0.8667 0.2222 0.7889 0.8667 0.3333 0.7333 0.8 0.3333 0.7333 0.8 0.4444 0.6778 0.7333 0.4444 0.6778 0.7333 0.5556 0.6222 0.6667 0.5556 0.6222 0.6667 0.6667 0.5667 0.6 0.6667 0.5667 0.6 0.7778 0.5111 0.5333 0.7778 0.5111 0.5333 0.8889 0.4556 0.4667 0.8889 0.4556 0.4667 1 0.4 0.4 1 0.4 0.4'/>
+        <Matrix4VertexAttribute name='bend' value='1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.171 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.171 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.3214 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.3214 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.433 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.433 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.4924 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.4924 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.4924 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.4924 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.433 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.433 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.3214 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.3214 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.171 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 0.171 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 6.123e-17 0 0 1 1 0 0 0 0 1 0 0 0 0 1 0 6.123e-17 0 0 1'/>
+      </IndexedFaceSet>
+    </Shape>
+  </Transform>
+</Scene>
+</X3D>

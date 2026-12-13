@@ -110,35 +110,60 @@ fn navigation_info_and_viewpoint() {
 
 #[test]
 fn unsupported_nodes_are_reported_not_dropped_silently() {
-    let s = parse_str(&x3d("<Shape><Text string='\"hi\"'/></Shape>
+    let s = parse_str(&x3d("<FutureNode/>
          <TouchSensor DEF='Touch'/><TimeSensor DEF='Clock'/>
          <ROUTE fromNode='Touch' fromField='touchTime' toNode='Clock' toField='set_startTime'/>
          <Shape><Appearance><ImageTexture url='\"a.png\"'/><Material/></Appearance><Box/></Shape>"))
     .unwrap();
-    assert_eq!(s.report.unsupported.get("Text"), Some(&1));
-    // A ROUTEd TouchSensor runs, but only from `x3d-view behaviour --click` (no picking): approximated.
-    assert!(s.report.approximated.keys().any(|k| k.starts_with("TouchSensor ")), "{:?}", s.report.approximated);
+    assert_eq!(s.report.unsupported.get("FutureNode"), Some(&1));
+    // A ROUTEd TouchSensor runs (picked by `Scene::pointer`): neither approximated nor ignored.
+    assert!(!s.report.approximated.keys().any(|k| k.starts_with("TouchSensor")), "{:?}", s.report.approximated);
+    assert!(!s.report.ignored.keys().any(|k| k.starts_with("TouchSensor")), "{:?}", s.report.ignored);
     assert_eq!(s.report.stats.routes, 1);
     assert!(s.report.unsupported.keys().any(|k| k.starts_with("ImageTexture")));
     assert_eq!(s.draws.len(), 1, "the box still draws, untextured");
 }
 
 #[test]
-fn bad_shapes_are_skipped_unless_strict() {
+fn bad_field_values_keep_their_default_unless_strict() {
     let doc = x3d("<Shape><Box size='1 two 3'/></Shape><Shape><Sphere/></Shape>");
     let lenient = parse_str(&doc).unwrap();
-    assert_eq!(lenient.draws.len(), 1);
+    assert_eq!(lenient.draws.len(), 2, "the Box draws at its default size");
     assert_eq!(lenient.report.warnings.len(), 1);
-    assert!(lenient.report.warnings[0].contains("`two` is not a number"), "{:?}", lenient.report.warnings);
+    let w = &lenient.report.warnings[0];
+    assert!(w.contains("`two` is not a number") && w.contains("keeps its default"), "{w}");
+    assert_eq!(lenient.bounds().size(), glam::Vec3::splat(2.0));
 
     let strict = x3d_scene::parse_str_with(&doc, &x3d_scene::LoadOptions { strict: true, ..Default::default() });
     assert!(matches!(strict, Err(x3d_scene::Error::Field { line: 4, .. })), "{strict:?}");
 }
 
 #[test]
-fn missing_def_is_an_error_with_the_name() {
-    let err = parse_str(&x3d("<Transform USE='Nope'/>")).unwrap_err();
+fn a_bad_value_outside_a_shape_no_longer_loses_the_file() {
+    // Before, a NaN in a Transform (or Light, Viewpoint…) ended the load; NaN and infinity also
+    // parsed as numbers, so `translation='0 NaN 0'` loaded and turned every bound into NaN.
+    let s = parse_str(&x3d("<Transform translation='1 NaN 3'><Shape><Box/></Shape></Transform>
+         <Transform translation='5 0 0' scale='1 inf 1'><Shape><Box/></Shape></Transform>
+         <DirectionalLight direction='0 -1'/><Viewpoint position='0 0 1e39'/>"))
+    .unwrap();
+    assert_eq!(s.draws.len(), 2);
+    assert_eq!(s.report.warnings.len(), 4, "{:?}", s.report.warnings);
+    let b = s.bounds();
+    assert!(b.min.is_finite() && b.max.is_finite(), "{b:?}");
+    assert_eq!((b.min, b.max), (glam::Vec3::splat(-1.0), glam::Vec3::new(6.0, 1.0, 1.0)));
+    assert_eq!(s.lights.len(), 1);
+}
+
+#[test]
+fn missing_def_is_an_error_with_the_name_when_strict() {
+    let strict = x3d_scene::LoadOptions { strict: true, ..Default::default() };
+    let err = x3d_scene::parse_str_with(&x3d("<Transform USE='Nope'/>"), &strict).unwrap_err();
     assert_eq!(err.to_string(), "USE='Nope' has no matching DEF");
+    // A browser leaves the one node out and draws the rest.
+    let s = parse_str(&x3d("<Transform USE='Nope'/><Shape><Appearance USE='Gone'/><Box/></Shape>")).unwrap();
+    assert_eq!(s.draws.len(), 1, "a missing Appearance draws the default look");
+    assert_eq!(s.report.warnings.len(), 2, "{:?}", s.report.warnings);
+    assert!(s.report.warnings.iter().all(|w| w.contains("has no matching DEF")), "{:?}", s.report.warnings);
 }
 
 #[test]

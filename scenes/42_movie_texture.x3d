@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile='Immersive' version='4.0'>
+<head>
+  <component name='Texturing' level='3'/>
+  <meta name='title' content='42_movie_texture.x3d'/>
+  <meta name='description' content='MovieTexture from an animated GIF: a looping screen, and a second copy that plays once when clicked (TouchSensor to startTime), its isActive lighting a lamp.'/>
+</head>
+<Scene>
+  <Viewpoint position='0 0 6' description='Screens'/>
+  <Background skyColor='0.1 0.1 0.13'/>
+  <DirectionalLight direction='0 -0.3 -1'/>
+  <Transform translation='-1.3 0.2 0' rotation='0 1 0 0.25'>
+    <Shape>
+      <Appearance><Material diffuseColor='1 1 1'/><MovieTexture DEF='Loop' loop='true' url='"textures/reel.gif"'/></Appearance>
+      <Box size='2.4 1.6 0.1'/>
+    </Shape>
+  </Transform>
+  <Transform translation='1.4 0.2 0' rotation='0 1 0 -0.25'>
+    <TouchSensor DEF='Click' description='play once'/>
+    <Shape>
+      <Appearance>
+        <Material diffuseColor='1 1 1'/>
+        <MovieTexture DEF='Once' speed='0.5' url='"textures/reel.gif"'/>
+        <TextureTransform scale='-1 1' center='0.5 0.5'/>
+      </Appearance>
+      <Box size='2.4 1.6 0.1'/>
+    </Shape>
+  </Transform>
+  <Transform translation='1.4 -1.1 0'>
+    <Shape><Appearance><Material DEF='Lamp' diffuseColor='0.2 0.2 0.2'/></Appearance><Sphere radius='0.15'/></Shape>
+  </Transform>
+  <BooleanFilter DEF='Playing'/>
+  <ROUTE fromNode='Click' fromField='touchTime' toNode='Once' toField='set_startTime'/>
+  <ROUTE fromNode='Once' fromField='isActive' toNode='Playing' toField='set_boolean'/>
+  <Script DEF='Light'>
+    <field name='on' type='SFBool' accessType='inputOnly'/>
+    <field name='color' type='SFColor' accessType='outputOnly'/>
+    <![CDATA[ecmascript:
+      function on(v) { color = v ? new SFColor(1, 0.8, 0.2) : new SFColor(0.2, 0.2, 0.2); }
+    ]]>
+  </Script>
+  <ROUTE fromNode='Once' fromField='isActive' toNode='Light' toField='on'/>
+  <ROUTE fromNode='Light' fromField='color' toNode='Lamp' toField='set_emissiveColor'/>
+</Scene>
+</X3D>

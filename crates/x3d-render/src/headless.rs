@@ -24,6 +24,8 @@ pub enum ReadbackError {
     Poll(#[from] wgpu::PollError),
     #[error("the mapping callback never ran")]
     NoCallback,
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// A texture you can render into and then read back.
@@ -134,15 +136,29 @@ impl Default for Shot {
 /// The starting camera for a scene: its chosen Viewpoint, or a framing of
 /// its bounds when it has none.
 pub fn camera_for(scene: &Scene, viewpoint: Option<usize>) -> OrbitCamera {
-    let bounds = scene.bounds();
+    // Splats count: a capture-only scene (no meshes) would otherwise get an empty box, and the far plane
+    // (distance + 4 × radius) would cut the world off a few metres from the camera.
+    let bounds = scene.bounds().union(scene.splat_bounds());
     match scene.viewpoints.get(viewpoint.unwrap_or(0)) {
         Some(vp) => OrbitCamera::from_viewpoint(vp, bounds),
         None => OrbitCamera::framing(bounds),
     }
 }
 
+/// `scene` with its Billboards turned toward the shot's camera (a copy only when it has any).
+fn facing<'s>(scene: &'s Scene, shot: &Shot) -> std::borrow::Cow<'s, Scene> {
+    if !scene.follows_viewer() {
+        return std::borrow::Cow::Borrowed(scene);
+    }
+    let mut s = scene.clone();
+    let aspect = shot.size.0 as f32 / shot.size.1.max(1) as f32;
+    s.set_view(camera_for(scene, shot.viewpoint).viewer(aspect), shot.size.0, shot.size.1);
+    std::borrow::Cow::Owned(s)
+}
+
 /// Render a scene to an image in one call.
 pub fn render_scene(gpu: &Gpu, scene: &Scene, shot: &Shot) -> Result<RgbaImage, ReadbackError> {
+    let scene = &*facing(scene, shot);
     log::debug!("render_scene phase=renderer-new");
     let mut renderer = Renderer::new(gpu, wgpu::TextureFormat::Rgba8Unorm, shot.msaa);
     log::debug!("render_scene phase=scene-upload");
@@ -157,6 +173,12 @@ pub fn render_scene(gpu: &Gpu, scene: &Scene, shot: &Shot) -> Result<RgbaImage, 
             renderer.render(&target.view, shot.size, &camera, &shot.settings);
         }
     }
+    // TAA: let the history converge over one full jitter cycle first (AO noise averages out too).
+    if shot.settings.taa || shot.settings.ao > 0.0 {
+        for _ in 0..16 {
+            renderer.render(&target.view, shot.size, &camera, &shot.settings);
+        }
+    }
     renderer.render(&target.view, shot.size, &camera, &shot.settings);
     log::debug!("render_scene phase=readback");
     let image = target.read(gpu)?;
@@ -167,6 +189,7 @@ pub fn render_scene(gpu: &Gpu, scene: &Scene, shot: &Shot) -> Result<RgbaImage, 
 /// All seven debug views in a 4 × 2 grid — a quick way to *see* normals,
 /// depth and winding problems at once.
 pub fn render_sheet(gpu: &Gpu, scene: &Scene, shot: &Shot) -> Result<RgbaImage, ReadbackError> {
+    let scene = &*facing(scene, shot);
     let (w, h) = shot.size;
     let mut sheet = RgbaImage::new(w * 4, h * 2);
     let mut renderer = Renderer::new(gpu, wgpu::TextureFormat::Rgba8Unorm, shot.msaa);

@@ -1,0 +1,45 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<X3D profile='Immersive' version='3.3'>
+<head>
+  <component name='Geospatial' level='1'/>
+  <meta name='title' content='40_geospatial.x3d'/>
+  <meta name='description' content='A mountain from geodetic coordinates: a GeoLOD whose four child tiles stream in near it, a balloon flown by a GeoPositionInterpolator, a flag on the summit and a GeoTouchSensor marker.'/>
+</head>
+<Scene>
+  <GeoOrigin DEF='Origin' geoCoords='46.50000 7.52000 0' rotateYUp='true'/>
+  <GeoViewpoint DEF='South' description='From the south' position='46.45000 7.52000 7500' orientation='1 0 0 -0.85'/>
+  <GeoViewpoint description='Overhead' position='46.50000 7.52000 14000' orientation='1 0 0 -1.5707963'/>
+  <NavigationInfo type='"FLY" "ANY"'/>
+  <Background skyColor='0.35 0.55 0.85 0.75 0.85 0.95' skyAngle='1.5'/>
+  <DirectionalLight direction='-0.5 -0.7 -0.4' intensity='0.9'/>
+  <Group DEF='Terrain'>
+    <GeoTouchSensor DEF='Touch' description='where the pointer touches the ground'/>
+    <GeoLOD DEF='Mountain' center='46.50000 7.52000 0' range='12000'
+        child1Url='"geo/tile_1.x3d"' child2Url='"geo/tile_2.x3d"' child3Url='"geo/tile_3.x3d"' child4Url='"geo/tile_4.x3d"'>
+      <GeoOrigin USE='Origin'/>
+      <Shape containerField='rootNode'><Appearance><Material diffuseColor='1 1 1'/></Appearance>
+<GeoElevationGrid geoGridOrigin='46.48000 7.50000 0' xDimension='9' zDimension='9' xSpacing='0.005000' zSpacing='0.005000' creaseAngle='1.2'
+   height='943.1 896.2 1029.1 1137.9 1032.0 829.3 585.3 760.3 926.0 717.8 826.1 1027.7 1066.7 943.0 889.8 805.3 961.1 1003.9 678.5 825.5 915.2 832.2 752.5 847.2 816.6 899.5 934.9 904.4 997.1 958.1 927.6 936.7 922.9 693.1 641.4 737.1 1114.1 1148.6 1220.8 1714.2 1888.8 1350.0 682.4 514.8 681.7 1059.2 1031.8 1274.3 2181.0 2470.1 1617.7 754.5 643.7 890.4 860.4 750.6 937.7 1535.3 1722.6 1230.0 693.1 806.0 1116.0 790.8 671.5 792.9 996.4 968.6 763.4 544.9 803.3 1076.7 868.5 869.0 983.0 962.7 774.6 650.7 537.7 732.9 851.4'>
+  <Color color='0.314 0.461 0.191, 0.302 0.457 0.188, 0.336 0.470 0.197, 0.364 0.480 0.205, 0.337 0.470 0.197, 0.285 0.451 0.183, 0.222 0.428 0.166, 0.267 0.444 0.178, 0.310 0.460 0.190, 0.256 0.440 0.175, 0.284 0.451 0.183, 0.336 0.469 0.197, 0.346 0.473 0.200, 0.314 0.461 0.191, 0.300 0.456 0.187, 0.279 0.449 0.181, 0.319 0.463 0.192, 0.330 0.467 0.195, 0.246 0.437 0.173, 0.284 0.450 0.183, 0.307 0.459 0.189, 0.285 0.451 0.183, 0.265 0.444 0.178, 0.289 0.452 0.184, 0.281 0.450 0.182, 0.303 0.457 0.188, 0.312 0.461 0.191, 0.304 0.458 0.188, 0.328 0.467 0.195, 0.318 0.463 0.192, 0.310 0.460 0.190, 0.312 0.461 0.191, 0.309 0.460 0.190, 0.250 0.438 0.174, 0.236 0.433 0.170, 0.261 0.442 0.177, 0.358 0.477 0.203, 0.367 0.481 0.206, 0.385 0.487 0.211, 0.465 0.424 0.280, 0.509 0.441 0.358, 0.419 0.500 0.220, 0.247 0.437 0.173, 0.204 0.421 0.161, 0.247 0.437 0.173, 0.344 0.472 0.199, 0.337 0.470 0.197, 0.399 0.492 0.214, 0.701 0.686 0.677, 0.970 0.970 1.000, 0.453 0.445 0.264, 0.265 0.444 0.178, 0.237 0.433 0.170, 0.300 0.457 0.187, 0.293 0.454 0.185, 0.264 0.443 0.178, 0.313 0.461 0.191, 0.443 0.462 0.250, 0.466 0.423 0.282, 0.388 0.488 0.211, 0.250 0.438 0.174, 0.279 0.449 0.181, 0.359 0.478 0.203, 0.275 0.447 0.180, 0.244 0.436 0.172, 0.275 0.447 0.181, 0.328 0.466 0.195, 0.321 0.464 0.193, 0.268 0.445 0.178, 0.212 0.424 0.163, 0.278 0.448 0.181, 0.348 0.474 0.200, 0.295 0.454 0.186, 0.295 0.455 0.186, 0.324 0.465 0.194, 0.319 0.463 0.192, 0.271 0.446 0.179, 0.239 0.434 0.171, 0.210 0.424 0.163, 0.260 0.442 0.176, 0.290 0.453 0.185'/>
+</GeoElevationGrid>
+      </Shape>
+    </GeoLOD>
+  </Group>
+  <GeoTransform geoCenter='46.50467 7.51867 2550'>
+    <Transform translation='0 60 0'><Shape><Appearance><Material diffuseColor='0.55 0.45 0.35'/></Appearance><Cylinder radius='4' height='120'/></Shape></Transform>
+    <Transform translation='35 105 0'><Shape><Appearance><Material diffuseColor='0.9 0.1 0.1'/></Appearance><Box size='60 30 2'/></Shape></Transform>
+  </GeoTransform>
+  <GeoLocation DEF='Balloon' geoCoords='46.51300 7.52000 2900'>
+    <Shape><Appearance><Material diffuseColor='0.95 0.55 0.1'/></Appearance><Sphere radius='120'/></Shape>
+    <Transform translation='0 -170 0'><Shape><Appearance><Material diffuseColor='0.45 0.3 0.2'/></Appearance><Box size='60 40 60'/></Shape></Transform>
+  </GeoLocation>
+  <GeoLocation DEF='Pin' geoCoords='46.50000 7.53000 682'>
+    <Transform translation='0 40 0'><Shape><Appearance><Material diffuseColor='0.2 0.4 1'/></Appearance><Cone bottomRadius='25' height='80'/></Shape></Transform>
+  </GeoLocation>
+  <TimeSensor DEF='Clock' cycleInterval='40' loop='true'/>
+  <GeoPositionInterpolator DEF='Flight' key='0 0.125 0.25 0.375 0.5 0.625 0.75 0.875 1' keyValue='46.51300 7.52000 2900 46.50919 7.52919 3100 46.50000 7.53300 2900 46.49081 7.52919 2700 46.48700 7.52000 2900 46.49081 7.51081 3100 46.50000 7.50700 2900 46.50919 7.51081 2700 46.51300 7.52000 2900'/>
+  <ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Flight' toField='set_fraction'/>
+  <ROUTE fromNode='Flight' fromField='geovalue_changed' toNode='Balloon' toField='set_geoCoords'/>
+  <ROUTE fromNode='Touch' fromField='hitGeoCoord_changed' toNode='Pin' toField='set_geoCoords'/>
+</Scene>
+</X3D>

@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Immersive" version="4.0">
+  <head><meta name="description" content="A Script that reaches into the scene. Its MFNode field holds a row of boxes: it moves them in a wave and tints their Materials through shape.appearance.material, with no ROUTE to any of them (directOutput). It also sends a whole MFVec3f to a CoordinateChaser, which glides a ribbon mesh after it, and an MFString to a Text. The still at load shows everything at rest; render with --time 3 to see the script at work."/></head>
+  <Scene>
+    <Viewpoint position="0 1.5 9" orientation="1 0 0 -0.12" description="Front"/>
+    <Background skyColor="0.08 0.09 0.12"/>
+    <DirectionalLight direction="-0.3 -1 -0.6" intensity="0.9"/>
+    <Transform translation="0 1.4 0">
+    <Transform DEF="B0" translation="-3 0 0"><Shape><Appearance><Material diffuseColor="0.9 0.3 0.3"/></Appearance><Box size="0.6 0.6 0.6"/></Shape></Transform>
+    <Transform DEF="B1" translation="-2 0 0"><Shape><Appearance><Material diffuseColor="0.9 0.6 0.2"/></Appearance><Box size="0.6 0.6 0.6"/></Shape></Transform>
+    <Transform DEF="B2" translation="-1 0 0"><Shape><Appearance><Material diffuseColor="0.9 0.85 0.2"/></Appearance><Box size="0.6 0.6 0.6"/></Shape></Transform>
+    <Transform DEF="B3" translation="0 0 0"><Shape><Appearance><Material diffuseColor="0.4 0.85 0.3"/></Appearance><Box size="0.6 0.6 0.6"/></Shape></Transform>
+    <Transform DEF="B4" translation="1 0 0"><Shape><Appearance><Material diffuseColor="0.2 0.7 0.9"/></Appearance><Box size="0.6 0.6 0.6"/></Shape></Transform>
+    <Transform DEF="B5" translation="2 0 0"><Shape><Appearance><Material diffuseColor="0.4 0.4 0.95"/></Appearance><Box size="0.6 0.6 0.6"/></Shape></Transform>
+    <Transform DEF="B6" translation="3 0 0"><Shape><Appearance><Material diffuseColor="0.75 0.35 0.9"/></Appearance><Box size="0.6 0.6 0.6"/></Shape></Transform>
+    </Transform>
+    <Transform translation="0 -0.6 0">
+      <Shape>
+        <Appearance><Material diffuseColor="0.3 0.75 0.7" specularColor="0.3 0.3 0.3"/></Appearance>
+        <IndexedFaceSet solid="false" creaseAngle="1" coordIndex="0 2 3 1 -1 2 4 5 3 -1 4 6 7 5 -1 6 8 9 7 -1 8 10 11 9 -1 10 12 13 11 -1 12 14 15 13 -1 14 16 17 15 -1 16 18 19 17 -1 18 20 21 19 -1 20 22 23 21 -1">
+          <Coordinate DEF="Ribbon" point="-3.000 0 0, -3.000 0.6 0, -2.455 0 0, -2.455 0.6 0, -1.909 0 0, -1.909 0.6 0, -1.364 0 0, -1.364 0.6 0, -0.818 0 0, -0.818 0.6 0, -0.273 0 0, -0.273 0.6 0, 0.273 0 0, 0.273 0.6 0, 0.818 0 0, 0.818 0.6 0, 1.364 0 0, 1.364 0.6 0, 1.909 0 0, 1.909 0.6 0, 2.455 0 0, 2.455 0.6 0, 3.000 0 0, 3.000 0.6 0"/>
+        </IndexedFaceSet>
+      </Shape>
+    </Transform>
+    <Transform translation="0 -2.1 0">
+      <Shape>
+        <Appearance><Material diffuseColor="0.9 0.9 0.85"/></Appearance>
+        <Text DEF="Caption" string='"at rest"'><FontStyle size="0.45" justify='"MIDDLE" "MIDDLE"'/></Text>
+      </Shape>
+    </Transform>
+
+    <TimeSensor DEF="Clock" cycleInterval="4" loop="true"/>
+    <CoordinateChaser DEF="Glide" duration="0.4" initialValue="-3.000 0 0, -3.000 0.6 0, -2.455 0 0, -2.455 0.6 0, -1.909 0 0, -1.909 0.6 0, -1.364 0 0, -1.364 0.6 0, -0.818 0 0, -0.818 0.6 0, -0.273 0 0, -0.273 0.6 0, 0.273 0 0, 0.273 0.6 0, 0.818 0 0, 0.818 0.6 0, 1.364 0 0, 1.364 0.6 0, 1.909 0 0, 1.909 0.6 0, 2.455 0 0, 2.455 0.6 0, 3.000 0 0, 3.000 0.6 0" initialDestination="-3.000 0 0, -3.000 0.6 0, -2.455 0 0, -2.455 0.6 0, -1.909 0 0, -1.909 0.6 0, -1.364 0 0, -1.364 0.6 0, -0.818 0 0, -0.818 0.6 0, -0.273 0 0, -0.273 0.6 0, 0.273 0 0, 0.273 0.6 0, 0.818 0 0, 0.818 0.6 0, 1.364 0 0, 1.364 0.6 0, 1.909 0 0, 1.909 0.6 0, 2.455 0 0, 2.455 0.6 0, 3.000 0 0, 3.000 0.6 0"/>
+    <Script DEF="Conductor" directOutput="true">
+      <field name="set_fraction" type="SFFloat" accessType="inputOnly"/>
+      <field name="boxes" type="MFNode" accessType="initializeOnly"><Transform USE="B0"/><Transform USE="B1"/><Transform USE="B2"/><Transform USE="B3"/><Transform USE="B4"/><Transform USE="B5"/><Transform USE="B6"/></field>
+      <field name="ribbon" type="SFNode" accessType="initializeOnly"><Coordinate USE="Ribbon"/></field>
+      <field name="shape" type="MFVec3f" accessType="outputOnly"/>
+      <field name="caption" type="MFString" accessType="outputOnly"/>
+      <![CDATA[ecmascript:
+        var rest;
+        function initialize() { rest = ribbon.point; }   // read once, through the SFNode
+        function set_fraction(f) {
+          var a = f * 2 * Math.PI;
+          for (var i = 0; i < boxes.length; i++) {
+            var b = boxes[i];
+            var phase = a + i * 0.6;
+            b.translation = new SFVec3f(i - 3, 0.5 * Math.sin(phase), 0);
+            b.rotation = new SFRotation(0, 1, 0, phase);
+            var c = new SFColor(0, 0, 0);
+            c.setHSV(2 * Math.PI * (i / boxes.length + f), 0.7, 0.95);   // hue in radians
+            b.children[0].appearance.material.diffuseColor = c;
+          }
+          var pts = new MFVec3f();
+          for (var k = 0; k < rest.length; k++) {
+            var p = rest[k];
+            pts.push(new SFVec3f(p.x, p.y + 0.35 * Math.sin(a * 2 + p.x), 0.3 * Math.cos(a + p.x)));
+          }
+          shape = pts;
+          var beat = Math.floor(f * 4) + 1;
+          caption = new MFString("beat " + beat + " of 4");
+        }
+      ]]>
+    </Script>
+    <ROUTE fromNode="Clock" fromField="fraction_changed" toNode="Conductor" toField="set_fraction"/>
+    <ROUTE fromNode="Conductor" fromField="shape" toNode="Glide" toField="set_destination"/>
+    <ROUTE fromNode="Glide" fromField="value_changed" toNode="Ribbon" toField="set_point"/>
+    <ROUTE fromNode="Conductor" fromField="caption" toNode="Caption" toField="set_string"/>
+  </Scene>
+</X3D>
