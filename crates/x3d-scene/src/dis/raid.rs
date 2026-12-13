@@ -12,8 +12,6 @@ use super::exercise::Exercise;
 use glam::DVec3;
 use std::collections::BTreeMap;
 
-/// Seconds from one raid to the next.
-pub const CYCLE: f64 = 28.0;
 /// Raiders per raid.
 pub const WAVE: usize = 7;
 const SPAWN_RANGE: f64 = 2300.0;
@@ -27,22 +25,56 @@ pub const RAIDER_CATEGORY: u8 = 99;
 /// Entity type domain that marks an explosion frame (with `kind` 2; the category is the frame, from 1).
 pub const BLAST_DOMAIN: u8 = 9;
 
+/// The two ways to defend. A raid flies under one of them from start to end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Doctrine {
+    /// Meet each raider as it comes, in three shells.
+    #[default]
+    Layered,
+    /// Hold fire until every raider is on the scope, then launch at all of them at once.
+    Volley,
+}
+
+impl Doctrine {
+    /// Seconds from one raid to the next.
+    pub fn cycle(self) -> f64 {
+        match self {
+            Self::Layered => 28.0,
+            Self::Volley => 18.0,
+        }
+    }
+
+    /// Seconds between raiders appearing. A volley's raid arrives bunched, to saturate.
+    fn spacing(self) -> f64 {
+        match self {
+            Self::Layered => 1.9,
+            Self::Volley => 0.5,
+        }
+    }
+}
+
 /// How the defence answers one raider.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Engagement {
     /// Meet it this many metres from the centre.
     InterceptAt(f64),
+    /// Launch this many seconds into the raid, wherever the raider is by then.
+    LaunchAt(f64),
     /// Nobody fires: it reaches the centre.
     Leak,
 }
 
 /// The defence's doctrine: what happens to raider `i` of raid number `raid`. Change this to change the show.
-pub fn doctrine(raid: u64, i: usize) -> Engagement {
-    // One raider slips through every third raid; the others are met in three shells.
+pub fn doctrine(doctrine: Doctrine, raid: u64, i: usize) -> Engagement {
+    // One raider slips through every third raid.
     if raid % 3 == 2 && i == 4 {
         return Engagement::Leak;
     }
-    Engagement::InterceptAt([1500.0, 1100.0, 700.0][i % 3])
+    match doctrine {
+        Doctrine::Layered => Engagement::InterceptAt([1500.0, 1100.0, 700.0][i % 3]),
+        // One big volley: everything leaves the rail at the same moment.
+        Doctrine::Volley => Engagement::LaunchAt(7.3),
+    }
 }
 
 /// One raider's times within a raid, in seconds from the raid's start.
@@ -53,11 +85,18 @@ struct Plan {
     end: f64,
 }
 
-fn plan(raid: u64, i: usize) -> Plan {
-    let spawn = 1.0 + i as f64 * 1.9;
+fn plan(d: Doctrine, raid: u64, i: usize) -> Plan {
+    let spawn = 1.0 + i as f64 * d.spacing();
     let reach = |range: f64| spawn + (SPAWN_RANGE - range) / RAIDER_SPEED;
-    match doctrine(raid, i) {
+    match doctrine(d, raid, i) {
         Engagement::Leak => Plan { spawn, launch: None, end: reach(0.0) },
+        Engagement::LaunchAt(launch) => {
+            // Where an interceptor leaving at `launch` meets a raider closing at its own speed.
+            let launch = launch.max(spawn);
+            let end =
+                (SPAWN_RANGE + RAIDER_SPEED * spawn + INTERCEPTOR_SPEED * launch) / (RAIDER_SPEED + INTERCEPTOR_SPEED);
+            Plan { spawn, launch: Some(launch), end: end.min(reach(0.0)) }
+        }
         Engagement::InterceptAt(range) => {
             let range = range.clamp(0.0, SPAWN_RANGE);
             let end = reach(range);
@@ -67,8 +106,8 @@ fn plan(raid: u64, i: usize) -> Plan {
 }
 
 /// Where raider `i` is (east, north, up) `tau` seconds into raid `raid`: straight in, weaving.
-fn raider_at(raid: u64, i: usize, tau: f64) -> DVec3 {
-    let p = plan(raid, i);
+fn raider_at(d: Doctrine, raid: u64, i: usize, tau: f64) -> DVec3 {
+    let p = plan(d, raid, i);
     let bearing = (raid as f64 * 1.3 + i as f64 * 2.399_963_229_728_653).rem_euclid(std::f64::consts::TAU);
     let range = (SPAWN_RANGE - RAIDER_SPEED * (tau - p.spawn)).max(0.0);
     let weave = 110.0 * (range / SPAWN_RANGE) * ((tau - p.spawn) * 1.7 + i as f64).sin();
@@ -107,26 +146,24 @@ fn raider_of(entity: u16) -> usize {
     })
 }
 
-/// Everything alive at `t` (seconds on the sender's clock).
-pub fn alive(t: f64) -> Vec<Thing> {
-    let raid = (t / CYCLE).floor().max(0.0) as u64;
-    let tau = t.rem_euclid(CYCLE);
+/// Everything alive `tau` seconds into raid number `raid` flown under `d`.
+pub fn alive(d: Doctrine, raid: u64, tau: f64) -> Vec<Thing> {
     let mut out = Vec::new();
     for i in 0..WAVE {
-        let p = plan(raid, i);
+        let p = plan(d, raid, i);
         let n = i as u16;
         if tau >= p.spawn && tau < p.end {
             let h = 0.05;
             out.push(Thing {
                 entity: RAIDER_ID + n,
                 kind: ThingKind::Raider,
-                position: raider_at(raid, i, tau),
-                velocity: (raider_at(raid, i, tau + h) - raider_at(raid, i, tau - h)) / (2.0 * h),
+                position: raider_at(d, raid, i, tau),
+                velocity: (raider_at(d, raid, i, tau + h) - raider_at(d, raid, i, tau - h)) / (2.0 * h),
             });
         }
         if let Some(launch) = p.launch {
             if tau >= launch && tau < p.end {
-                let target = raider_at(raid, i, p.end);
+                let target = raider_at(d, raid, i, p.end);
                 out.push(Thing {
                     entity: INTERCEPTOR_ID + n,
                     kind: ThingKind::Interceptor,
@@ -141,7 +178,7 @@ pub fn alive(t: f64) -> Vec<Thing> {
             out.push(Thing {
                 entity: BLAST_ID + n * 10 + frame as u16,
                 kind: ThingKind::Blast(frame),
-                position: raider_at(raid, i, p.end),
+                position: raider_at(d, raid, i, p.end),
                 velocity: DVec3::ZERO,
             });
         }
@@ -167,13 +204,44 @@ pub struct Raid {
     /// Entity number → when it last spoke.
     told: BTreeMap<u16, f64>,
     events: u16,
+    /// The doctrine in force, and the sender time and number of the first raid flown under it.
+    doctrine: Doctrine,
+    since: (f64, u64),
     pub splashed: u32,
     pub leaked: u32,
 }
 
 impl Raid {
     pub fn new(exercise: Exercise) -> Self {
-        Self { exercise, interval: 0.05, told: BTreeMap::new(), events: 0, splashed: 0, leaked: 0 }
+        Self {
+            exercise,
+            interval: 0.05,
+            told: BTreeMap::new(),
+            events: 0,
+            doctrine: Doctrine::default(),
+            since: (0.0, 0),
+            splashed: 0,
+            leaked: 0,
+        }
+    }
+
+    pub fn doctrine(&self) -> Doctrine {
+        self.doctrine
+    }
+
+    /// Change doctrine at `t`: whatever is flying is withdrawn and a new raid starts.
+    pub fn set_doctrine(&mut self, d: Doctrine, t: f64) {
+        if d != self.doctrine {
+            self.since = (t, self.clock(t).0 + 1);
+            self.doctrine = d;
+        }
+    }
+
+    /// Which raid is flying at `t`, and how far into it we are.
+    pub fn clock(&self, t: f64) -> (u64, f64) {
+        let (start, first) = self.since;
+        let (cycle, since) = (self.doctrine.cycle(), (t - start).max(0.0));
+        (first + (since / cycle).floor() as u64, since.rem_euclid(cycle))
     }
 
     fn id(&self, entity: u16) -> EntityId {
@@ -213,7 +281,8 @@ impl Raid {
 
     /// The PDUs due at `t`.
     pub fn step(&mut self, t: f64) -> Vec<Vec<u8>> {
-        let things = alive(t);
+        let (raid, tau) = self.clock(t);
+        let things = alive(self.doctrine, raid, tau);
         let mut pdus = Vec::new();
         let gone: Vec<u16> = self.told.keys().copied().filter(|id| !things.iter().any(|x| x.entity == *id)).collect();
         for entity in gone {
@@ -255,8 +324,7 @@ impl Raid {
                     }));
                 }
                 ThingKind::Blast(0) => {
-                    let raid = (t / CYCLE).floor().max(0.0) as u64;
-                    let leak = doctrine(raid, usize::from(i)) == Engagement::Leak;
+                    let leak = doctrine(self.doctrine, raid, usize::from(i)) == Engagement::Leak;
                     *(if leak { &mut self.leaked } else { &mut self.splashed }) += 1;
                     pdus.push(Pdu::Detonation(codec::Detonation {
                         header: self.header(codec::pdu_type::DETONATION, t),
@@ -282,24 +350,49 @@ mod tests {
 
     #[test]
     fn interceptors_arrive_where_their_raider_is() {
-        for raid in 0..6 {
-            for i in 0..WAVE {
-                let p = plan(raid, i);
-                let Some(launch) = p.launch else { continue };
-                assert!(launch < p.end && p.end + FRAME_SECONDS * BLAST_FRAMES as f64 <= CYCLE, "{p:?}");
-                let t = raid as f64 * CYCLE + p.end - 1e-6;
-                let at = |id: u16| alive(t).into_iter().find(|x| x.entity == id).map(|x| x.position);
-                let (a, b) = (at(RAIDER_ID + i as u16).unwrap(), at(INTERCEPTOR_ID + i as u16).unwrap());
-                assert!(a.distance(b) < 1.0, "raid {raid} raider {i}: {a} {b}");
+        for d in [Doctrine::Layered, Doctrine::Volley] {
+            for raid in 0..6 {
+                for i in 0..WAVE {
+                    let p = plan(d, raid, i);
+                    let Some(launch) = p.launch else { continue };
+                    assert!(launch < p.end && p.end + FRAME_SECONDS * BLAST_FRAMES as f64 <= d.cycle(), "{p:?}");
+                    let things = alive(d, raid, p.end - 1e-6);
+                    let at = |id: u16| things.iter().find(|x| x.entity == id).map(|x| x.position);
+                    let (a, b) = (at(RAIDER_ID + i as u16).unwrap(), at(INTERCEPTOR_ID + i as u16).unwrap());
+                    assert!(a.distance(b) < 1.0, "{d:?} raid {raid} raider {i}: {a} {b}");
+                }
             }
         }
+    }
+
+    #[test]
+    fn a_volley_is_one_salvo_fired_with_every_raider_on_the_scope() {
+        let plans: Vec<Plan> = (0..WAVE).map(|i| plan(Doctrine::Volley, 0, i)).collect();
+        let launch = plans[0].launch.unwrap();
+        assert!(plans.iter().all(|p| p.launch == Some(launch) && p.spawn < launch), "{plans:?}");
+        let ends = plans.iter().map(|p| p.end);
+        let spread = ends.clone().fold(f64::MIN, f64::max) - ends.fold(f64::MAX, f64::min);
+        assert!(spread < 1.5, "{spread}");
+        let flying = alive(Doctrine::Volley, 0, launch + 0.1);
+        assert_eq!(flying.iter().filter(|x| x.kind == ThingKind::Interceptor).count(), WAVE);
+    }
+
+    #[test]
+    fn changing_doctrine_withdraws_the_raid_in_flight() {
+        let mut raid = Raid::new(Exercise::standard());
+        raid.step(10.0);
+        assert!(!raid.told.is_empty());
+        raid.set_doctrine(Doctrine::Volley, 10.0);
+        raid.step(10.0);
+        assert!(raid.told.is_empty());
+        assert_eq!(raid.clock(10.0), (1, 0.0));
     }
 
     #[test]
     fn one_leaks_every_third_raid_and_the_wire_cleans_up_after_itself() {
         let mut raid = Raid::new(Exercise::standard());
         let mut told = std::collections::BTreeSet::new();
-        for k in 0..(3.0 * CYCLE * 100.0) as u32 {
+        for k in 0..(3.0 * Doctrine::Layered.cycle() * 100.0) as u32 {
             for bytes in raid.step(f64::from(k) / 100.0) {
                 match codec::decode(&bytes).unwrap() {
                     Pdu::EntityState(es) => _ = told.insert(es.id.entity),
@@ -321,7 +414,7 @@ mod tests {
         let mut raid = Raid::new(Exercise::standard());
         scene.dis_set_clock(0.0, 0.0);
         let mut most = 0;
-        for k in 0..(CYCLE * 50.0) as u32 {
+        for k in 0..(Doctrine::Layered.cycle() * 50.0) as u32 {
             let t = f64::from(k) / 50.0;
             for bytes in raid.step(t) {
                 scene.dis_receive(&bytes, None);

@@ -14,6 +14,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
+mod dis;
 use wasm_bindgen::prelude::*;
 use x3d_render::headless::camera_for;
 use x3d_render::renderer::FrameStats;
@@ -52,6 +53,7 @@ pub struct Viewer {
     /// Truth mode: the path tracer drawing instead of the rasterizer.
     truth: Option<Truth>,
     denoise: bool,
+    show: Option<x3d_scene::dis::show::Show>,
 }
 
 /// The live path tracer (as x3d-view's truth mode): the scene as it was when truth mode started.
@@ -142,6 +144,7 @@ impl Viewer {
             pm: None,
             truth: None,
             denoise: true,
+            show: None,
         })
     }
 
@@ -257,6 +260,7 @@ impl Viewer {
         self.now = 0.0;
         self.watched.clear();
         self.truth = None;
+        self.show = None;
         Ok(line)
     }
 

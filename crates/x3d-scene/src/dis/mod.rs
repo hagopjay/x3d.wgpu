@@ -8,6 +8,7 @@ pub mod exercise;
 pub mod raid;
 pub mod runtime;
 mod scene;
+pub mod show;
 
 pub(crate) use scene::to_value;
 

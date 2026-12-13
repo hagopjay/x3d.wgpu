@@ -271,6 +271,9 @@ enum Command {
         /// Add a raid on the centre: hostiles, interceptors and explosions, a new one every 28 s.
         #[arg(long)]
         raid: bool,
+        /// With `--raid`: hold fire, then launch at every raider at once.
+        #[arg(long, requires = "raid")]
+        volley: bool,
     },
 }
 
@@ -909,7 +912,9 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::DisSend { address, port, seconds, rate, tracks, raid } => {
+        Command::DisSend { address, port, seconds, rate, tracks, raid, volley } => {
+            use x3d_scene::dis::raid::Doctrine;
+            let raid = raid.then_some(if volley { Doctrine::Volley } else { Doctrine::Layered });
             x3d_render::disnet::send_exercise(&address, port, seconds, rate, tracks, raid)
         }
         Command::Adapters { backend, budget, profile } => {

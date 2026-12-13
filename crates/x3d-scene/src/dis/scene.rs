@@ -33,6 +33,13 @@ impl Scene {
         self.dis.listen_channels()
     }
 
+    /// What the DISEntityManagers are drawing now: (entity number, position, seconds since its last PDU as of
+    /// the last [`Scene::advance`]'s clock).
+    pub fn dis_shown(&self) -> Vec<(u16, glam::Vec3, f64)> {
+        let espdus = self.dis.espdus.iter().filter(|e| e.spawned.is_some() && !e.retired && e.net.active);
+        espdus.map(|e| (e.pdu.id.entity, e.translation, self.dis.now - e.net.last_heard)).collect()
+    }
+
     pub fn has_dis(&self) -> bool {
         !self.dis.is_empty()
     }
@@ -41,6 +48,7 @@ impl Scene {
     pub(crate) fn step_dis(&mut self, now: f64) -> (Changes, Vec<(u32, &'static str, Out)>) {
         let mut changes = Changes::default();
         let t = now + self.dis.clock_offset;
+        self.dis.now = t;
         for s in self.dis.read_inbox(t) {
             changes.merge(self.spawn_entity(s));
         }

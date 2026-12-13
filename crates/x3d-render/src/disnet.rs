@@ -105,7 +105,7 @@ pub fn send_exercise(
     seconds: Option<f64>,
     rate: Option<f64>,
     tracks: usize,
-    raid: bool,
+    raid: Option<x3d_scene::dis::raid::Doctrine>,
 ) -> anyhow::Result<()> {
     use x3d_scene::dis::exercise::{Exercise, Sender};
     use x3d_scene::dis::raid::Raid;
@@ -116,7 +116,11 @@ pub fn send_exercise(
     let to = SocketAddr::from((ip, if port == 0 { DEFAULT_PORT } else { port }));
     let mut exercise = Exercise::standard();
     exercise.tracks.truncate(tracks.max(1));
-    let mut raid = raid.then(|| Raid::new(exercise.clone()));
+    let mut raid = raid.map(|d| {
+        let mut r = Raid::new(exercise.clone());
+        r.set_doctrine(d, 0.0);
+        r
+    });
     let mut sender = Sender::new(exercise);
     sender.fixed_rate = rate;
     let start = std::time::Instant::now();
