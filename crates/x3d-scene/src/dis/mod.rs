@@ -5,6 +5,7 @@
 pub mod codec;
 pub mod dr;
 pub mod exercise;
+pub mod raid;
 pub mod runtime;
 mod scene;
 

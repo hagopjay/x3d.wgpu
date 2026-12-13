@@ -68,6 +68,70 @@ def glyph(name):
 """
 
 
+def shape(colour, pts, faces=None, lines=None, fade=0.0, width=2):
+    point = " ".join(f"{x:.0f} 0 {z:.0f}" for x, z in pts)
+    out = ""
+    if faces:
+        out += f'''    <Shape>
+      <Appearance><UnlitMaterial emissiveColor="{colour}" transparency="{fade:.2f}"/></Appearance>
+      <IndexedFaceSet solid="false" coordIndex="{faces}"><Coordinate point="{point}"/></IndexedFaceSet>
+    </Shape>
+'''
+    if lines:
+        out += f'''    <Shape>
+      <Appearance><UnlitMaterial emissiveColor="{colour}" transparency="{fade:.2f}"/><LineProperties linewidthScaleFactor="{width}"/></Appearance>
+      <IndexedLineSet coordIndex="{lines}"><Coordinate point="{point}"/></IndexedLineSet>
+    </Shape>
+'''
+    return out
+
+
+def ring(radius, n=40):
+    return [(radius * math.cos(2 * math.pi * k / n), radius * math.sin(2 * math.pi * k / n)) for k in range(n)]
+
+
+def model(description, body):
+    return f'''<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Immersive" version="4.0">
+  <head><meta name="description" content="{description} (scenes/27_dis_scope.x3d)"/></head>
+  <Scene>
+{body}  </Scene>
+</X3D>
+'''
+
+
+def raid_models():
+    """The models of `x3d-view dis-send --raid`: a hostile, an interceptor and five explosion frames."""
+    red, gold = "1 0.16 0.22", "1 0.95 0.6"
+    hostile = shape(red, [(110, 0), (-70, 62), (-30, 0), (-70, -62)], faces="0 1 2 3 -1", lines="0 1 2 3 0 -1")
+    hostile += shape(red, [(-30, 16), (-30, -16), (-560, 0)], faces="0 1 2 -1", fade=0.55)
+    # A lock-on box round it.
+    for sx, sz in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+        hostile += shape(red, [(150 * sx, 90 * sz), (150 * sx, 150 * sz), (90 * sx, 150 * sz)], lines="0 1 2 -1")
+    dart = shape("1 1 1", [(60, 0), (-30, 20), (-30, -20)], faces="0 1 2 -1")
+    dart += shape(gold, [(-30, 14), (-30, -14), (-420, 0)], faces="0 1 2 -1", fade=0.25)
+    models = {"raider": model("A hostile of the raid", hostile), "interceptor": model("An interceptor", dart)}
+    frames = (("1 1 1", 70, 0.0), (gold, 150, 0.15), ("1 0.66 0.2", 230, 0.35), ("1 0.35 0.15", 300, 0.55), ("0.8 0.15 0.2", 350, 0.78))
+    for k, (colour, radius, fade) in enumerate(frames):
+        pts = ring(radius)
+        closed = " ".join(str(i) for i in range(len(pts))) + " 0 -1"
+        body = shape(colour, pts, lines=closed, fade=fade, width=4)
+        if k < 3:
+            core = ring(radius * (0.75 - 0.2 * k))
+            body += shape(colour, core, faces=" ".join(str(i) for i in range(len(core))) + " -1", fade=fade + 0.2)
+        # Sparks.
+        spokes, index = [], []
+        for s in range(10):
+            a = 2 * math.pi * (s + 0.3 * k) / 10
+            for r in (radius * 1.08, radius * (1.45 if s % 2 else 1.25)):
+                spokes.append((r * math.cos(a), r * math.sin(a)))
+            index.append(f"{2 * s} {2 * s + 1} -1")
+        body += shape(colour, spokes, lines=" ".join(index), fade=fade)
+        models[f"blast{k + 1}"] = model(f"Explosion frame {k + 1}", body)
+    return models
+
+
 def scene():
     out = []
     a = out.append
@@ -213,6 +277,13 @@ def scene():
       <DISEntityTypeMapping kind="1" domain="3" url='"dis/sea.x3d"'/>
       <DISEntityTypeMapping kind="1" domain="1" url='"dis/land.x3d"'/>
       <DISEntityTypeMapping url='"dis/other.x3d"'/>
+      <DISEntityTypeMapping kind="1" domain="2" category="99" url='"dis/raider.x3d"'/>
+      <DISEntityTypeMapping kind="2" domain="2" url='"dis/interceptor.x3d"'/>
+      <DISEntityTypeMapping kind="2" domain="9" category="1" url='"dis/blast1.x3d"'/>
+      <DISEntityTypeMapping kind="2" domain="9" category="2" url='"dis/blast2.x3d"'/>
+      <DISEntityTypeMapping kind="2" domain="9" category="3" url='"dis/blast3.x3d"'/>
+      <DISEntityTypeMapping kind="2" domain="9" category="4" url='"dis/blast4.x3d"'/>
+      <DISEntityTypeMapping kind="2" domain="9" category="5" url='"dis/blast5.x3d"'/>
     </DISEntityManager>
     <EspduTransform DEF="Buoy" networkMode="networkWriter" address="239.1.2.3" port="3000"
         siteID="1" applicationID="1" entityID="9" marking="BUOY 09" entityKind="1" entityDomain="3"
@@ -237,6 +308,9 @@ def main():
     for name in GLYPHS:
         with open(os.path.join(ROOT, "scenes", "dis", f"{name}.x3d"), "w") as f:
             f.write(glyph(name))
+    for name, text in raid_models().items():
+        with open(os.path.join(ROOT, "scenes", "dis", f"{name}.x3d"), "w") as f:
+            f.write(text)
     with open(os.path.join(ROOT, "scenes", "27_dis_scope.x3d"), "w") as f:
         f.write(scene())
 
