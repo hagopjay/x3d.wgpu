@@ -217,9 +217,9 @@ impl Scene {
                     let ty = crate::sound::LIVE_FIELDS.iter().find(|(n, _)| *n == field)?.1;
                     Some(match ty {
                         "SFBool" => Field::Value(Value::Bool(text.trim() == "true")),
-                        "SFTime" => Field::Value(Value::Time(text.trim().parse().unwrap_or(0.0))),
+                        "SFTime" => Field::Value(Value::Time(crate::fields::double(text.trim()).unwrap_or(0.0))),
                         "SFVec3f" => {
-                            let p: Vec<f32> = text.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                            let p: Vec<f32> = crate::fields::floats(&text).filter_map(Result::ok).collect();
                             Field::Value(Value::Vec3(glam::Vec3::new(
                                 *p.first().unwrap_or(&0.0),
                                 *p.get(1).unwrap_or(&0.0),
@@ -227,7 +227,7 @@ impl Scene {
                             )))
                         }
                         "SFString" => Field::Text(text.trim().trim_matches('"').to_owned()),
-                        _ => Field::Value(Value::Float(text.trim().parse().unwrap_or(0.0))),
+                        _ => Field::Value(Value::Float(crate::fields::float(text.trim()).unwrap_or(0.0))),
                     })
                 }
                 Target::Motion(m) => {

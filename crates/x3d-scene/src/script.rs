@@ -191,7 +191,7 @@ fn initial(field: &ScriptField) -> Option<Vec<f32>> {
         .map(|t| match t {
             "true" | "TRUE" => Some(1.0),
             "false" | "FALSE" => Some(0.0),
-            t => t.parse().ok(),
+            t => crate::fields::float(t).ok(),
         })
         .collect::<Option<_>>()?;
     (!v.is_empty()).then_some(v)

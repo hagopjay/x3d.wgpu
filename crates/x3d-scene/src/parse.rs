@@ -157,7 +157,32 @@ fn parse_inner(xml: &str, opts: &LoadOptions, dir: Option<&Path>, state: &mut In
     let doc = Document::parse_with_options(xml, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() })?;
     let scene_el = doc.descendants().find(|n| n.has_tag_name("Scene")).ok_or(Error::NoScene)?;
 
+    let lenient = LenientFields::begin(!opts.strict);
     let mut loader = Loader::new(&doc, opts, dir, state);
+    let units = units_of(&doc, &mut loader.scene.report);
+    let mut twice: Vec<&str> = loader.redefs.keys().copied().collect();
+    twice.sort_unstable();
+    for d in twice {
+        loader.scene.report.warn(format!(
+            "DEF '{d}' names {} nodes: each USE takes the nearest one before it, ROUTEs the last",
+            loader.redefs[d].len()
+        ));
+    }
+    // Restores the outer file's angle unit when this file (an Inline's) is done, or fails.
+    let _angles = AngleUnit::begin(units.angle);
+    let root = Mat4::from_scale(Vec3::splat(units.length as f32));
+    if units.length != 1.0 {
+        loader.length_unit = units.length as f32;
+        loader.scene.nodes[0] =
+            crate::runtime::TransformNode { local: crate::runtime::Local::Fixed(root), world: root, parent: None };
+        loader.scene.report.approximated(
+            "UNIT length: the whole scene is scaled to metres at its root (RigidBody physics and geospatial \
+             coordinates are not converted)",
+        );
+    }
+    if units.mass != 1.0 || units.force != 1.0 {
+        loader.scene.report.approximated("UNIT mass / force: not applied (physics uses the values as written)");
+    }
     if loader.inline.geo.is_none() {
         if let Some((frame, implicit)) = geo_load::initial_frame(&doc) {
             loader.inline.geo = Some(frame);
@@ -168,7 +193,7 @@ fn parse_inner(xml: &str, opts: &LoadOptions, dir: Option<&Path>, state: &mut In
             }
         }
     }
-    loader.children(scene_el, Mat4::IDENTITY, 0)?;
+    loader.children(scene_el, root, 0)?;
     loader.wire_routes(&doc);
     // Nodes behind PROTO interfaces join the event graph even when no ROUTE names them, so SAI can reach them.
     if let Some((_, notes)) = &expanded {
@@ -179,6 +204,13 @@ fn parse_inner(xml: &str, opts: &LoadOptions, dir: Option<&Path>, state: &mut In
     loader.count_silent_drops(scene_el);
     loader.finish_dis(&doc);
     let mut scene = loader.finish();
+    for e in lenient.take() {
+        match e {
+            Error::Field { .. } => scene.report.warn(format!("{e}; the field keeps its default")),
+            e => scene.report.warn(e.to_string()),
+        }
+    }
+    drop(lenient);
     // The tiles the first viewpoint needs are loaded now, so a still shows them; later ones stream.
     if scene.has_geo_lods() {
         scene.step_geo_lods(true);
@@ -203,6 +235,106 @@ fn parse_inner(xml: &str, opts: &LoadOptions, dir: Option<&Path>, state: &mut In
         }
     }
     Ok(scene)
+}
+
+thread_local! {
+    /// Field values that did not parse during a non-strict load, collected instead of ending it.
+    static FIELD_ERRORS: std::cell::RefCell<Option<Vec<Error>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// SFFloat and MFFloat fields that hold angles, which a `UNIT category='angle'` converts
+/// (SFRotation and MFRotation convert as they parse, in `fields`). Only values written in the
+/// file are converted: the defaults are radians already.
+fn angle_field(node: &str, field: &str) -> bool {
+    match field {
+        "creaseAngle" | "beamWidth" | "cutOffAngle" | "startAngle" | "endAngle" | "minAngle" | "maxAngle"
+        | "axis1Angle" | "axis2Angle" | "axis3Angle" | "diskAngle" | "skyAngle" | "groundAngle" | "coneInnerAngle"
+        | "coneOuterAngle" => true,
+        // OrthoViewpoint's and TextureProjectorParallel's fieldOfView is a rectangle, in lengths.
+        "fieldOfView" => !node.starts_with("Ortho") && node != "TextureProjectorParallel",
+        "rotation" => node == "TextureTransform",
+        "offset" => node == "CylinderSensor",
+        "angle" => node == "ConeEmitter",
+        _ => false,
+    }
+}
+
+/// The `<unit>` statements in a file's `<head>` (19775-1 4.3.6 and 7.2.5.5): a factor from each
+/// category's unit to the base unit (metre, radian, kilogram, newton), 1 for those not named.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Units {
+    length: f64,
+    angle: f64,
+    mass: f64,
+    force: f64,
+}
+
+fn units_of(doc: &Document, report: &mut crate::report::Report) -> Units {
+    let mut u = Units { length: 1.0, angle: 1.0, mass: 1.0, force: 1.0 };
+    let mut seen = HashSet::new();
+    let head = doc.root_element().children().find(|c| c.has_tag_name("head"));
+    for n in head.into_iter().flat_map(|h| h.children()).filter(|c| c.has_tag_name("unit")) {
+        let category = n.attribute("category").unwrap_or_default();
+        let name = n.attribute("name").unwrap_or_default();
+        let factor = n.attribute("conversionFactor").and_then(|t| crate::fields::double(t.trim()).ok());
+        let slot = match category {
+            "length" => &mut u.length,
+            "angle" => &mut u.angle,
+            "mass" => &mut u.mass,
+            "force" => &mut u.force,
+            other => {
+                report.warn(format!("UNIT '{name}': category '{other}' is not angle, force, length or mass"));
+                continue;
+            }
+        };
+        let Some(factor) = factor.filter(|f| *f > 0.0) else {
+            report.warn(format!("UNIT '{name}' ({category}): conversionFactor must be a positive number"));
+            continue;
+        };
+        if !seen.insert(category) {
+            report.warn(format!("UNIT: a second '{category}' unit ('{name}') is ignored"));
+            continue;
+        }
+        *slot = factor;
+    }
+    u
+}
+
+/// While one is alive, a field whose text does not parse (`size='1 NaN 1'`, `translation='1 2'`)
+/// keeps its default and becomes a warning, as X3D browsers treat a bad value, rather than an
+/// error that drops the whole file: one typo in a Transform used to lose the scene. Strict loads
+/// keep the error. Nested loads (Inline) collect their own and give the outer list back on drop.
+struct LenientFields(Option<Vec<Error>>);
+
+/// The angle unit of the file being read, put back as it was on drop (see [`crate::fields::angle_unit`]).
+struct AngleUnit(f64);
+
+impl AngleUnit {
+    fn begin(k: f64) -> Self {
+        Self(crate::fields::set_angle_unit(k))
+    }
+}
+
+impl Drop for AngleUnit {
+    fn drop(&mut self) {
+        crate::fields::set_angle_unit(self.0);
+    }
+}
+
+impl LenientFields {
+    fn begin(on: bool) -> Self {
+        Self(FIELD_ERRORS.with_borrow_mut(|sink| std::mem::replace(sink, on.then(Vec::new))))
+    }
+    fn take(&self) -> Vec<Error> {
+        FIELD_ERRORS.with_borrow_mut(|sink| sink.as_mut().map(std::mem::take).unwrap_or_default())
+    }
+}
+
+impl Drop for LenientFields {
+    fn drop(&mut self) {
+        let outer = self.0.take();
+        FIELD_ERRORS.with_borrow_mut(|sink| *sink = outer);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -230,17 +362,25 @@ impl NodeExt for Node<'_, '_> {
         self.document().text_pos_at(self.range().start).row
     }
     fn field<T: FieldValue>(&self, field: &str) -> Result<Option<T>> {
-        // 🦀 `Option::map` + `transpose` turns Option<Result<T>> into Result<Option<T>>.
-        self.attribute(field)
-            .map(|text| {
-                T::parse_field(text).map_err(|source| Error::Field {
-                    node: self.name().to_owned(),
-                    field: field.to_owned(),
-                    line: self.line(),
-                    source,
+        let Some(text) = self.attribute(field) else { return Ok(None) };
+        match T::parse_field(text) {
+            Ok(v) => {
+                let k = crate::fields::angle_unit();
+                Ok(Some(if k != 1.0 && angle_field(self.name(), field) { v.in_angle_unit(k as f32) } else { v }))
+            }
+            Err(source) => {
+                let e =
+                    Error::Field { node: self.name().to_owned(), field: field.to_owned(), line: self.line(), source };
+                // A non-strict load keeps going with the field's default (see `LenientFields`).
+                FIELD_ERRORS.with_borrow_mut(|sink| match sink {
+                    Some(list) => {
+                        list.push(e);
+                        Ok(None)
+                    }
+                    None => Err(e),
                 })
-            })
-            .transpose()
+            }
+        }
     }
     fn invalid(&self, message: impl Into<String>) -> Error {
         Error::Invalid { node: self.name().to_owned(), line: self.line(), message: message.into() }
@@ -398,12 +538,19 @@ fn is_silent(name: &str) -> bool {
 /// The `&'a mut InlineState` is *lent* to us by the caller; an Inline lends
 /// it on again (a "reborrow") to the nested load, then gets it back.
 struct Loader<'a, 'i> {
+    /// Every DEF by name, the last of a name winning (ROUTEs and SAI use this one).
     defs: HashMap<&'a str, Node<'a, 'i>>,
+    /// Names DEFed more than once, with every such node in document order: a USE takes the
+    /// nearest one before it (19775-1 4.4.3).
+    redefs: HashMap<&'a str, Vec<Node<'a, 'i>>>,
     opts: &'a LoadOptions,
     /// The folder the scene came from: Inline and texture urls are relative to it.
     dir: Option<&'a Path>,
     inline: &'a mut InlineState,
     scene: Scene,
+    /// This file's `UNIT category='length'` factor to metres (1 without one): the scene root is
+    /// scaled by it, so an Inline (whose file has its own units) is placed with its inverse.
+    length_unit: f32,
     /// MultiTextureCoordinate's sets past the first, bound to the faces by `finish_polygons` and taken by
     /// `polygon_mesh` (with each set's generator mode).
     pending_sets: Vec<(geometry::Binding<Vec3>, Option<crate::scene::TexGenMode>)>,
@@ -521,7 +668,14 @@ struct Loader<'a, 'i> {
 impl<'a, 'i> Loader<'a, 'i> {
     fn new(doc: &'a Document<'i>, opts: &'a LoadOptions, dir: Option<&'a Path>, inline: &'a mut InlineState) -> Self {
         // Index every DEF in the document up front.
-        let defs = doc.descendants().filter_map(|n| n.attribute("DEF").map(|d| (d, n))).collect();
+        let mut all: HashMap<&'a str, Vec<Node<'a, 'i>>> = HashMap::new();
+        for n in doc.descendants() {
+            if let Some(d) = n.attribute("DEF") {
+                all.entry(d).or_default().push(n);
+            }
+        }
+        let defs = all.iter().map(|(d, v)| (*d, *v.last().expect("one at least"))).collect();
+        let redefs: HashMap<&'a str, Vec<Node<'a, 'i>>> = all.into_iter().filter(|(_, v)| v.len() > 1).collect();
         let mut scene = Scene { headlight: true, ..Default::default() };
         scene.nodes.push(TransformNode::root());
         // ROUTE targets get event-graph nodes; so do DEFs a scene shares over the network (S8, a project
@@ -539,10 +693,12 @@ impl<'a, 'i> Loader<'a, 'i> {
             .collect();
         Self {
             defs,
+            redefs,
             opts,
             dir,
             inline,
             scene,
+            length_unit: 1.0,
             meshes: HashMap::new(),
             seen_navigation: false,
             seen_background: false,
@@ -630,16 +786,60 @@ impl<'a, 'i> Loader<'a, 'i> {
 
     /// Follow `USE='name'` to the node that `DEF`ined it.
     fn resolve(&self, n: Node<'a, 'i>) -> Result<Node<'a, 'i>> {
-        match n.attribute("USE") {
-            None => Ok(n),
-            Some(name) => self.defs.get(name).copied().ok_or_else(|| Error::MissingDef(name.to_owned())),
+        let Some(name) = n.attribute("USE") else { return Ok(n) };
+        // A name DEFed twice: the nearest DEF before this USE (or, for a USE ahead of every DEF,
+        // which X3D does not allow, the first).
+        if let Some(all) = self.redefs.get(name) {
+            let at = n.range().start;
+            return Ok(all.iter().rev().find(|d| d.range().start < at).copied().unwrap_or(all[0]));
         }
+        self.defs.get(name).copied().ok_or_else(|| Error::MissingDef(name.to_owned()))
+    }
+
+    /// A primitive's size, which X3D wants above 0: a negative one would turn the shape inside out
+    /// (normals in, faces culled from outside), so it is taken as its size, with a warning.
+    fn length_of(&mut self, g: Node<'a, 'i>, field: &str, default: f32) -> Result<f32> {
+        let v: f32 = g.field_or(field, default)?;
+        if v < 0.0 {
+            self.scene.report.warn(format!("{}: {field}='{v}' is negative; {} is drawn", g.label(), -v));
+        }
+        Ok(v.abs())
+    }
+
+    /// [`Self::length_of`] for a Box's three sizes.
+    fn size_of(&mut self, g: Node<'a, 'i>, field: &str, default: Vec3) -> Result<Vec3> {
+        let v: Vec3 = g.field_or(field, default)?;
+        if v.cmplt(Vec3::ZERO).any() {
+            self.scene.report.warn(format!(
+                "{}: {field}='{} {} {}' has a negative size; its sizes are drawn",
+                g.label(),
+                v.x,
+                v.y,
+                v.z
+            ));
+        }
+        Ok(v.abs())
+    }
+
+    /// A USE whose DEF is missing, in a non-strict load: it is left out with a warning, as a
+    /// browser would, rather than ending the load.
+    fn skip_missing_use(&self, n: Node<'a, 'i>) -> bool {
+        let Some(name) = n.attribute("USE") else { return false };
+        if self.opts.strict || self.defs.contains_key(name) {
+            return false;
+        }
+        // Reported with the field errors (`LenientFields`), which a `&self` can reach.
+        let e = n.invalid(format!("USE='{name}' has no matching DEF; left out"));
+        FIELD_ERRORS.with_borrow_mut(|sink| sink.as_mut().map(|list| list.push(e))).is_some()
     }
 
     /// The first child element (USE resolved) whose name is in `names`.
     fn child(&self, n: Node<'a, 'i>, names: &[&str]) -> Result<Option<Node<'a, 'i>>> {
         for c in elements(n) {
             if names.contains(&c.name()) {
+                if self.skip_missing_use(c) {
+                    return Ok(None);
+                }
                 return self.resolve(c).map(Some);
             }
         }
@@ -729,9 +929,31 @@ impl<'a, 'i> Loader<'a, 'i> {
 
     fn visit_unpicked(&mut self, n: Node<'a, 'i>, world: Mat4, depth: usize) -> Result<()> {
         if depth > MAX_DEPTH {
-            return Err(Error::TooDeep(MAX_DEPTH));
+            if self.opts.strict {
+                return Err(Error::TooDeep(MAX_DEPTH));
+            }
+            let w = format!("nodes nested deeper than {MAX_DEPTH} levels are left out");
+            if !self.scene.report.warnings.contains(&w) {
+                self.scene.report.warn(w);
+            }
+            return Ok(());
         }
+        if self.skip_missing_use(n) {
+            return Ok(());
+        }
+        let used = n;
         let n = self.resolve(n)?;
+        // A USE inside the node it names would draw itself forever (X3D forbids it).
+        if used != n && used.ancestors().any(|a| a == n) {
+            if self.opts.strict {
+                return Err(used.invalid(format!(
+                    "USE='{}' is inside its own DEF (a cycle)",
+                    used.attribute("USE").unwrap_or_default()
+                )));
+            }
+            self.scene.report.warn(format!("{}: USE inside its own DEF (a cycle); left out", used.label()));
+            return Ok(());
+        }
         // X3D 4: grouping nodes and Shape have `visible`.
         let visible = n.field_or("visible", true)?;
         if n.attribute("DEF").is_some_and(|d| self.visible_targets.contains(d)) {
@@ -867,7 +1089,14 @@ impl<'a, 'i> Loader<'a, 'i> {
                 let group = self.scene.lod_groups;
                 self.scene.lod_groups += 1;
                 let center = world.transform_point3(n.field_or("center", Vec3::ZERO)?);
-                let range: Arc<[f32]> = n.field_or::<Vec<f32>>("range", Vec::new())?.into();
+                // 19775-1 25.4.3: the viewer's distance is measured in the LOD's own coordinates,
+                // scaling included; the renderer measures in the world, so the ranges are scaled
+                // into it (by the mean of the axes' scales, which is exact for a uniform scale, as
+                // a UNIT length or a model scaled to fit is).
+                let s = world.to_scale_rotation_translation().0.abs();
+                let to_world = (s.x * s.y * s.z).cbrt();
+                let range: Vec<f32> = n.field_or::<Vec<f32>>("range", Vec::new())?;
+                let range: Arc<[f32]> = range.into_iter().map(|r| r * to_world).collect();
                 // Only nodes are levels: a ROUTE, IMPORT or `field` written inside the LOD is not.
                 let levels = elements(n).filter(|c| is_node(c.tag_name().name())).count() as u32;
                 let mut level = 0;
@@ -946,14 +1175,16 @@ impl<'a, 'i> Loader<'a, 'i> {
                 if !std::mem::replace(&mut self.seen_navigation, true) {
                     self.scene.headlight = n.field_or("headlight", true)?;
                     let avatar: Vec<f32> = n.field_or("avatarSize", Vec::new())?;
+                    // Lengths (and a speed) in the file's length unit; the camera works in metres.
+                    let l = self.length_unit;
                     if let Some(&r) = avatar.first() {
                         self.avatar_radius = r.max(0.0);
                     }
                     let nav = &mut self.scene.navigation;
                     for (slot, v) in nav.avatar.iter_mut().zip(&avatar) {
-                        *slot = v.max(0.0);
+                        *slot = v.max(0.0) * l;
                     }
-                    nav.speed = n.field_or("speed", 1.0f32)?.max(0.0);
+                    nav.speed = n.field_or("speed", 1.0f32)?.max(0.0) * l;
                     let types: Vec<String> = n.field_or("type", Vec::new())?;
                     if !types.is_empty() {
                         nav.types = types.iter().map(|t| t.to_ascii_uppercase()).collect();
@@ -1350,6 +1581,9 @@ impl<'a, 'i> Loader<'a, 'i> {
         let mut appearance = None;
         let mut geometry = None;
         for c in elements(n) {
+            if self.skip_missing_use(c) {
+                continue; // a missing Appearance draws the default look; a missing geometry, nothing
+            }
             let c = self.resolve(c)?;
             if c.has_tag_name("Appearance") {
                 appearance = Some(c);
@@ -1460,17 +1694,17 @@ impl<'a, 'i> Loader<'a, 'i> {
         let segments = self.opts.segments;
         let parts = |side: bool, top: bool, bottom: bool| Parts { side, top, bottom };
         let mut mesh = match g.name() {
-            "Box" => geometry::cuboid(g.field_or("size", Vec3::splat(2.0))?),
-            "Sphere" => geometry::sphere(g.field_or("radius", 1.0)?, segments),
+            "Box" => geometry::cuboid(self.size_of(g, "size", Vec3::splat(2.0))?),
+            "Sphere" => geometry::sphere(self.length_of(g, "radius", 1.0)?, segments),
             "Cylinder" => geometry::cylinder(
-                g.field_or("radius", 1.0)?,
-                g.field_or("height", 2.0)?,
+                self.length_of(g, "radius", 1.0)?,
+                self.length_of(g, "height", 2.0)?,
                 parts(g.field_or("side", true)?, g.field_or("top", true)?, g.field_or("bottom", true)?),
                 segments,
             ),
             "Cone" => geometry::cone(
-                g.field_or("bottomRadius", 1.0)?,
-                g.field_or("height", 2.0)?,
+                self.length_of(g, "bottomRadius", 1.0)?,
+                self.length_of(g, "height", 2.0)?,
                 parts(g.field_or("side", true)?, false, g.field_or("bottom", true)?),
                 segments,
             ),
@@ -2491,11 +2725,6 @@ impl<'a, 'i> Loader<'a, 'i> {
     fn indexed_face_set(&mut self, g: Node<'a, 'i>) -> Result<Polygons> {
         let coord_index: Vec<i32> = g.field_or("coordIndex", Vec::new())?;
         let faces = to_faces(&coord_index);
-        if !g.field_or("convex", true)? && faces.iter().any(|f| f.len() > 3) {
-            self.scene
-                .report
-                .approximated("IndexedFaceSet convex='false' (fan-triangulated; see the ear-clipping quest)");
-        }
         self.finish_polygons(
             g,
             self.points(g)?,
@@ -3389,7 +3618,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             let value = f.attribute("value").unwrap_or("");
             let parsed = match f.attribute("type").unwrap_or("SFFloat") {
                 "SFFloat" => f32::parse_field(value).ok().map(Value::Float),
-                "SFTime" | "SFDouble" => value.trim().parse().ok().map(Value::Time),
+                "SFTime" | "SFDouble" => f64::parse_field(value).ok().map(Value::Time),
                 "SFInt32" => i32::parse_field(value).ok().map(Value::Int),
                 "SFBool" => bool::parse_field(value).ok().map(Value::Bool),
                 "SFVec2f" => Vec2::parse_field(value).ok().map(Value::Vec2),
@@ -4376,7 +4605,16 @@ impl<'a, 'i> Loader<'a, 'i> {
         let clips = self.clips.clone();
         let anchor = self.anchors.last().copied();
         let sensors = self.nearest_sensors();
-        self.scene.splice(&child, world, self.node(), (&scopes, &clips, anchor, self.layer), &sensors, &name);
+        // The child file is in metres at its root (its own UNIT applied there); this one's root
+        // scale is undone for it, so an Inline in millimetres under one in metres is not shrunk twice.
+        let unscale = Mat4::from_scale(Vec3::splat(1.0 / self.length_unit));
+        let first = self.scene.nodes.len();
+        self.scene.splice(&child, world * unscale, self.node(), (&scopes, &clips, anchor, self.layer), &sensors, &name);
+        if self.length_unit != 1.0 {
+            if let Some(r) = self.scene.nodes.get_mut(first) {
+                r.local = crate::runtime::Local::Fixed(unscale * r.local_matrix());
+            }
+        }
         Ok(())
     }
 
@@ -4962,9 +5200,40 @@ impl<'a, 'i> Loader<'a, 'i> {
             else {
                 continue;
             };
+            if let Some(missing) = [from, to].into_iter().find(|d| !self.defs.contains_key(d)) {
+                self.scene
+                    .report
+                    .warn(format!("ROUTE {from}.{from_field} → {to}.{to_field}: no DEF named '{missing}'"));
+                continue;
+            }
             let kind = |def: &str| self.defs.get(def).map_or("?", |n| n.tag_name().name());
             let (from_kind, to_kind) = (kind(from), kind(to));
-            match (self.anim_node(from), self.anim_node(to)) {
+            let from_type = self.defs.get(from).and_then(|n| field_type(*n, field_name(from_field), true));
+            let to_def = self.defs.get(to).copied();
+            let ids = (self.anim_node(from), self.anim_node(to));
+            let mismatch = ids.1.and_then(|to_id| -> Option<(&'static str, &'static str)> {
+                let a = from_type?;
+                let b = to_def.and_then(|n| field_type(n, field_name(to_field), false)).or_else(|| {
+                    let f = field_name(to_field);
+                    crate::access::fields_of(&self.scene.animation.nodes, to_id)
+                        .iter()
+                        .find(|(n, _)| *n == f)
+                        .map(|p| p.1)
+                })?;
+                (a != b).then_some((a, b))
+            });
+            // Pairs the cascade carries anyway (one value representation, or one value into a list
+            // of that kind): followed, with a warning, since another browser may refuse them.
+            let close = mismatch.is_some_and(|(a, b)| {
+                let base = |t: &'static str| match &t[2..] {
+                    "Color" | "Vec3f" => "Vec3f",
+                    "Time" | "Double" => "Double",
+                    "ColorRGBA" | "Vec4f" => "Vec4f",
+                    other => other,
+                };
+                base(a) == base(b)
+            });
+            match ids {
                 // A node kept only for its `visible` events takes nothing else.
                 (Some(_), Some(to))
                     if matches!(self.scene.animation.nodes[to as usize], AnimNode::Target(Target::Visible(_)))
@@ -4980,7 +5249,23 @@ impl<'a, 'i> Loader<'a, 'i> {
                         .report
                         .ignored(&format!("ROUTE to {to_kind}.{} (not animated here)", field_name(to_field)));
                 }
+                // 19775-1 4.4.8.2: a ROUTE joins fields of one type. Where both ends' types are
+                // known and differ, the far end could not use the events: the ROUTE is refused, both
+                // types named. SFVec3f and SFColor share a value here, so that pair is followed.
+                (Some(_), Some(_)) if mismatch.is_some() && !close => {
+                    let (a, b) = mismatch.unwrap_or_default();
+                    self.scene.report.warn(format!(
+                        "ROUTE {from}.{from_field} ({a}) → {to}.{to_field} ({b}): the types differ; not followed"
+                    ));
+                }
                 (Some(from), Some(to)) => {
+                    if let Some((a, b)) = mismatch {
+                        self.scene.report.warn(format!(
+                            "ROUTE {}.{from_field} ({a}) → {}.{to_field} ({b}): X3D wants one type; followed",
+                            r.attribute("fromNode").unwrap_or_default(),
+                            r.attribute("toNode").unwrap_or_default()
+                        ));
+                    }
                     // A CoordinateInterpolator into a Coordinate: the morph takes the interpolator's rows.
                     if let (
                         AnimNode::Behaviour(Behaviour::Interpolator { key, values: KeyValues::Coords(rows) }),
@@ -5713,6 +5998,78 @@ fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
         return None;
     }
     crate::fields::base64_decode(payload)
+}
+
+/// The X3D type of a field (normal form, no `set_` / `_changed`) of node `n`, where this loader
+/// knows it: a Script's own `<field>` declarations, and the outputs (`output`) of the common event
+/// sources. `None` where it does not know, and then a ROUTE is not type-checked.
+fn field_type(n: Node, field: &str, output: bool) -> Option<&'static str> {
+    const TYPES: &[&str] = &[
+        "SFBool",
+        "SFInt32",
+        "SFFloat",
+        "SFDouble",
+        "SFTime",
+        "SFString",
+        "SFVec2f",
+        "SFVec3f",
+        "SFVec4f",
+        "SFVec3d",
+        "SFColor",
+        "SFColorRGBA",
+        "SFRotation",
+        "SFNode",
+        "SFImage",
+        "SFMatrix3f",
+        "SFMatrix4f",
+        "MFBool",
+        "MFInt32",
+        "MFFloat",
+        "MFDouble",
+        "MFTime",
+        "MFString",
+        "MFVec2f",
+        "MFVec3f",
+        "MFVec4f",
+        "MFVec3d",
+        "MFColor",
+        "MFColorRGBA",
+        "MFRotation",
+        "MFNode",
+    ];
+    let name = n.tag_name().name();
+    if name == "Script" {
+        let f = elements(n)
+            .find(|c| c.has_tag_name("field") && c.attribute("name").is_some_and(|m| field_name(m) == field))?;
+        let t = f.attribute("type")?;
+        return TYPES.iter().find(|k| **k == t).copied();
+    }
+    if !output {
+        return None;
+    }
+    Some(match (name, field) {
+        ("TimeSensor", "fraction") => "SFFloat",
+        ("TimeSensor", "time" | "cycleTime" | "elapsedTime") => "SFTime",
+        (_, "isActive" | "isPaused" | "isOver" | "enabled") => "SFBool",
+        ("TouchSensor", "touchTime") => "SFTime",
+        ("TouchSensor", "hitPoint" | "hitNormal") => "SFVec3f",
+        ("ScalarInterpolator", "value") => "SFFloat",
+        ("PositionInterpolator", "value") => "SFVec3f",
+        ("PositionInterpolator2D", "value") => "SFVec2f",
+        ("ColorInterpolator", "value") => "SFColor",
+        ("OrientationInterpolator", "value") => "SFRotation",
+        ("CoordinateInterpolator" | "NormalInterpolator", "value") => "MFVec3f",
+        ("CoordinateInterpolator2D", "value") => "MFVec2f",
+        ("BooleanToggle", "toggle") => "SFBool",
+        ("BooleanSequencer", "value") | ("BooleanTrigger", "triggerTrue") => "SFBool",
+        ("IntegerSequencer", "value") | ("IntegerTrigger", "triggerValue") => "SFInt32",
+        ("TimeTrigger", "triggerTime") => "SFTime",
+        ("PlaneSensor", "translation") => "SFVec3f",
+        ("CylinderSensor" | "SphereSensor", "rotation") => "SFRotation",
+        ("ProximitySensor", "position") => "SFVec3f",
+        ("ProximitySensor", "orientation") => "SFRotation",
+        _ => return None,
+    })
 }
 
 /// Whether events into `field` (normal form) of event-graph node `node` change anything. Only the node

@@ -407,7 +407,7 @@ fn surface_area(d: &crate::Draw) -> f32 {
 }
 
 fn parse_vec3(s: &str) -> Option<Vec3> {
-    let mut it = s.split(|c: char| c.is_whitespace() || c == ',').filter(|t| !t.is_empty()).map(str::parse::<f32>);
+    let mut it = crate::fields::floats(s);
     match (it.next(), it.next(), it.next()) {
         (Some(Ok(x)), Some(Ok(y)), Some(Ok(z))) => Some(Vec3::new(x, y, z)),
         _ => None,

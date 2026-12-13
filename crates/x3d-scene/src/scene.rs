@@ -1550,7 +1550,11 @@ impl Scene {
         // Layer 0's: other layers have cameras of their own.
         let volumes = (self.volumes.iter().filter(|v| v.layer == 0))
             .map(|v| v.bounds().transformed(&self.nodes[v.node as usize].world));
-        self.draws.iter().filter(|d| d.layer == 0).map(Draw::world_bounds).chain(volumes).fold(Aabb::EMPTY, Aabb::union)
+        // A box that overflowed (a finite `scale='1e38 …'` times a finite point) would turn the
+        // camera framed from these bounds into NaN, so it is left out of the framing.
+        (self.draws.iter().filter(|d| d.layer == 0).map(Draw::world_bounds).chain(volumes))
+            .filter(|b| b.min.is_finite() && b.max.is_finite())
+            .fold(Aabb::EMPTY, Aabb::union)
     }
 
     /// The world-space box around every Gaussian splat (centres only), through each cloud's Transform.

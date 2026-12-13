@@ -154,7 +154,7 @@ impl Viewer {
     pub fn splat_info(&self) -> Vec<u32> {
         let n: usize = self.scene.splats.iter().map(|s| s.position.len()).sum();
         let d = self.scene.splats.iter().map(|s| s.sh_degree).max().unwrap_or(0);
-        vec![n as u32, d as u32]
+        vec![n as u32, u32::from(d)]
     }
 
     /// Where the GaussianSplats `DEF`ed `def` sits: its Transform's world matrix applied to the cloud's own centre (the
@@ -328,7 +328,7 @@ impl Viewer {
             .morphs
             .iter()
             .find(|m| m.def == def)
-            .map_or_else(Vec::new, |m| m.points.iter().flat_map(|p| p.to_array()).collect())
+            .map_or_else(Vec::new, |m| m.points.iter().flat_map(glam::Vec3::to_array).collect())
     }
 
     /// The event-graph index of the node `DEF`ed `def`, or −1 (no ROUTE names it): the handle the live edits below take.
@@ -594,7 +594,7 @@ impl Viewer {
     }
 
     pub fn pm_poll(&mut self) -> Vec<f32> {
-        self.pm.as_mut().and_then(|pm| pm.poll()).unwrap_or_default()
+        self.pm.as_mut().and_then(x3d_render::pm::ParticleMesh::poll).unwrap_or_default()
     }
 
     pub fn pm_free(&mut self) {
