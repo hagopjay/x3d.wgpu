@@ -30,7 +30,9 @@ function fail(message) {
 async function start() {
   await init();
   const notes = [];
-  for (const backend of ["webgpu", "gl"]) {
+  // ?backend=gl forces the fallback.
+  const forced = new URLSearchParams(location.search).get("backend");
+  for (const backend of forced === "gl" ? ["gl"] : ["webgpu", "gl"]) {
     try { viewer = await Viewer.create(scope, backend); break; } catch (e) { notes.push(`${backend}: ${e}`); }
   }
   if (!viewer) return fail(`No usable graphics API.\n${notes.join("\n")}`);
