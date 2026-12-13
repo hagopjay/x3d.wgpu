@@ -44,7 +44,7 @@ async function start() {
   viewer.load_scene(await (await fetch("./scenes/27_dis_scope.x3d")).text());
   try { viewer.set_option("bloom", 0.35); } catch { /* no HDR on this adapter */ }
   viewer.dis_start();
-  $("gpu").textContent = viewer.adapter().split(" (")[0];
+  $("gpu").textContent = viewer.adapter().split(" on ")[0].split(" (")[0];
   requestAnimationFrame(frame);
 }
 
