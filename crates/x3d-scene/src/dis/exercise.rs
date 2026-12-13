@@ -320,7 +320,7 @@ impl Exercise {
     }
 
     /// Geocentric → north, east, down at the origin.
-    fn world_to_ned(&self) -> DMat3 {
+    pub(super) fn world_to_ned(&self) -> DMat3 {
         // Scene axes are east, up, south: north = −z, east = x, down = −y.
         let rot = self.frame.0.rotate;
         let east = rot.transpose() * DVec3::X;

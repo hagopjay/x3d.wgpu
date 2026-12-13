@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Immersive" version="4.0">
+  <head><meta name="description" content="A hostile of the raid (scenes/27_dis_scope.x3d)"/></head>
+  <Scene>
+    <Shape>
+      <Appearance><UnlitMaterial emissiveColor="1 0.16 0.22" transparency="0.00"/></Appearance>
+      <IndexedFaceSet solid="false" coordIndex="0 1 2 3 -1"><Coordinate point="110 0 0 -70 0 62 -30 0 0 -70 0 -62"/></IndexedFaceSet>
+    </Shape>
+    <Shape>
+      <Appearance><UnlitMaterial emissiveColor="1 0.16 0.22" transparency="0.00"/><LineProperties linewidthScaleFactor="2"/></Appearance>
+      <IndexedLineSet coordIndex="0 1 2 3 0 -1"><Coordinate point="110 0 0 -70 0 62 -30 0 0 -70 0 -62"/></IndexedLineSet>
+    </Shape>
+    <Shape>
+      <Appearance><UnlitMaterial emissiveColor="1 0.16 0.22" transparency="0.55"/></Appearance>
+      <IndexedFaceSet solid="false" coordIndex="0 1 2 -1"><Coordinate point="-30 0 16 -30 0 -16 -560 0 0"/></IndexedFaceSet>
+    </Shape>
+    <Shape>
+      <Appearance><UnlitMaterial emissiveColor="1 0.16 0.22" transparency="0.00"/><LineProperties linewidthScaleFactor="2"/></Appearance>
+      <IndexedLineSet coordIndex="0 1 2 -1"><Coordinate point="150 0 90 150 0 150 90 0 150"/></IndexedLineSet>
+    </Shape>
+    <Shape>
+      <Appearance><UnlitMaterial emissiveColor="1 0.16 0.22" transparency="0.00"/><LineProperties linewidthScaleFactor="2"/></Appearance>
+      <IndexedLineSet coordIndex="0 1 2 -1"><Coordinate point="150 0 -90 150 0 -150 90 0 -150"/></IndexedLineSet>
+    </Shape>
+    <Shape>
+      <Appearance><UnlitMaterial emissiveColor="1 0.16 0.22" transparency="0.00"/><LineProperties linewidthScaleFactor="2"/></Appearance>
+      <IndexedLineSet coordIndex="0 1 2 -1"><Coordinate point="-150 0 90 -150 0 150 -90 0 150"/></IndexedLineSet>
+    </Shape>
+    <Shape>
+      <Appearance><UnlitMaterial emissiveColor="1 0.16 0.22" transparency="0.00"/><LineProperties linewidthScaleFactor="2"/></Appearance>
+      <IndexedLineSet coordIndex="0 1 2 -1"><Coordinate point="-150 0 -90 -150 0 -150 -90 0 -150"/></IndexedLineSet>
+    </Shape>
+  </Scene>
+</X3D>

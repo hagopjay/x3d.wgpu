@@ -4631,8 +4631,7 @@ impl<'a, 'i> Loader<'a, 'i> {
     /// The scene in the first of `urls` that is a file next to this one (cached; a cycle is refused).
     fn load_child(&mut self, n: Node<'a, 'i>, urls: &[String]) -> Result<Option<(Arc<Scene>, String)>> {
         let Some(dir) = self.dir else {
-            self.scene.report.unsupported(&format!("{} url (no folder: the scene was parsed from a string)", n.name()));
-            return Ok(None);
+            return self.load_provided_child(n, urls);
         };
         let found = urls.iter().filter(|u| !u.contains("://")).map(|u| dir.join(u)).find(|p| p.is_file());
         let Some(path) = found else {
@@ -4668,6 +4667,42 @@ impl<'a, 'i> Loader<'a, 'i> {
             }
         };
         Ok(Some((child, name)))
+    }
+
+    /// A child file of a scene that came from no folder: one the host handed over by name
+    /// ([`crate::spz::provide`], as the browser build does).
+    fn load_provided_child(&mut self, n: Node<'a, 'i>, urls: &[String]) -> Result<Option<(Arc<Scene>, String)>> {
+        let Some((url, bytes)) = urls.iter().find_map(|u| crate::spz::provided(u).map(|b| (u, b))) else {
+            self.scene.report.unsupported(&format!("{} url (no folder: the scene was parsed from a string)", n.name()));
+            return Ok(None);
+        };
+        let key = PathBuf::from(url);
+        if let Some(scene) = self.inline.cache.get(&key) {
+            return Ok(Some((Arc::clone(scene), url.clone())));
+        }
+        if self.inline.stack.contains(&key) {
+            self.scene.report.warn(format!("{url}: Inline cycle; not loaded again"));
+            return Ok(None);
+        }
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            self.scene.report.warn(format!("{url}: not UTF-8 text"));
+            return Ok(None);
+        };
+        self.inline.stack.push(key.clone());
+        let loaded = parse_inner(text, self.opts, None, self.inline);
+        self.inline.stack.pop();
+        match loaded {
+            Ok(scene) => {
+                let scene = Arc::new(scene);
+                self.inline.cache.insert(key, Arc::clone(&scene));
+                Ok(Some((scene, url.clone())))
+            }
+            Err(e) if !self.opts.strict => {
+                self.scene.report.warn(format!("{url}: {e}"));
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     // --- Environment -------------------------------------------------------

@@ -1103,6 +1103,8 @@ pub struct Dis {
     pub frame: Frame,
     /// Seconds without a PDU before a reader goes inactive (a manager's entity is removed then).
     pub heartbeat: f64,
+    /// PDU time of the last step.
+    pub now: f64,
     /// Seconds over which a reader glides from where it was shown to where a new PDU puts it (0 jumps).
     pub smoothing: f64,
     /// A writer sends when its dead reckoning is off by more than this…
@@ -1130,6 +1132,7 @@ impl Default for Dis {
             managers: Vec::new(),
             frame: Frame::default(),
             heartbeat: 12.0,
+            now: 0.0,
             smoothing: 0.4,
             threshold_metres: 1.0,
             threshold_radians: 3f64.to_radians(),
