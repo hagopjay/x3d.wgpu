@@ -316,9 +316,9 @@ fn geometry_prim(
                 let format = x3d_scene::meshfile::Format::sniff(&bytes, filename)
                     .ok_or_else(|| BridgeError::asset(filename, "not a mesh format USD export can read"))?;
                 let polys = x3d_scene::meshfile::read(&bytes, format).map_err(|e| BridgeError::asset(filename, e))?;
-                ("Mesh", mesh_body(&polys, ind, filename))
+                ("Mesh", mesh_body(&polys, ind, &asset_literal(filename)?))
             }
-            _ => ("Xform", format!("{ind}    custom asset x3drobotics:source = @{filename}@\n")),
+            _ => ("Xform", format!("{ind}    custom asset x3drobotics:source = {}\n", asset_literal(filename)?)),
         },
     };
     let _ = writeln!(out, "{ind}def {prim} \"{name}\" {schemas}\n{ind}{{");
@@ -364,7 +364,7 @@ fn mesh_body(polys: &x3d_scene::geometry::Polygons, ind: &str, source: &str) -> 
         if polys.ccw { "rightHanded" } else { "leftHanded" }
     );
     let _ = writeln!(s, "{ind}    uniform token subdivisionScheme = \"none\"");
-    let _ = writeln!(s, "{ind}    custom asset x3drobotics:source = @{source}@");
+    let _ = writeln!(s, "{ind}    custom asset x3drobotics:source = {source}");
     s
 }
 
@@ -385,7 +385,15 @@ fn xform_ops(out: &mut String, ind: &str, t: Transform3, scale: Option<Vec3>) {
 }
 
 fn esc(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('"', "\\\"")
+    text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r")
+}
+
+/// A USD asset path literal `@…@`: refuse what would end it early or break the line.
+fn asset_literal(path: &str) -> Result<String> {
+    if path.contains('@') || path.chars().any(char::is_control) {
+        return Err(BridgeError::asset(path, "asset path contains `@` or a control character"));
+    }
+    Ok(format!("@{path}@"))
 }
 
 #[cfg(test)]

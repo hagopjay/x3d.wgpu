@@ -202,3 +202,31 @@ fn tetra_glb_stand_in() -> Vec<u8> {
     glb.extend_from_slice(&bin);
     glb
 }
+
+#[test]
+fn x3d_input_meets_the_same_invariants_as_urdf() {
+    let model = RobotModel::parse(RICH).unwrap();
+    let x3d = model.to_x3d(&model.home_pose(), &X3dExportOptions::default()).unwrap();
+    // Swap a joint's limits: URDF would refuse lower > upper, so must X3D.
+    let swapped = x3d.replacen("name='lower' value='-2.8973'", "name='lower' value='9'", 1);
+    assert_ne!(swapped, x3d);
+    assert!(RobotModel::from_x3d(&swapped).is_err());
+    // A non-unit axis.
+    let axis = x3d.replacen("name='urdf.axis' value='0 0.6 0.8'", "name='urdf.axis' value='0 6 8'", 1);
+    assert_ne!(axis, x3d);
+    assert!(RobotModel::from_x3d(&axis).is_err());
+    // Extension text that would splice extra elements into a regenerated URDF.
+    let spliced =
+        x3d.replacen("&lt;calibration rising=\\\"0.1\\\"/&gt;", "&lt;a/&gt;&lt;joint name=\\\"evil\\\"/&gt;", 1);
+    assert_ne!(spliced, x3d, "fixture must contain the calibration extension");
+    assert!(RobotModel::from_x3d(&spliced).is_err());
+}
+
+#[test]
+fn usd_refuses_asset_paths_that_escape_their_literal() {
+    let urdf = r#"<robot name="r"><link name="a"><visual><geometry><mesh filename="x.stl@ evil"/></geometry></visual></link></robot>"#;
+    let model = RobotModel::parse(urdf).unwrap();
+    let options =
+        x3d_robotics::usd::UsdExportOptions { meshes: x3d_robotics::usd::UsdMeshes::Reference, ..Default::default() };
+    assert!(model.to_usda(&model.home_pose(), &options, None).is_err());
+}

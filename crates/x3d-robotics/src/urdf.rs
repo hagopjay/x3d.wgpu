@@ -155,9 +155,88 @@ pub(crate) fn assemble(
     if links.is_empty() {
         return Err(BridgeError::model("/robot", "robot has no links"));
     }
+    for link in links.values() {
+        validate_link(link)?;
+    }
+    for joint in &joints {
+        validate_joint(joint)?;
+    }
     let (root, children, parent_joints) = validate_tree(&links, &joints)?;
     validate_mimics(&joints)?;
     Ok(RobotModel { name, links, joints, extensions, root, children, parent_joints })
+}
+
+/// The value checks the URDF parser applies while reading, re-run on assembled parts
+/// so a model rebuilt from another source (X3D) meets the same invariants.
+fn validate_link(link: &Link) -> Result<()> {
+    let path = format!("/robot/link[{}]", link.name);
+    let finite_tf = |t: &Transform3| {
+        t.translation.is_finite() && t.rotation.is_finite() && (t.rotation.length() - 1.0).abs() < 1.0e-4
+    };
+    for (origin, geometry) in link
+        .visuals
+        .iter()
+        .map(|v| (&v.origin, &v.geometry))
+        .chain(link.collisions.iter().map(|c| (&c.origin, &c.geometry)))
+    {
+        if !finite_tf(origin) {
+            return Err(BridgeError::model(&path, "origin must be finite with a unit quaternion"));
+        }
+        let ok = match geometry {
+            Geometry::Box { size } => size.is_finite() && size.min_element() > 0.0,
+            Geometry::Sphere { radius } => radius.is_finite() && *radius > 0.0,
+            Geometry::Cylinder { radius, length } => {
+                radius.is_finite() && length.is_finite() && *radius > 0.0 && *length > 0.0
+            }
+            Geometry::Mesh { scale, .. } => scale.is_finite() && scale.abs().min_element() > 1.0e-8,
+        };
+        if !ok {
+            return Err(BridgeError::model(&path, "geometry dimensions must be finite and positive"));
+        }
+    }
+    for visual in &link.visuals {
+        if let Some(color) = visual.material.as_ref().and_then(|m| m.color) {
+            if !color.is_finite() || color.min_element() < 0.0 || color.max_element() > 1.0 {
+                return Err(BridgeError::model(&path, "material rgba components must be in 0..=1"));
+            }
+        }
+    }
+    if let Some(inertial) = &link.inertial {
+        let t = inertial.inertia;
+        let values = [inertial.mass, t.ixx, t.ixy, t.ixz, t.iyy, t.iyz, t.izz];
+        if !values.iter().all(|v| v.is_finite()) || inertial.mass <= 0.0 || !finite_tf(&inertial.origin) {
+            return Err(BridgeError::model(&path, "inertial must be finite with positive mass"));
+        }
+        if t.ixx < 0.0 || t.iyy < 0.0 || t.izz < 0.0 {
+            return Err(BridgeError::model(&path, "inertia diagonal must be nonnegative"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_joint(joint: &Joint) -> Result<()> {
+    let path = format!("/robot/joint[{}]", joint.name);
+    let o = joint.origin;
+    if !o.translation.is_finite() || !o.rotation.is_finite() || (o.rotation.length() - 1.0).abs() > 1.0e-4 {
+        return Err(BridgeError::model(&path, "origin must be finite with a unit quaternion"));
+    }
+    if joint.kind.is_scalar() && (!joint.axis.is_finite() || (joint.axis.length() - 1.0).abs() > 1.0e-4) {
+        return Err(BridgeError::model(&path, "scalar joint axis must be a finite unit vector"));
+    }
+    let l = joint.limit;
+    if [l.lower, l.upper, l.effort, l.velocity].into_iter().flatten().any(|v| !v.is_finite()) {
+        return Err(BridgeError::model(&path, "joint limits must be finite"));
+    }
+    if l.lower.zip(l.upper).is_some_and(|(lower, upper)| lower > upper) {
+        return Err(BridgeError::model(&path, "joint lower limit is greater than upper limit"));
+    }
+    if l.effort.is_some_and(|v| v <= 0.0) || l.velocity.is_some_and(|v| v <= 0.0) {
+        return Err(BridgeError::model(&path, "effort and velocity limits must be positive"));
+    }
+    if joint.parent == joint.child {
+        return Err(BridgeError::model(&path, "parent and child must be different links"));
+    }
+    Ok(())
 }
 
 /// Child elements of `node` not named in `known`, as the exact source text.

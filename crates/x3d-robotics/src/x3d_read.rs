@@ -170,7 +170,20 @@ impl RobotModel {
             ));
         }
         joints.sort_by_key(|(index, _)| *index);
-        let joints = joints.into_iter().map(|(_, joint)| joint).collect();
+        let joints: Vec<Joint> = joints.into_iter().map(|(_, joint)| joint).collect();
+        // Raw extension XML goes verbatim into to_urdf(): from an untrusted X3D, accept only
+        // single well-formed elements, so it cannot splice extra structure into the URDF.
+        let all_extensions = extensions
+            .iter()
+            .chain(links.values().flat_map(|l: &Link| l.extensions.iter()))
+            .chain(joints.iter().flat_map(|j: &Joint| j.extensions.iter()));
+        for raw in all_extensions {
+            let well_formed =
+                Document::parse(raw).is_ok_and(|d| d.root().children().filter(|n| n.is_element()).count() == 1);
+            if !well_formed {
+                return Err(BridgeError::model("/X3D", "urdf.extensions entry is not one well-formed XML element"));
+            }
+        }
         RobotModel::from_parts(name, links, joints, extensions)
     }
 }

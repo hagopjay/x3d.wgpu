@@ -903,7 +903,9 @@ fn write_actuators(model: &RobotModel, out: &mut String) -> Result<()> {
             let act = def_token("RB_ACT_", &target.name);
             let segments = match target.kind {
                 JointKind::Prismatic => 1,
-                _ => (((upper - lower) * multiplier.abs()) / std::f64::consts::FRAC_PI_4).ceil().max(1.0) as usize,
+                // ≤ 45° per key keeps SLERP exact; the cap bounds what a hostile range can allocate.
+                _ => (((upper - lower) * multiplier.abs()) / std::f64::consts::FRAC_PI_4).ceil().clamp(1.0, 4096.0)
+                    as usize,
             };
             let mut keys = Vec::with_capacity(segments + 1);
             let mut values = Vec::with_capacity(segments + 1);
