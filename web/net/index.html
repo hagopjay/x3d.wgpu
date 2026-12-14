@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared scene — x3d.wgpu</title>
+<style>
+  :root { --bg:#061012; --panel:#0b1c1f; --line:#1d3a3e; --ink:#d8f3ef; --dim:#78a7a0; --acc:#ffb547; --ok:#5ce6b0; --bad:#ff6b6b; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body { background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, sans-serif; display: grid; grid-template: "bar bar" auto "view side" 1fr / 1fr 320px; }
+  header { grid-area: bar; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header b { font-size: 16px; margin-right: 8px; }
+  input { font: inherit; background: #031012; color: var(--ink); border: 1px solid var(--line); padding: 6px 8px; border-radius: 4px; width: 280px; }
+  button { font: inherit; background: #12302f; color: var(--ink); border: 1px solid var(--line); padding: 6px 12px; border-radius: 4px; cursor: pointer; min-height: 36px; }
+  button:hover { border-color: var(--acc); }
+  button[aria-pressed="true"] { background: var(--acc); color: #1b1203; }
+  #view { grid-area: view; position: relative; min-height: 0; }
+  #view canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  aside { grid-area: side; border-left: 1px solid var(--line); padding: 12px 14px; overflow: auto; background: var(--panel); }
+  h2 { font-size: 12px; letter-spacing: .08em; color: var(--dim); margin: 14px 0 6px; font-weight: 600; }
+  .row { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
+  .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .dim { color: var(--dim); }
+  #log div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tools { display: flex; flex-wrap: wrap; gap: 6px; }
+  @media (max-width: 800px) { body { grid-template: "bar" auto "view" 60vh "side" auto / 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <b>Shared scene</b>
+  <input id="url" aria-label="Relay room URL" value="ws://127.0.0.1:8081/sync/crate-lab?mode=ops">
+  <button id="join">Join</button>
+  <span id="status" class="dim">offline</span>
+  <span class="tools">
+    <button id="nudge">Move crate</button><button id="paint">Repaint</button><button id="grow">Scale lamp</button>
+    <button id="chaos" aria-pressed="false">Random edits</button>
+  </span>
+</header>
+<div id="view"><canvas id="c"></canvas></div>
+<aside>
+  <h2>THIS REPLICA</h2>
+  <div class="row"><span>peer id</span><span id="me" class="mono">–</span></div>
+  <div class="row"><span>shared-state digest</span><span id="digest" class="mono">–</span></div>
+  <div class="row"><span>ops applied</span><span id="applied" class="mono">0</span></div>
+  <div class="row"><span>overruled (older write lost)</span><span id="overruled" class="mono">0</span></div>
+  <div class="row"><span>waiting for an earlier op</span><span id="waiting" class="mono">0</span></div>
+  <div class="row"><span>lost ops detected</span><span id="gaps" class="mono">0</span></div>
+  <div class="row"><span>room log head</span><span id="head" class="mono">0</span></div>
+  <h2>PEERS IN THE ROOM</h2>
+  <div id="peers" class="mono dim">–</div>
+  <h2>OPS</h2>
+  <div id="log" class="mono dim"></div>
+  <p class="dim" style="margin-top:14px;font-size:12.5px">Each edit is a last-writer-wins op (Lamport time, then peer id) on a field the scene shares through <span class="mono">MetadataString name='sync'</span>. The relay (<span class="mono">x3dgo relay</span>) keeps the room's ops in one order, on disk; a page that joins late replays them. Two pages with the same digest show the same scene.</p>
+</aside>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
