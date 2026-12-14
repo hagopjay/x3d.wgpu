@@ -20,7 +20,7 @@ const ARM_URDF: &str = r#"
   <joint name="shoulder" type="revolute">
     <parent link="base"/><child link="upper_arm"/>
     <origin xyz="0 0 1"/><axis xyz="0 1 0"/>
-    <limit lower="-1.5" upper="1.5" effort="10" velocity="2"/>
+    <limit lower="-1.6" upper="1.6" effort="10" velocity="2"/>
   </joint>
   <joint name="elbow" type="revolute">
     <parent link="upper_arm"/><child link="tool"/>
@@ -31,7 +31,7 @@ const ARM_URDF: &str = r#"
 "#;
 
 fn minimal_options() -> X3dExportOptions {
-    X3dExportOptions { style: RobotStyle::minimal(), ..X3dExportOptions::default() }
+    X3dExportOptions { style: RobotStyle::minimal(), actuators: false, ..X3dExportOptions::default() }
 }
 
 #[test]
@@ -179,4 +179,27 @@ fn mesh_assets_embed_as_data_urls_through_the_resolver() {
 fn disconnected_kinematic_graph_is_rejected() {
     let result = RobotModel::parse("<robot name='broken'><link name='a'/><link name='b'/></robot>");
     assert!(result.is_err());
+}
+
+#[test]
+fn limit_tolerance_clamps_noise_at_a_hard_stop_but_still_rejects_garbage() {
+    let model = RobotModel::parse(ARM_URDF).unwrap();
+    let msg = |stamp, value: f64| JointState {
+        stamp_ns: stamp,
+        name: vec!["elbow".into()],
+        position: vec![value],
+        ..JointState::default()
+    };
+    // Strict default: a reading 0.2 mrad past the stop is refused.
+    let mut strict = JointStateAdapter::default();
+    assert!(strict.ingest(msg(1, 2.0002), &model).is_err());
+    // With a 1 mrad band it is clamped onto the stop and reported…
+    let mut tolerant =
+        JointStateAdapter::new(JointStateConfig { limit_tolerance: 1.0e-3, ..JointStateConfig::default() });
+    let report = tolerant.ingest(msg(1, 2.0002), &model).unwrap();
+    assert_eq!(report.clamped, vec!["elbow".to_owned()]);
+    assert_eq!(tolerant.latest().unwrap().pose.positions["elbow"], 2.0);
+    // …while a wild value is still rejected and the held pose is untouched.
+    assert!(tolerant.ingest(msg(2, 2.4), &model).is_err());
+    assert_eq!(tolerant.latest().unwrap().pose.positions["elbow"], 2.0);
 }

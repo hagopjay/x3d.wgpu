@@ -10,8 +10,8 @@ use roxmltree::{Document, Node};
 use crate::{
     error::{BridgeError, Result},
     model::{
-        Collision, Geometry, InertiaTensor, Inertial, Joint, JointKind, JointLimit, Link, Mimic, RobotModel,
-        Transform3, UrdfMaterial, Visual,
+        Collision, Geometry, InertiaTensor, Inertial, Joint, JointDynamics, JointKind, JointLimit, Link, Mimic,
+        RobotModel, SafetyController, Transform3, UrdfMaterial, Visual,
     },
 };
 
@@ -70,7 +70,8 @@ fn parse_urdf(xml: &str) -> Result<RobotModel> {
             .map(|collision| parse_collision(collision, &path))
             .collect::<Result<Vec<_>>>()?;
         let inertial = child(node, "inertial").map(|element| parse_inertial(element, &path)).transpose()?;
-        let link = Link { name: link_name.clone(), visuals, collisions, inertial };
+        let extensions = raw_extensions(xml, node, &["visual", "collision", "inertial"]);
+        let link = Link { name: link_name.clone(), visuals, collisions, inertial, extensions };
         if links.insert(link_name.clone(), link).is_some() {
             return Err(BridgeError::model(path, "duplicate link name"));
         }
@@ -118,19 +119,86 @@ fn parse_urdf(xml: &str) -> Result<RobotModel> {
         let axis = parse_axis(node, &kind, &path)?;
         let limit = parse_limit(node, &path)?;
         let mimic = child(node, "mimic").map(|element| parse_mimic(element, &path)).transpose()?;
-        joints.push(Joint { name: joint_name, kind, parent, child: child_link, origin, axis, limit, mimic });
+        let dynamics = child(node, "dynamics").map(|element| parse_dynamics(element, &path)).transpose()?;
+        let safety = child(node, "safety_controller").map(|element| parse_safety(element, &path)).transpose()?;
+        let extensions = raw_extensions(
+            xml,
+            node,
+            &["origin", "parent", "child", "axis", "limit", "mimic", "dynamics", "safety_controller"],
+        );
+        joints.push(Joint {
+            name: joint_name,
+            kind,
+            parent,
+            child: child_link,
+            origin,
+            axis,
+            limit,
+            mimic,
+            dynamics,
+            safety,
+            extensions,
+        });
     }
 
-    let (root, children, parent_joints) = validate_tree(&links, &joints)?;
-    validate_mimics(&joints)?;
-
-    Ok(RobotModel { name, links, joints, root, children, parent_joints })
+    let extensions = raw_extensions(xml, robot, &["material", "link", "joint"]);
+    assemble(name, links, joints, extensions)
 }
 
-fn validate_tree(
-    links: &BTreeMap<String, Link>,
-    joints: &[Joint],
-) -> Result<(String, BTreeMap<String, Vec<usize>>, BTreeMap<String, usize>)> {
+/// Validate a tree of links and joints and index it (shared by the URDF and X3D readers).
+pub(crate) fn assemble(
+    name: String,
+    links: BTreeMap<String, Link>,
+    joints: Vec<Joint>,
+    extensions: Vec<String>,
+) -> Result<RobotModel> {
+    if links.is_empty() {
+        return Err(BridgeError::model("/robot", "robot has no links"));
+    }
+    let (root, children, parent_joints) = validate_tree(&links, &joints)?;
+    validate_mimics(&joints)?;
+    Ok(RobotModel { name, links, joints, extensions, root, children, parent_joints })
+}
+
+/// Child elements of `node` not named in `known`, as the exact source text.
+fn raw_extensions(xml: &str, node: Node<'_, '_>, known: &[&str]) -> Vec<String> {
+    node.children()
+        .filter(|child| child.is_element() && !known.contains(&child.tag_name().name()))
+        .map(|child| xml[child.range()].to_owned())
+        .collect()
+}
+
+fn parse_dynamics(node: Node<'_, '_>, path: &str) -> Result<JointDynamics> {
+    let path = format!("{path}/dynamics");
+    let mut dynamics = JointDynamics::default();
+    for attribute in node.attributes() {
+        match attribute.name() {
+            "damping" => dynamics.damping = Some(parse_number(attribute.value(), "damping", &path)?),
+            "friction" => dynamics.friction = Some(parse_number(attribute.value(), "friction", &path)?),
+            other => {
+                dynamics.extra.insert(other.to_owned(), attribute.value().to_owned());
+            }
+        }
+    }
+    Ok(dynamics)
+}
+
+fn parse_safety(node: Node<'_, '_>, path: &str) -> Result<SafetyController> {
+    let path = format!("{path}/safety_controller");
+    let optional =
+        |key: &str| -> Result<Option<f64>> { attr(node, key).map(|value| parse_number(value, key, &path)).transpose() };
+    Ok(SafetyController {
+        soft_lower_limit: optional("soft_lower_limit")?,
+        soft_upper_limit: optional("soft_upper_limit")?,
+        k_position: optional("k_position")?,
+        k_velocity: optional("k_velocity")?,
+    })
+}
+
+/// Root link, parent link → child joint indices, child link → parent joint index.
+type TreeIndex = (String, BTreeMap<String, Vec<usize>>, BTreeMap<String, usize>);
+
+fn validate_tree(links: &BTreeMap<String, Link>, joints: &[Joint]) -> Result<TreeIndex> {
     let mut children: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     let mut parent_joints = BTreeMap::new();
     let mut has_parent = BTreeSet::new();
@@ -231,7 +299,7 @@ fn parse_geometry(node: Node<'_, '_>, path: &str) -> Result<Geometry> {
     let geometry = child(node, "geometry").ok_or_else(|| BridgeError::model(path, "missing <geometry>"))?;
     let shape = geometry
         .children()
-        .find(|child| child.is_element())
+        .find(Node::is_element)
         .ok_or_else(|| BridgeError::model(path, "<geometry> has no shape"))?;
 
     match shape.tag_name().name() {
@@ -354,6 +422,17 @@ fn parse_origin(node: Node<'_, '_>, path: &str) -> Result<Transform3> {
     let Some(origin) = child(node, "origin") else { return Ok(Transform3::IDENTITY) };
     let translation =
         attr(origin, "xyz").map(|value| parse_vec3(value, "origin xyz", path)).transpose()?.unwrap_or(Vec3::ZERO);
+    // URDF written by this crate also carries the exact quaternion (x y z w); prefer it.
+    if let Some(quat) = origin.attribute(("urn:x3d-robotics", "quat")) {
+        let values = parse_float_list(quat, "origin quat", path)?;
+        let [x, y, z, w] = <[f32; 4]>::try_from(values)
+            .map_err(|_| BridgeError::model(path, "origin quat must contain four values"))?;
+        let rotation = Quat::from_xyzw(x, y, z, w);
+        if (rotation.length() - 1.0).abs() > 1.0e-4 {
+            return Err(BridgeError::model(path, "origin quat must be a unit quaternion"));
+        }
+        return Ok(Transform3 { translation, rotation });
+    }
     let rpy = attr(origin, "rpy").map(|value| parse_vec3(value, "origin rpy", path)).transpose()?.unwrap_or(Vec3::ZERO);
     let rotation = Quat::from_rotation_z(rpy.z) * Quat::from_rotation_y(rpy.y) * Quat::from_rotation_x(rpy.x);
     Ok(Transform3::new(translation, rotation))

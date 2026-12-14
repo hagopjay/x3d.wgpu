@@ -15,10 +15,16 @@ thiserror = { workspace = true }
 r2r = { version = "0.9.5", optional = true }
 futures = { version = "0.3", optional = true }
 
+[dev-dependencies]
+serde_json = { workspace = true }
+
 [features]
 default = []
 # Optional ROS 2 RCL adapter. Build with a sourced ROS 2 installation; the core stays ROS-free.
 ros2-r2r = ["dep:r2r", "dep:futures"]
+
+[[example]]
+name = "robot_hub"
 
 [[example]]
 name = "ros2_joint_states"

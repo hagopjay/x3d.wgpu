@@ -49,6 +49,7 @@
 //! URDF subset, axis conventions, optional ROS setup, and deliberate limits.
 
 pub mod assets;
+pub mod dynamics;
 pub mod error;
 pub mod joint_state;
 pub mod kinematics;
@@ -56,7 +57,10 @@ pub mod model;
 #[cfg(feature = "ros2-r2r")]
 pub mod ros2;
 pub mod urdf;
+mod urdf_write;
+pub mod usd;
 pub mod x3d;
+mod x3d_read;
 
 pub use assets::{AssetResolver, FileAssetResolver, MemoryAssetResolver};
 pub use error::{BridgeError, Result};
@@ -65,8 +69,8 @@ pub use joint_state::{
 };
 pub use kinematics::JointLimitPolicy;
 pub use model::{
-    Collision, Geometry, InertiaTensor, Inertial, Joint, JointKind, JointLimit, Link, Mimic, Pose, RobotModel,
-    Transform3, UrdfMaterial, Visual,
+    Collision, Geometry, InertiaTensor, Inertial, Joint, JointDynamics, JointKind, JointLimit, Link, Mimic, Pose,
+    RobotModel, SafetyController, Transform3, UrdfMaterial, Visual,
 };
 #[cfg(feature = "ros2-r2r")]
 pub use ros2::R2rJointStateSource;

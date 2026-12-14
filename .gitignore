@@ -6,3 +6,4 @@ screenshot-*.png
 web/dist/
 __pycache__/
 web/dis/dist/
+web/robotics/dist/

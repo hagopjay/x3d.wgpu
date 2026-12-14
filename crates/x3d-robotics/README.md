@@ -11,7 +11,39 @@ ROS 2 JointState ──▶ JointStateAdapter ───────────�
                  (optional r2r transport at the edge)
 ```
 
-The public model and semantic metadata are renderer-independent to leave room for USD, Omniverse, and Isaac Sim adapters. This crate does not implement those exporters.
+The public model and semantic metadata are renderer-independent. The X3D file is a complete, lossless robot description (`RobotModel::from_x3d`), and the same model exports a UsdPhysics articulation for Omniverse and Isaac Sim (`RobotModel::to_usda`).
+
+## The X3D link (schema `urn:x3d-robotics:2`)
+
+```text
+URDF ──parse──▶ RobotModel ──to_x3d──▶ hub.x3d ──from_x3d──▶ RobotModel ──to_urdf──▶ URDF
+                    │                     │                                    (bit-exact, tested)
+                    ├──to_usda──▶ robot.usda (UsdPhysics: articulation, bodies, mass, joints, drives)
+                    └──dynamics──▶ COM, holding torques, Jacobian, manipulability, DLS IK
+```
+
+- **Lossless.** Every URDF fact travels as typed X3D metadata (`MetadataFloat`/`MetadataDouble`, shortest round-trip formatting): joint origin (translation + exact quaternion), axis, limits, mimic, `<dynamics>` (vendor attributes verbatim), `<safety_controller>`, inertials, visual and collision geometry, materials, document order. Elements the crate does not interpret (`<transmission>`, `<gazebo>`, `<calibration>`, …) are carried as raw XML. `tests/x3d_link.rs` checks URDF → X3D → URDF model equality on a rich synthetic robot and on the Franka Panda, and that a second pass writes identical X3D.
+- **Live handles.** A `MetadataString name='sync'` names every joint motion Transform (`RB_MOTION_*`), link material (`RB_MAT_*`) and collision `Switch` (`RB_COLLISION_*`), so hosts address them without ROUTEs (x3d.wgpu `Viewer::handle`, S8 replication). This also fixes the live binding the first version lacked.
+- **Standard-node actuators** (`X3dExportOptions::actuators`, on by default): per movable joint a `ScalarInterpolator` relay `RB_DRIVE_*` (`set_fraction` 0..1 over the joint range) ROUTEd into an Orientation/PositionInterpolator sampled every ≤ 45°, which makes SLERP exact. Mimic joints follow their source. Any X3D 4 browser can pose the robot with plain events. The tests compare the event graph to the FK (≤ 5e-7 m on the Panda).
+- **Collision x-ray.** Collision geometry sits in a `Switch whichChoice='-1'`, so a viewer toggles what the physics engine will see.
+
+## USD / UsdPhysics
+
+`RobotModel::to_usda(pose, &UsdExportOptions, resolver)` writes a `.usda` stage with `PhysicsArticulationRootAPI`, one `PhysicsRigidBodyAPI` + `PhysicsMassAPI` body per link (diagonal inertia + principal axes from the full tensor), revolute/prismatic/fixed joints with `PhysicsDriveAPI`, and visual/collision meshes inlined as `UsdGeom.Mesh` (or kept as asset references). Where URDF and UsdPhysics differ:
+
+- UsdPhysics joints move about a principal axis token. Both joint frames are rotated by `align`, so any URDF axis maps exactly.
+- Angular limits are written in degrees.
+- Mimic becomes `PhysxMimicJointAPI` (Isaac Sim 4.5+; usd-core does not define it).
+
+`web/robotics/tools/usd_witness.py` checks a stage with Pixar's usd-core: units, articulation root, body count, total mass, body placement against the Rust FK, joint-frame closure at the posed values, and the `UsdPhysics` parser's own descriptors.
+
+## Dynamics
+
+`dynamics` gives centre of mass, static holding torques (with payloads), the geometric Jacobian (mimics folded in by the chain rule), translational manipulability and its ellipsoid, and damped-least-squares IK with a null-space rest pull for redundant arms.
+
+## Demo
+
+`web/robotics/build.sh` bakes the Franka Panda (Apache-2.0, `web/robotics/assets`) through all of the above, and builds a page where x3d.wgpu (WebAssembly, WebGPU) and a WebGL2 renderer draw the same hub.x3d side by side, driven by a fault-injected ROS JointState stream. See `web/robotics/README.md`.
 
 ## Core use
 
@@ -90,7 +122,7 @@ X3D output preserves stable metadata (`robot.schema`, `robot.name`, link and joi
 
 Supported input includes one connected rooted `<robot>` tree; link visuals/collisions and inertials; box, sphere, cylinder, and mesh geometry; origins (fixed-axis roll-pitch-yaw), axes, RGBA materials and texture URIs; fixed, revolute, continuous, and prismatic scalar motion; scalar limits; and `<mimic>` relationships.
 
-Planar/floating and unknown joint types are retained during parsing for inspection but rejected by scalar FK and X3D export. Other deliberate boundaries: expand xacro before parsing; transmissions, ros2_control, Gazebo extensions, plugin configuration, and arbitrary URDF extensions are not interpreted. Mimic values are computed from their source joint. ROS JointState updates are validated atomically, default to partial-update/hold-last behavior, ignore unknown names by default, reject stale non-zero timestamps by default, and use a configurable joint-limit policy.
+Planar/floating and unknown joint types are retained during parsing for inspection but rejected by scalar FK and X3D export. Other deliberate boundaries: expand xacro before parsing; transmissions, ros2_control, Gazebo extensions, plugin configuration, and arbitrary URDF extensions are not interpreted. Mimic values are computed from their source joint. ROS JointState updates are validated atomically, default to partial-update/hold-last behavior, ignore unknown names by default, reject stale non-zero timestamps by default, and use a configurable joint-limit policy. `JointStateConfig::limit_tolerance` adds a noise band: readings a hair past a hard stop (an open gripper parked on its limit) are clamped and reported, while out-of-range readings are still rejected. In the demo stream the strict default rejects 501 of 1,422 healthy messages; with a 1e-3 band exactly the injected faults are rejected.
 
 ## Workspace checks
 

@@ -107,6 +107,27 @@ pub struct Link {
     pub visuals: Vec<Visual>,
     pub collisions: Vec<Collision>,
     pub inertial: Option<Inertial>,
+    /// Child elements this crate does not interpret, kept verbatim (raw XML) so
+    /// URDF → X3D → URDF loses nothing it did not understand.
+    pub extensions: Vec<String>,
+}
+
+/// URDF `<dynamics>`: the two standard terms, plus any vendor attributes
+/// (Franka writes `gear_ratio`, `motor_inertia`, `K`, `D`, …) kept as text.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct JointDynamics {
+    pub damping: Option<f64>,
+    pub friction: Option<f64>,
+    pub extra: BTreeMap<String, String>,
+}
+
+/// URDF `<safety_controller>`: soft limits and the position/velocity gains.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SafetyController {
+    pub soft_lower_limit: Option<f64>,
+    pub soft_upper_limit: Option<f64>,
+    pub k_position: Option<f64>,
+    pub k_velocity: Option<f64>,
 }
 
 /// URDF joint type. Planar/floating and vendor-specific types are retained in the
@@ -171,6 +192,10 @@ pub struct Joint {
     pub axis: Vec3,
     pub limit: JointLimit,
     pub mimic: Option<Mimic>,
+    pub dynamics: Option<JointDynamics>,
+    pub safety: Option<SafetyController>,
+    /// Uninterpreted child elements (e.g. `<calibration>`), raw XML.
+    pub extensions: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -193,11 +218,14 @@ impl Pose {
 
 /// A validated URDF kinematic tree plus source data needed by exporters and future
 /// simulator adapters. Fields that define graph invariants are intentionally read-only.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RobotModel {
     pub(crate) name: String,
     pub(crate) links: BTreeMap<String, Link>,
     pub(crate) joints: Vec<Joint>,
+    /// Top-level elements this crate does not interpret (`<transmission>`, `<gazebo>`,
+    /// `<ros2_control>`, …), raw XML in document order.
+    pub(crate) extensions: Vec<String>,
     pub(crate) root: String,
     /// Parent link → joint indices, preserving URDF document order.
     pub(crate) children: BTreeMap<String, Vec<usize>>,
@@ -241,6 +269,39 @@ impl RobotModel {
             .iter()
             .filter(|joint| joint.kind.is_scalar() && joint.mimic.is_none())
             .map(|joint| joint.name.as_str())
+    }
+
+    /// Uninterpreted top-level URDF elements, raw XML.
+    pub fn extensions(&self) -> &[String] {
+        &self.extensions
+    }
+
+    /// The links in the order a depth-first walk from the root meets them (URDF joint order).
+    pub fn links_in_tree_order(&self) -> Vec<&str> {
+        let mut order = Vec::with_capacity(self.links.len());
+        let mut pending = vec![self.root.as_str()];
+        while let Some(link) = pending.pop() {
+            order.push(link);
+            for &index in self.children.get(link).into_iter().flatten().rev() {
+                pending.push(self.joints[index].child.as_str());
+            }
+        }
+        order
+    }
+
+    /// Child joint indices of a link, in URDF order.
+    pub fn child_joints(&self, link: &str) -> impl Iterator<Item = &Joint> {
+        self.children.get(link).into_iter().flatten().map(|&index| &self.joints[index])
+    }
+
+    /// Rebuild a model from parts, running the same tree and mimic validation as the URDF parser.
+    pub fn from_parts(
+        name: String,
+        links: BTreeMap<String, Link>,
+        joints: Vec<Joint>,
+        extensions: Vec<String>,
+    ) -> crate::Result<Self> {
+        crate::urdf::assemble(name, links, joints, extensions)
     }
 
     pub fn has_meshes(&self) -> bool {

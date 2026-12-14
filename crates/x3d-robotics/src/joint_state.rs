@@ -49,7 +49,7 @@ pub enum StaleMessagePolicy {
     Accept,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct JointStateConfig {
     pub unknown_joints: UnknownJointPolicy,
     pub stale_messages: StaleMessagePolicy,
@@ -57,6 +57,14 @@ pub struct JointStateConfig {
     /// When false, every non-mimic scalar joint must be present in every message
     /// that carries positions. ROS producers commonly publish partial updates.
     pub allow_partial: bool,
+    /// Overshoot past a hard limit (radians or metres) treated as sensor noise: such a
+    /// sample is clamped onto the limit and reported in `IngestReport::clamped`, whatever
+    /// `limits` says. Beyond it, `limits` decides. Zero (the default) disables the band.
+    ///
+    /// Why: a joint parked on its hard stop (an open gripper) reads a hair past it half
+    /// the time. `Reject` then discards a third of a healthy stream, while `Clamp` would
+    /// also swallow a wildly wrong reading. A band of ~1e-3 keeps both properties.
+    pub limit_tolerance: f64,
 }
 
 impl Default for JointStateConfig {
@@ -66,6 +74,7 @@ impl Default for JointStateConfig {
             stale_messages: StaleMessagePolicy::Drop,
             limits: JointLimitPolicy::Reject,
             allow_partial: true,
+            limit_tolerance: 0.0,
         }
     }
 }
@@ -163,11 +172,21 @@ impl JointStateAdapter {
                     return Err(BridgeError::State(format!("joint `{name}` position is not finite")));
                 }
                 let joint = model.joint(name).expect("known joint name came from the model");
+                let tolerance = self.config.limit_tolerance.max(0.0);
+                if tolerance > 0.0 && !matches!(joint.kind, crate::model::JointKind::Continuous) {
+                    let over = joint.limit.upper.filter(|upper| value > *upper && value - *upper <= tolerance);
+                    let under = joint.limit.lower.filter(|lower| value < *lower && *lower - value <= tolerance);
+                    if let Some(limit) = over.or(under) {
+                        value = limit;
+                        report.clamped.push(name.clone());
+                    }
+                }
+                let outside = joint.limit.lower.is_some_and(|lower| value < lower)
+                    || joint.limit.upper.is_some_and(|upper| value > upper);
                 if !matches!(joint.kind, crate::model::JointKind::Continuous)
                     && self.config.limits != JointLimitPolicy::Ignore
+                    && outside
                 {
-                    if joint.limit.lower.is_some_and(|lower| value < lower)
-                        || joint.limit.upper.is_some_and(|upper| value > upper)
                     {
                         match self.config.limits {
                             JointLimitPolicy::Reject => {

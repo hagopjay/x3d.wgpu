@@ -4777,6 +4777,7 @@ dependencies = [
  "glam 0.34.3",
  "r2r",
  "roxmltree",
+ "serde_json",
  "thiserror 2.0.21",
  "x3d-scene",
 ]
