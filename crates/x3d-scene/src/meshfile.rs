@@ -1,5 +1,5 @@
 //! Mesh files for InlineGeometry (X3D 4.1, Networking component): STL (ASCII and binary), PLY (ASCII and
-//! binary, either endianness) and Wavefront OBJ, each read into [`Polygons`].
+//! binary, either endianness), Wavefront OBJ and binary glTF (`.glb`, [`crate::gltfmesh`]), each read into [`Polygons`].
 //!
 //! What is kept: positions, faces (polygons; OBJ and PLY faces with more than three corners stay
 //! polygons and are fanned by the tessellator), per-vertex normals and colours (PLY), and texture
@@ -22,12 +22,16 @@ pub enum Format {
     Stl,
     Ply,
     Obj,
+    /// Binary glTF 2.0 (with the `gltf` feature; [`crate::gltfmesh`]).
+    Glb,
 }
 
 impl Format {
     pub fn sniff(bytes: &[u8], name: &str) -> Option<Format> {
         let lower = name.to_ascii_lowercase();
-        if bytes.starts_with(b"ply") {
+        if bytes.starts_with(b"glTF") || lower.ends_with(".glb") || name.starts_with("data:model/gltf-binary") {
+            Some(Format::Glb)
+        } else if bytes.starts_with(b"ply") {
             Some(Format::Ply)
         } else if lower.ends_with(".stl") || bytes.starts_with(b"solid") || name.starts_with("data:model/stl") {
             Some(Format::Stl)
@@ -47,6 +51,10 @@ pub fn read(bytes: &[u8], format: Format) -> Result<Polygons, String> {
         Format::Stl => stl(bytes)?,
         Format::Ply => ply(bytes)?,
         Format::Obj => obj(bytes)?,
+        #[cfg(feature = "gltf")]
+        Format::Glb => crate::gltfmesh::read(bytes)?,
+        #[cfg(not(feature = "gltf"))]
+        Format::Glb => return Err("GLB needs the `gltf` feature".into()),
     };
     polys.validate().map_err(|e| e.to_string())?;
     if polys.faces.is_empty() {

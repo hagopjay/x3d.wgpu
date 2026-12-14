@@ -37,9 +37,11 @@ stacker = "0.1"
 boa_engine = { version = "0.22", optional = true, default-features = false, features = ["js"] }
 
 [features]
-default = ["gzip"]
+default = ["gzip", "gltf"]
 wasm-script = ["dep:wasmi", "dep:sha2"]
 gzip = ["dep:flate2"]
+# InlineGeometry reads binary glTF (.glb) triangle geometry (gltfmesh.rs).
+gltf = ["dep:serde_json"]
 ecmascript = ["dep:boa_engine"]
 smart-asset = ["gzip", "dep:serde_json", "dep:sha2"]
 # Derive bytemuck::Pod on `Vertex` so renderers can upload it without copying.

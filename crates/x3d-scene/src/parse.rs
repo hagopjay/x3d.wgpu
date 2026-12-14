@@ -1888,7 +1888,7 @@ impl<'a, 'i> Loader<'a, 'i> {
         Ok(mesh)
     }
 
-    /// InlineGeometry (X3D 4.1): a mesh file (STL, PLY or OBJ; [`crate::meshfile`]) as this shape's geometry.
+    /// InlineGeometry (X3D 4.1): a mesh file (STL, PLY, OBJ or GLB; [`crate::meshfile`]) as this shape's geometry.
     /// `load='false'` draws nothing; `smooth` picks smooth or faceted normals where the file has none;
     /// `autoRefresh` is not run (a still).
     fn inline_geometry(&mut self, g: Node<'a, 'i>) -> Result<Option<Mesh>> {
@@ -1905,20 +1905,19 @@ impl<'a, 'i> Loader<'a, 'i> {
             } else if url.contains("://") {
                 tried.push(format!("{shown} (not fetched)"));
                 continue;
-            } else if let Some(dir) = self.dir {
-                match std::fs::read(dir.join(url)) {
-                    Ok(b) => b,
-                    Err(_) => {
-                        tried.push(format!("{shown} (no file)"));
-                        continue;
-                    }
-                }
+            } else if let Some(b) = self.dir.and_then(|dir| std::fs::read(dir.join(url)).ok()) {
+                b
+            } else if let Some(b) = crate::spz::provided(url) {
+                (*b).clone() // handed over by the host (the browser build), as for GaussianSplats
             } else {
-                tried.push(format!("{shown} (no folder)"));
+                tried.push(format!(
+                    "{shown} ({})",
+                    if self.dir.is_some() { "no file" } else { "no folder, not provided" }
+                ));
                 continue;
             };
             let Some(format) = Format::sniff(&bytes, url) else {
-                tried.push(format!("{shown} (not STL, PLY or OBJ)"));
+                tried.push(format!("{shown} (not STL, PLY, OBJ or GLB)"));
                 continue;
             };
             match read(&bytes, format) {
@@ -3770,7 +3769,18 @@ impl<'a, 'i> Loader<'a, 'i> {
                 nearest: false,
             }));
         }
+        // A file the host handed over (`spz::provide`; the browser build fetches it before `load_scene`).
+        let provided = || urls.iter().find_map(|u| crate::spz::provided(u).map(|b| (u, b)));
         let Some(dir) = self.dir else {
+            if let Some((u, b)) = provided() {
+                return Ok(Some(TextureRef {
+                    path: PathBuf::from(format!("provided:{u}")),
+                    repeat_s: el.field_or("repeatS", true)?,
+                    repeat_t: el.field_or("repeatT", true)?,
+                    inline: Some((*b).clone().into()),
+                    nearest: false,
+                }));
+            }
             self.scene.report.unsupported("ImageTexture (no folder: the scene was parsed from a string)");
             return Ok(None);
         };
