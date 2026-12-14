@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>X3D Robotics Hub · URDF ⇄ X3D ⇄ USD · x3d.wgpu</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <div class="brand"><span class="logo">X3D</span><div><h1>Robotics Hub</h1><p id="robotName">loading…</p></div></div>
+  <div class="thesis">One <b>X3D 4.1</b> file carries the whole robot: kinematics, inertia, limits, collision, provenance and live joint bindings. It round-trips URDF bit for bit, drives two renderers and exports a UsdPhysics articulation for Omniverse / Isaac Sim.</div>
+  <div id="chips"></div>
+</header>
+
+<main id="stage">
+  <section class="pane">
+    <canvas id="glA"></canvas><canvas id="ovA" class="ov"></canvas>
+    <div class="ptag"><b>ENGINE A</b> x3d.wgpu · Rust → WebAssembly → <span id="gpuA">WebGPU</span><small id="aNote">compiling the renderer…</small></div>
+    <div class="hud" id="hudA"></div>
+  </section>
+  <section class="pane">
+    <canvas id="glB"></canvas><canvas id="ovB" class="ov"></canvas>
+    <div class="ptag"><b>ENGINE B</b> hub renderer · kinematics read from hub.x3d<small id="bNote"></small></div>
+    <div class="layers">
+      <button data-layer="limits">limit arcs</button><button data-layer="axes">axes</button><button data-layer="trail">TCP trail</button>
+      <button data-layer="ellipsoid">manipulability</button><button data-layer="com">COM</button><button data-layer="heat">torque heat</button>
+      <button data-layer="twin">ROS twin</button><button data-layer="inertia">inertia</button><button data-layer="collision">collision x-ray</button><button data-layer="reach">reach cloud</button>
+    </div>
+    <div class="hud" id="hudB"></div>
+  </section>
+
+  <aside id="side">
+    <nav id="tabs"><button data-tab="joints">Joints</button><button data-tab="rosetta">Rosetta</button><button data-tab="ledger">Ledger</button><button data-tab="stream">ROS stream</button><button data-tab="omni">Omniverse</button></nav>
+    <div class="tab" id="tab-joints">
+      <div class="kpis"><div><small>phase</small><span id="phase">—</span></div></div>
+      <div class="kpis three"><div><small>payload</small><span id="payload">—</span></div><div><small>manipulability w</small><span id="manip">—</span></div><div><small>ROS twin drift</small><span id="drift">—</span></div></div>
+      <div class="jhead"><span></span><span>joint</span><span>q</span><span>limits · soft</span><span>|q̇|/v̇max</span><span>holding τ / τmax</span></div>
+      <div id="jointRows"></div>
+      <p class="note">Holding torque = what each motor must supply to hold the pose against gravity (static), from the URDF inertials carried in hub.x3d. Click a joint, or a link in engine B, to open its Rosetta.</p>
+    </div>
+    <div class="tab" id="tab-rosetta" hidden>
+      <p id="rosTitle"></p>
+      <h5>URDF <small>source</small></h5><pre id="rosUrdf"></pre>
+      <h5>X3D 4.1 <small>hub.x3d metadata (exact, typed)</small></h5><pre id="rosX3d"></pre>
+      <h5>USD <small>robot.usda · UsdPhysics</small></h5><pre id="rosUsd"></pre>
+      <div id="rosLink"></div>
+    </div>
+    <div class="tab" id="tab-ledger" hidden>
+      <p class="note">Grades: <b>C</b> computed or measured by a named tool here · <b>L</b> read or reasoned · <b>S</b> stated, not run.</p>
+      <div id="ledger"></div>
+    </div>
+    <div class="tab" id="tab-stream" hidden>
+      <div id="streamStats"></div>
+      <h5>Adapter events <small>click to jump</small></h5>
+      <div id="events"></div>
+    </div>
+    <div class="tab" id="tab-omni" hidden>
+      <div id="rosettaMap"></div>
+      <h5>Extension seams</h5>
+      <ul class="seams">
+        <li><b>Transport</b> · <code>JointStateAdapter</code> is transport-neutral: r2r ROS 2 today; DDS, Isaac ROS bridge or a Kit extension feed the same struct.</li>
+        <li><b>Assets</b> · <code>AssetResolver</code>: package://, file://, memory, or a Nucleus / content-addressed store.</li>
+        <li><b>Live edits</b> · every joint, material and collision switch is a <code>sync</code> handle: the x3d.wgpu S8 replication channel can mirror a twin across machines.</li>
+        <li><b>Standard X3D</b> · <code>RB_DRIVE_*.set_fraction</code> poses the robot in any X3D 4 browser, with no host code.</li>
+        <li><b>Schema</b> · <code>urn:x3d-robotics:2</code>, versioned; unknown URDF tags travel verbatim.</li>
+      </ul>
+      <h5>Files</h5><div id="downloads"></div>
+    </div>
+  </aside>
+</main>
+
+<footer id="bottom">
+  <div class="ctl"><button id="play">❚❚</button><select id="speed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select><span id="clock"></span><span id="loadNote"></span></div>
+  <canvas id="timeline"></canvas>
+</footer>
+<div id="fatal" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
