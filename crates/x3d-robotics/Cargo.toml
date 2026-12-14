@@ -1,0 +1,28 @@
+[package]
+name = "x3d-robotics"
+description = "URDF kinematics, live X3D scene binding, and a ROS 2 JointState seam for x3d.wgpu."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+x3d-scene = { workspace = true }
+glam = { workspace = true }
+roxmltree = { workspace = true }
+thiserror = { workspace = true }
+r2r = { version = "0.9.5", optional = true }
+futures = { version = "0.3", optional = true }
+
+[features]
+default = []
+# Optional ROS 2 RCL adapter. Build with a sourced ROS 2 installation; the core stays ROS-free.
+ros2-r2r = ["dep:r2r", "dep:futures"]
+
+[[example]]
+name = "ros2_joint_states"
+required-features = ["ros2-r2r"]
+
+[lints]
+workspace = true
