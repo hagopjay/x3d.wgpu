@@ -1888,7 +1888,7 @@ impl<'a, 'i> Loader<'a, 'i> {
         Ok(mesh)
     }
 
-    /// InlineGeometry (X3D 4.1): a mesh file (STL, PLY or OBJ; [`crate::meshfile`]) as this shape's geometry.
+    /// InlineGeometry (X3D 4.1): a mesh file (STL, PLY, OBJ or GLB; [`crate::meshfile`]) as this shape's geometry.
     /// `load='false'` draws nothing; `smooth` picks smooth or faceted normals where the file has none;
     /// `autoRefresh` is not run (a still).
     fn inline_geometry(&mut self, g: Node<'a, 'i>) -> Result<Option<Mesh>> {
@@ -1918,7 +1918,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                 continue;
             };
             let Some(format) = Format::sniff(&bytes, url) else {
-                tried.push(format!("{shown} (not STL, PLY or OBJ)"));
+                tried.push(format!("{shown} (not STL, PLY, OBJ or GLB)"));
                 continue;
             };
             match read(&bytes, format) {

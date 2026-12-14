@@ -41,6 +41,8 @@ pub mod geo;
 pub mod geolod;
 pub mod geometry;
 pub mod geometry2d;
+#[cfg(feature = "gltf")]
+pub mod gltfmesh;
 pub mod hanim;
 pub mod interp;
 pub mod layering;

@@ -458,3 +458,53 @@ fn the_acoustic_room_demo_has_a_room() {
     assert!((0.6..1.0).contains(&r.rt60) && r.wet > 0.6, "{r:?}");
     assert!(s.report.unsupported.is_empty(), "{:?}", s.report.unsupported);
 }
+
+/// A one-triangle GLB, built here so the test needs no fixture file.
+#[cfg(feature = "gltf")]
+fn tiny_glb() -> Vec<u8> {
+    let pos: Vec<u8> = [0f32, 0., 0., 3., 0., 0., 0., 0., -3.].iter().flat_map(|x| x.to_le_bytes()).collect();
+    let json = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"translation":[0,1,0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"buffers":[{"byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}]}"#;
+    let mut j = json.as_bytes().to_vec();
+    while j.len() % 4 != 0 {
+        j.push(b' ');
+    }
+    let mut out = b"glTF".to_vec();
+    out.extend(2u32.to_le_bytes());
+    out.extend(((12 + 8 + j.len() + 8 + pos.len()) as u32).to_le_bytes());
+    out.extend((j.len() as u32).to_le_bytes());
+    out.extend(b"JSON");
+    out.extend(&j);
+    out.extend((pos.len() as u32).to_le_bytes());
+    out.extend(b"BIN\0");
+    out.extend(&pos);
+    out
+}
+
+#[cfg(feature = "gltf")]
+#[test]
+fn inline_geometry_reads_glb() {
+    let g = tiny_glb();
+    let s = scene_dir(
+        &[("t.glb", &g)],
+        "<Shape><Appearance><Material/></Appearance><InlineGeometry url='\"t.glb\"'/></Shape>",
+    );
+    assert!(s.report.is_lossless(), "{}", s.report);
+    assert_eq!(s.draws.len(), 1);
+    assert_eq!(s.draws[0].mesh.indices.len(), 3);
+    assert_eq!(s.draws[0].mesh.bounds.max, glam::Vec3::new(3.0, 1.0, 0.0), "the node's translation is applied");
+}
+
+/// Real files: set X3D_GLB_DIR to a folder holding geo-bim's `confluence-features.glb` (IFC, 111 features) and
+/// `drillfield.glb` (Drillfield ground, 1 m grid + skirts). Skipped when unset.
+#[cfg(feature = "gltf")]
+#[test]
+fn inline_geometry_reads_geo_bim_glbs() {
+    let Ok(dir) = std::env::var("X3D_GLB_DIR") else { return };
+    let dir = std::path::Path::new(&dir);
+    for (name, tris) in [("confluence-features.glb", 11_292usize), ("drillfield.glb", 242_800)] {
+        let bytes = std::fs::read(dir.join(name)).unwrap();
+        let p = x3d_scene::gltfmesh::read(&bytes).unwrap();
+        assert_eq!(p.faces.len(), tris, "{name}");
+        p.validate().unwrap();
+    }
+}
