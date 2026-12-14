@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 4.0//EN" "https://www.web3d.org/specifications/x3d-4.0.dtd">
+<X3D profile="Immersive" version="4.0">
+  <head><meta name="description" content="Explosion frame 4 (scenes/27_dis_scope.x3d)"/></head>
+  <Scene>
+    <Shape>
+      <Appearance><UnlitMaterial emissiveColor="1 0.35 0.15" transparency="0.55"/><LineProperties linewidthScaleFactor="4"/></Appearance>
+      <IndexedLineSet coordIndex="0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 0 -1"><Coordinate point="300 0 0 296 0 47 285 0 93 267 0 136 243 0 176 212 0 212 176 0 243 136 0 267 93 0 285 47 0 296 0 0 300 -47 0 296 -93 0 285 -136 0 267 -176 0 243 -212 0 212 -243 0 176 -267 0 136 -285 0 93 -296 0 47 -300 0 0 -296 0 -47 -285 0 -93 -267 0 -136 -243 0 -176 -212 0 -212 -176 0 -243 -136 0 -267 -93 0 -285 -47 0 -296 -0 0 -300 47 0 -296 93 0 -285 136 0 -267 176 0 -243 212 0 -212 243 0 -176 267 0 -136 285 0 -93 296 0 -47"/></IndexedLineSet>
+    </Shape>
+    <Shape>
+      <Appearance><UnlitMaterial emissiveColor="1 0.35 0.15" transparency="0.55"/><LineProperties linewidthScaleFactor="2"/></Appearance>
+      <IndexedLineSet coordIndex="0 1 -1 2 3 -1 4 5 -1 6 7 -1 8 9 -1 10 11 -1 12 13 -1 14 15 -1 16 17 -1 18 19 -1"><Coordinate point="274 0 174 317 0 201 119 0 301 160 0 404 -81 0 314 -93 0 363 -250 0 207 -335 0 277 -323 0 20 -374 0 24 -274 0 -174 -367 0 -233 -119 0 -301 -138 0 -349 81 0 -314 108 0 -421 250 0 -207 289 0 -239 323 0 -20 434 0 -27"/></IndexedLineSet>
+    </Shape>
+  </Scene>
+</X3D>

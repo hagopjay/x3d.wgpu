@@ -268,6 +268,12 @@ enum Command {
         /// How many of the 31 tracks.
         #[arg(long, default_value_t = 31)]
         tracks: usize,
+        /// Add a raid on the centre: hostiles, interceptors and explosions, a new one every 28 s.
+        #[arg(long)]
+        raid: bool,
+        /// With `--raid`: hold fire, then launch at every raider at once.
+        #[arg(long, requires = "raid")]
+        volley: bool,
     },
 }
 
@@ -906,8 +912,10 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::DisSend { address, port, seconds, rate, tracks } => {
-            x3d_render::disnet::send_exercise(&address, port, seconds, rate, tracks)
+        Command::DisSend { address, port, seconds, rate, tracks, raid, volley } => {
+            use x3d_scene::dis::raid::Doctrine;
+            let raid = raid.then_some(if volley { Doctrine::Volley } else { Doctrine::Layered });
+            x3d_render::disnet::send_exercise(&address, port, seconds, rate, tracks, raid)
         }
         Command::Adapters { backend, budget, profile } => {
             let adapters = x3d_render::gpu::list_adapters(backend);

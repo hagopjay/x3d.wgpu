@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DIS scope — x3d.wgpu</title>
+<style>
+  :root { --bg:#020807; --panel:#04110e; --line:#0f3b31; --ink:#8ff7cf; --dim:#3f8f77; --hot:#ff4d63; --gold:#ffc24d; --sea:#5ce6da; --air:#69ffb0; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body { background: var(--bg); color: var(--ink); font: 10.5px/1.35 ui-monospace, Menlo, Consolas, monospace; overflow: hidden;
+         display: grid; grid-template: "head head head" auto "left mid right" 1fr "left strip right" 168px / minmax(340px, 24vw) 1fr minmax(300px, 24vw); gap: 4px; padding: 4px; }
+  header { grid-area: head; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; border: 1px solid var(--line); background: var(--panel); padding: 4px 10px; }
+  header b { font-size: 13px; letter-spacing: 3px; }
+  .big { font-size: 17px; font-weight: bold; }
+  .hot { color: var(--hot); } .gold { color: var(--gold); } .sea { color: var(--sea); } .air { color: var(--air); } .dim { color: var(--dim); }
+  button { font: inherit; color: var(--ink); background: #07201a; border: 1px solid var(--dim); padding: 3px 9px; cursor: pointer; }
+  button[aria-pressed="true"] { background: var(--ink); color: #02110c; font-weight: bold; }
+  .box { border: 1px solid var(--line); background: var(--panel); min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+  h2 { font: bold 10px ui-monospace, Menlo, monospace; letter-spacing: 2px; color: var(--dim); border-bottom: 1px solid var(--line); padding: 2px 6px; display: flex; justify-content: space-between; }
+  .col { display: flex; flex-direction: column; gap: 4px; min-height: 0; }
+  #left { grid-area: left; } #right { grid-area: right; }
+  #mid { grid-area: mid; position: relative; border: 1px solid var(--line); min-height: 0; }
+  #mid canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #overlay { pointer-events: none; }
+  #strip { grid-area: strip; }
+  .grow { flex: 1; }
+  table { width: 100%; border-collapse: collapse; white-space: nowrap; }
+  th { text-align: right; color: var(--dim); font-weight: normal; padding: 0 2px; }
+  td { text-align: right; padding: 0 2px; }
+  td:first-child, th:first-child { text-align: left; padding-left: 6px; }
+  tr.bandit { background: #2a070d; }
+  .log { flex: 1; overflow: hidden; padding: 2px 6px; white-space: nowrap; }
+  #hex { padding: 3px 6px; word-break: break-all; height: 96px; overflow: hidden; }
+  #hex i { font-style: normal; }
+  #detail { padding: 0 6px 3px; color: var(--dim); height: 30px; overflow: hidden; }
+  .chart { display: block; width: 100%; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; padding: 3px 6px; }
+  .stats div span { display: block; font-size: 15px; }
+  #error { position: absolute; inset: 0; display: none; place-content: center; text-align: center; padding: 20px; color: var(--hot); }
+  @media (max-width: 1000px) { body { overflow: auto; height: auto; display: flex; flex-direction: column; } #mid { height: 60vw; } #strip { height: 170px; } .col { height: 420px; } }
+</style>
+</head>
+<body>
+<header>
+  <b>DIS&nbsp;7 TACTICAL SCOPE</b>
+  <span class="dim">EX 1 · SITE 1 · 36.6N 122.5W · IEEE 1278.1</span>
+  <span>DOCTRINE <button id="layered" aria-pressed="true">LAYERED</button><button id="volley" aria-pressed="false">ONE BIG VOLLEY (V)</button></span>
+  <span><button id="pause" aria-pressed="false">PAUSE (space)</button> <button id="speed">SPEED 1×</button> <button id="labels" aria-pressed="true">LABELS (L)</button></span>
+  <span class="grow"></span>
+  <span>RAID <span id="raidNo" class="big">–</span> <span id="raidT" class="dim"></span></span>
+  <span class="air">SPLASHED <span id="splashed" class="big">0</span></span>
+  <span class="hot">LEAKED <span id="leaked" class="big">0</span></span>
+  <span class="dim" id="gpu">starting…</span>
+</header>
+
+<div class="col" id="left">
+  <div class="box grow"><h2><span>TRACKS</span><span id="trackCount"></span></h2>
+    <div class="log" style="padding:0"><table><thead><tr><th>mark</th><th>rng m</th><th>brg°</th><th>alt</th><th>m/s</th><th>DR</th><th>age s</th><th>err m</th></tr></thead><tbody id="tracks"></tbody></table></div>
+  </div>
+</div>
+
+<div id="mid"><canvas id="scope"></canvas><canvas id="overlay"></canvas><div id="error"></div></div>
+
+<div class="col" id="right">
+  <div class="box"><h2><span>WIRE</span><span>last second</span></h2>
+    <div class="stats"><div>PDU/s<span id="pps">0</span></div><div>kbit/s<span id="kbps">0</span></div><div>total PDUs<span id="total">0</span></div></div>
+    <canvas class="chart" id="rate" height="44"></canvas>
+    <canvas class="chart" id="types" height="66"></canvas>
+  </div>
+  <div class="box"><h2><span>ENGAGEMENT</span></h2><div class="log" id="events" style="height:118px;flex:none"></div></div>
+  <div class="box grow"><h2><span>PDU LOG</span><span>newest first</span></h2><div class="log" id="wire"></div></div>
+  <div class="box"><h2><span>OCTETS</span><span id="hexName"></span></h2><div id="hex"></div><div id="detail"></div></div>
+</div>
+
+<div id="strip" style="display:flex; gap:4px; min-height:0">
+  <div class="box grow"><h2><span>THREAT TIMELINE — range to centre, last 30 s</span><span><i class="hot">bandit</i> <i class="gold">shot</i></span></h2><canvas class="chart" id="threat" style="flex:1; min-height:0"></canvas></div>
+  <div class="box" style="width:34%"><h2><span>DEAD-RECKONING ERROR by algorithm, mean m</span></h2><canvas class="chart" id="dr" style="flex:1; min-height:0"></canvas></div>
+</div>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>

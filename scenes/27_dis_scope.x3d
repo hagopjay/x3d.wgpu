@@ -163,6 +163,13 @@
       <DISEntityTypeMapping kind="1" domain="3" url='"dis/sea.x3d"'/>
       <DISEntityTypeMapping kind="1" domain="1" url='"dis/land.x3d"'/>
       <DISEntityTypeMapping url='"dis/other.x3d"'/>
+      <DISEntityTypeMapping kind="1" domain="2" category="99" url='"dis/raider.x3d"'/>
+      <DISEntityTypeMapping kind="2" domain="2" url='"dis/interceptor.x3d"'/>
+      <DISEntityTypeMapping kind="2" domain="9" category="1" url='"dis/blast1.x3d"'/>
+      <DISEntityTypeMapping kind="2" domain="9" category="2" url='"dis/blast2.x3d"'/>
+      <DISEntityTypeMapping kind="2" domain="9" category="3" url='"dis/blast3.x3d"'/>
+      <DISEntityTypeMapping kind="2" domain="9" category="4" url='"dis/blast4.x3d"'/>
+      <DISEntityTypeMapping kind="2" domain="9" category="5" url='"dis/blast5.x3d"'/>
     </DISEntityManager>
     <EspduTransform DEF="Buoy" networkMode="networkWriter" address="239.1.2.3" port="3000"
         siteID="1" applicationID="1" entityID="9" marking="BUOY 09" entityKind="1" entityDomain="3"

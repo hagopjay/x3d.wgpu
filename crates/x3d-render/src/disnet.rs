@@ -105,8 +105,10 @@ pub fn send_exercise(
     seconds: Option<f64>,
     rate: Option<f64>,
     tracks: usize,
+    raid: Option<x3d_scene::dis::raid::Doctrine>,
 ) -> anyhow::Result<()> {
     use x3d_scene::dis::exercise::{Exercise, Sender};
+    use x3d_scene::dis::raid::Raid;
     let ip = ipv4(address).ok_or_else(|| anyhow::anyhow!("{address} is not an IPv4 address"))?;
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
     socket.set_broadcast(true)?;
@@ -114,6 +116,11 @@ pub fn send_exercise(
     let to = SocketAddr::from((ip, if port == 0 { DEFAULT_PORT } else { port }));
     let mut exercise = Exercise::standard();
     exercise.tracks.truncate(tracks.max(1));
+    let mut raid = raid.map(|d| {
+        let mut r = Raid::new(exercise.clone());
+        r.set_doctrine(d, 0.0);
+        r
+    });
     let mut sender = Sender::new(exercise);
     sender.fixed_rate = rate;
     let start = std::time::Instant::now();
@@ -129,13 +136,20 @@ pub fn send_exercise(
         if seconds.is_some_and(|s| elapsed >= s) {
             break;
         }
-        for pdu in sender.step(wall()) {
+        let now = wall();
+        let mut pdus = sender.step(now);
+        if let Some(r) = &mut raid {
+            pdus.extend(r.step(now));
+        }
+        for pdu in pdus {
             socket.send_to(&pdu, to)?;
             sent += 1;
         }
         if elapsed - last_report >= 1.0 {
             last_report = elapsed;
-            println!("{elapsed:6.1} s  {sent} PDUs");
+            let score =
+                raid.as_ref().map_or_else(String::new, |r| format!("  splashed {}  leaked {}", r.splashed, r.leaked));
+            println!("{elapsed:6.1} s  {sent} PDUs{score}");
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
