@@ -179,7 +179,7 @@ impl RobotModel {
             .chain(joints.iter().flat_map(|j: &Joint| j.extensions.iter()));
         for raw in all_extensions {
             let well_formed =
-                Document::parse(raw).is_ok_and(|d| d.root().children().filter(|n| n.is_element()).count() == 1);
+                Document::parse(raw).is_ok_and(|d| d.root().children().filter(Node::is_element).count() == 1);
             if !well_formed {
                 return Err(BridgeError::model("/X3D", "urdf.extensions entry is not one well-formed XML element"));
             }
