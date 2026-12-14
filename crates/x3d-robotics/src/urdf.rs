@@ -242,6 +242,9 @@ fn validate_tree(links: &BTreeMap<String, Link>, joints: &[Joint]) -> Result<Tre
     Ok((root, children, parent_joints))
 }
 
+/// Longest mimic chain accepted (real robots use one or two links).
+const MAX_MIMIC_CHAIN: usize = 64;
+
 fn validate_mimics(joints: &[Joint]) -> Result<()> {
     let by_name: BTreeMap<_, _> = joints.iter().map(|joint| (joint.name.as_str(), joint)).collect();
     for joint in joints {
@@ -265,6 +268,10 @@ fn validate_mimics(joints: &[Joint]) -> Result<()> {
         while let Some(next) = by_name.get(current).and_then(|current| current.mimic.as_ref()) {
             if !seen.insert(current) {
                 return Err(BridgeError::model(&path, "mimic cycle"));
+            }
+            // Resolution recurses along the chain: bound it so a hostile file cannot exhaust the stack.
+            if seen.len() > MAX_MIMIC_CHAIN {
+                return Err(BridgeError::model(&path, format!("mimic chain longer than {MAX_MIMIC_CHAIN}")));
             }
             current = next.joint.as_str();
         }

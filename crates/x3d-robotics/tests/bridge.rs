@@ -203,3 +203,36 @@ fn limit_tolerance_clamps_noise_at_a_hard_stop_but_still_rejects_garbage() {
     assert!(tolerant.ingest(msg(2, 2.4), &model).is_err());
     assert_eq!(tolerant.latest().unwrap().pose.positions["elbow"], 2.0);
 }
+
+#[test]
+fn file_resolver_stays_inside_its_roots_unless_trusted() {
+    use x3d_robotics::{AssetResolver, FileAssetResolver};
+    let dir = std::env::temp_dir().join(format!("x3d-robotics-confine-{}", std::process::id()));
+    let base = dir.join("robot");
+    std::fs::create_dir_all(base.join("meshes")).unwrap();
+    std::fs::write(base.join("meshes/ok.stl"), b"solid ok").unwrap();
+    std::fs::write(dir.join("secret.png"), b"not yours").unwrap();
+    let resolver = FileAssetResolver::new(&base);
+    assert!(resolver.read("meshes/ok.stl").is_ok());
+    assert!(resolver.read("../secret.png").is_err(), "`..` out of the base");
+    let absolute = dir.join("secret.png").display().to_string();
+    assert!(resolver.read(&absolute).is_err(), "absolute path");
+    assert!(resolver.read(&format!("file://{absolute}")).is_err(), "file:// URI");
+    assert!(FileAssetResolver::new(&base).allow_any_path(true).read(&absolute).is_ok(), "trusted opt-in");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn overlong_mimic_chains_are_refused_at_parse_time() {
+    let mut urdf = String::from("<robot name='chain'><link name='l0'/>");
+    for i in 1..=80 {
+        urdf.push_str(&format!("<link name='l{i}'/>"));
+        let mimic = if i > 1 { format!("<mimic joint='j{}'/>", i - 1) } else { String::new() };
+        urdf.push_str(&format!(
+            "<joint name='j{i}' type='revolute'><parent link='l{}'/><child link='l{i}'/><axis xyz='0 0 1'/><limit lower='-1' upper='1'/>{mimic}</joint>",
+            i - 1
+        ));
+    }
+    urdf.push_str("</robot>");
+    assert!(RobotModel::parse(&urdf).is_err());
+}
