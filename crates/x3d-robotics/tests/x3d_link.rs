@@ -230,3 +230,20 @@ fn usd_refuses_asset_paths_that_escape_their_literal() {
         x3d_robotics::usd::UsdExportOptions { meshes: x3d_robotics::usd::UsdMeshes::Reference, ..Default::default() };
     assert!(model.to_usda(&model.home_pose(), &options, None).is_err());
 }
+
+#[test]
+fn x3d_extensions_cannot_masquerade_as_urdf_structure() {
+    let model = RobotModel::parse(RICH).unwrap();
+    let x3d = model.to_x3d(&model.home_pose(), &X3dExportOptions::default()).unwrap();
+    // A joint-level extension renamed to a tag the URDF reader interprets.
+    let masquerade = x3d.replacen("&lt;calibration rising=\\\"0.1\\\"/&gt;", "&lt;limit lower=\\\"-9\\\"/&gt;", 1);
+    assert_ne!(masquerade, x3d);
+    assert!(RobotModel::from_x3d(&masquerade).is_err());
+    // A robot-level extension declaring a link.
+    let link = x3d.replacen("&lt;transmission", "&lt;link", 1);
+    assert_ne!(link, x3d);
+    assert!(RobotModel::from_x3d(&link).is_err());
+    // Two joints with one name.
+    let dup = x3d.replace("value='\"slide\"'", "value='\"twin\"'");
+    assert!(RobotModel::from_x3d(&dup).is_err());
+}

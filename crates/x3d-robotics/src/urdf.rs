@@ -158,7 +158,11 @@ pub(crate) fn assemble(
     for link in links.values() {
         validate_link(link)?;
     }
+    let mut names = BTreeSet::new();
     for joint in &joints {
+        if !names.insert(joint.name.as_str()) {
+            return Err(BridgeError::model(format!("/robot/joint[{}]", joint.name), "duplicate joint name"));
+        }
         validate_joint(joint)?;
     }
     let (root, children, parent_joints) = validate_tree(&links, &joints)?;

@@ -172,19 +172,36 @@ impl RobotModel {
         joints.sort_by_key(|(index, _)| *index);
         let joints: Vec<Joint> = joints.into_iter().map(|(_, joint)| joint).collect();
         // Raw extension XML goes verbatim into to_urdf(): from an untrusted X3D, accept only
-        // single well-formed elements, so it cannot splice extra structure into the URDF.
-        let all_extensions = extensions
-            .iter()
-            .chain(links.values().flat_map(|l: &Link| l.extensions.iter()))
-            .chain(joints.iter().flat_map(|j: &Joint| j.extensions.iter()));
-        for raw in all_extensions {
-            let well_formed =
-                Document::parse(raw).is_ok_and(|d| d.root().children().filter(Node::is_element).count() == 1);
-            if !well_formed {
-                return Err(BridgeError::model("/X3D", "urdf.extensions entry is not one well-formed XML element"));
+        // one well-formed element per entry, with no declaration or processing instruction,
+        // and never a tag the URDF reader interprets at that level.
+        let check = |raw: &str, reserved: &[&str]| -> Result<()> {
+            let ok = !raw.trim_start().starts_with("<?")
+                && Document::parse(raw).is_ok_and(|d| {
+                    let top: Vec<_> = d.root().children().filter(|n| !n.is_text()).collect();
+                    top.len() == 1 && top[0].is_element() && !reserved.contains(&top[0].tag_name().name())
+                });
+            if ok {
+                Ok(())
+            } else {
+                Err(BridgeError::model("/X3D", "urdf.extensions entry is not one plain, uninterpreted XML element"))
             }
+        };
+        for raw in &extensions {
+            check(raw, &["robot", "material", "link", "joint"])?;
         }
-        RobotModel::from_parts(name, links, joints, extensions)
+        for raw in links.values().flat_map(|l: &Link| l.extensions.iter()) {
+            check(raw, &["visual", "collision", "inertial"])?;
+        }
+        for raw in joints.iter().flat_map(|j: &Joint| j.extensions.iter()) {
+            check(raw, &["origin", "parent", "child", "axis", "limit", "mimic", "dynamics", "safety_controller"])?;
+        }
+        let model = RobotModel::from_parts(name, links, joints, extensions)?;
+        // Closing guard: the URDF this model writes must read back as the same model, so
+        // nothing in the X3D can mean one thing here and another to a URDF consumer.
+        if RobotModel::parse(&model.to_urdf()).ok().as_ref() != Some(&model) {
+            return Err(BridgeError::model("/X3D", "model does not survive URDF regeneration unchanged"));
+        }
+        Ok(model)
     }
 }
 
