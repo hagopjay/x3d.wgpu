@@ -508,3 +508,16 @@ fn inline_geometry_reads_geo_bim_glbs() {
         p.validate().unwrap();
     }
 }
+
+/// The browser build parses from a string (no folder) and hands files over first: InlineGeometry finds them there.
+#[cfg(feature = "gltf")]
+#[test]
+fn inline_geometry_reads_a_provided_glb_without_a_folder() {
+    x3d_scene::spz::provide("provided-ground.glb", tiny_glb());
+    let s = x3d_scene::parse_str(
+        "<X3D><Scene><Shape><InlineGeometry url='\"provided-ground.glb\"'/></Shape></Scene></X3D>",
+    )
+    .unwrap();
+    assert_eq!(s.draws.len(), 1, "{}", s.report);
+    assert_eq!(s.draws[0].mesh.indices.len(), 3);
+}
