@@ -15,6 +15,7 @@
 #![cfg(target_arch = "wasm32")]
 
 mod dis;
+mod net;
 use wasm_bindgen::prelude::*;
 use x3d_render::headless::camera_for;
 use x3d_render::renderer::FrameStats;
@@ -56,6 +57,7 @@ pub struct Viewer {
     truth: Option<Truth>,
     denoise: bool,
     show: Option<x3d_scene::dis::show::Show>,
+    net: Option<x3d_scene::net::Book>,
 }
 
 /// The live path tracer (as x3d-view's truth mode): the scene as it was when truth mode started.
@@ -148,6 +150,7 @@ impl Viewer {
             truth: None,
             denoise: true,
             show: None,
+            net: None,
         })
     }
 

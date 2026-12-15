@@ -1,0 +1,14 @@
+<X3D version='4.0'><Scene>
+<MetadataString name='sync' value='"Crate" "Paint" "Lamp" "LampPaint"'/>
+<Background skyColor='0.02 0.05 0.06'/>
+<Viewpoint position='0 2.2 8' orientation='1 0 0 -0.22'/>
+<DirectionalLight direction='-0.4 -1 -0.6' intensity='1.1'/>
+<Transform translation='0 -0.55 0'><Shape><Appearance><Material diffuseColor='0.09 0.16 0.17'/></Appearance><Box size='9 0.1 6'/></Shape></Transform>
+<Transform DEF='Crate'><Shape><Appearance><Material DEF='Paint' diffuseColor='0.85 0.55 0.2'/></Appearance><Box/></Shape></Transform>
+<Transform DEF='Lamp' translation='2.4 0 0'><Shape><Appearance><Material DEF='LampPaint' diffuseColor='0.3 0.9 0.8' emissiveColor='0.05 0.2 0.18'/></Appearance><Sphere radius='0.6'/></Shape></Transform>
+<Transform DEF='Spinner' translation='-2.4 0 0'><Shape><Appearance><Material diffuseColor='0.7 0.7 0.75'/></Appearance><Cone/></Shape></Transform>
+<TimeSensor DEF='Clock' cycleInterval='6' loop='true'/>
+<OrientationInterpolator DEF='Turn' key='0 0.5 1' keyValue='0 1 0 0 0 1 0 3.14159 0 1 0 6.28318'/>
+<ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Turn' toField='set_fraction'/>
+<ROUTE fromNode='Turn' fromField='value_changed' toNode='Spinner' toField='set_rotation'/>
+</Scene></X3D>

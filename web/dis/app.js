@@ -14,6 +14,11 @@ const TYPE_COLOURS = { "ENTITY STATE": "#69ffb0", FIRE: "#ffc24d", DETONATION: "
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
 let viewer, board = null;
+// ?gateway=ws://127.0.0.1:8080/ws joins a live exercise through `x3dgo disgw` (hagopjay/x3d.go) instead of
+// running the in-page raid: a page cannot open a UDP socket, the gateway can.
+const gatewayUrl = new URLSearchParams(location.search).get("gateway");
+let gateway = null;
+const inbox = [];
 let sim = 0, last = null, speed = 1, paused = false, labels = true;
 let total = 0, lastBoard = -1;
 const recent = []; // {at, len, type} of the last second
@@ -44,6 +49,7 @@ async function start() {
   viewer.load_scene(await (await fetch("./scenes/27_dis_scope.x3d")).text());
   try { viewer.set_option("bloom", 0.35); } catch { /* no HDR on this adapter */ }
   viewer.dis_start();
+  if (gatewayUrl) joinGateway();
   $("gpu").textContent = viewer.adapter().split(" on ")[0].split(" (")[0];
   requestAnimationFrame(frame);
 }
@@ -59,6 +65,16 @@ function frame(now) {
   requestAnimationFrame(frame);
   const dt = last === null ? 0 : Math.min((now - last) / 1000, 0.1);
   last = now;
+  if (gateway) {
+    sim += dt;
+    for (const m of inbox.splice(0)) take(JSON.parse(viewer.dis_feed(m)));
+    viewer.frame(sim);
+    const out = viewer.dis_outgoing();
+    if (out.length && gateway.readyState === WebSocket.OPEN) gateway.send(out);
+    if (sim - lastBoard >= 0.25) { lastBoard = sim; drawWire(); }
+    drawLabels();
+    return;
+  }
   if (!paused) {
     // Small steps, so a fast clock still sends by the same thresholds.
     for (let k = 0; k < speed; k++) {
@@ -75,6 +91,28 @@ function frame(now) {
     if (board) draw();
   }
   drawLabels();
+}
+
+function joinGateway() {
+  viewer.dis_live(Date.now() / 1000, sim);
+  $("raidNo").textContent = "LIVE";
+  $("raidT").textContent = gatewayUrl;
+  gateway = new WebSocket(gatewayUrl);
+  gateway.binaryType = "arraybuffer";
+  gateway.onmessage = (ev) => inbox.push(new Uint8Array(ev.data));
+  gateway.onclose = (ev) => {
+    $("raidT").textContent = `gateway closed (${ev.code} ${ev.reason}); retrying`;
+    setTimeout(joinGateway, 2000);
+  };
+}
+
+// Live mode has no raid board: show the wire and the rates only.
+function drawWire() {
+  while (recent.length && sim - recent[0].at > 1) recent.shift();
+  $("pps").textContent = recent.length;
+  $("kbps").textContent = (recent.reduce((n, p) => n + p.len, 0) * 8 / 1000).toFixed(0);
+  $("total").textContent = total;
+  $("wire").innerHTML = wire.join("");
 }
 
 function take(pdus) {

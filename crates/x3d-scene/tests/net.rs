@@ -138,3 +138,87 @@ fn control_a_tampered_recording_does_not_replay() {
     let replay = bad.play(&base, 2, true);
     assert_ne!(replay[0].trace, live[0].trace, "a changed op must change the trace");
 }
+
+/// The wire format: every value kind round-trips bit for bit, and short or hostile octets are errors.
+#[test]
+fn ops_round_trip_through_the_wire_format() {
+    use x3d_scene::net::Op;
+    let values = [
+        Value::Bool(true),
+        Value::Int(-7),
+        Value::Float(0.25),
+        Value::Time(1234.5),
+        Value::Vec2(glam::Vec2::new(1.0, -2.0)),
+        Value::Vec3(Vec3::new(1.0, 2.0, 3.0)),
+        Value::Vec3d(glam::DVec3::new(-2706901.8411278725, -4352975.261211395, 3781068.159389496)),
+        Value::Vec4(glam::Vec4::new(0.1, 0.2, 0.3, 0.4)),
+        Value::Rotation(glam::Quat::from_axis_angle(Vec3::Y, 1.2)),
+    ];
+    for (i, value) in values.into_iter().enumerate() {
+        let op = Op {
+            sender: 3,
+            seq: i as u64 + 1,
+            lamport: 40 + i as u64,
+            def: "Crate".into(),
+            field: "translation".into(),
+            value,
+            at: 2.5,
+        };
+        let b = op.encode().unwrap();
+        assert_eq!(Op::decode(&b).unwrap(), op);
+        for cut in 0..b.len() {
+            assert!(Op::decode(&b[..cut]).is_err(), "truncated op decoded");
+        }
+        let mut long = b.clone();
+        long.push(0);
+        assert!(Op::decode(&long).is_err());
+    }
+    let s =
+        Op { sender: 1, seq: 1, lamport: 1, def: "T".into(), field: "string".into(), value: Value::Str(0), at: 0.0 };
+    assert!(s.encode().is_none(), "strings live in the scene's pool and are not sent");
+}
+
+/// Two replicas exchange ops only as octets through one shared log, in log order, as the relay delivers
+/// them (each replica also sees its own ops come back); they converge.
+#[test]
+fn replicas_converge_through_an_ordered_log_of_encoded_ops() {
+    use x3d_scene::net::{Op, Replica};
+    let scene = scene();
+    let mut reps = [Replica::new(1, scene.clone()), Replica::new(2, scene)];
+    let mut log: Vec<Vec<u8>> = Vec::new();
+    let mut rng = Rng(9);
+    let mut read = [0usize; 2];
+    for k in 0..400 {
+        let t = f64::from(k) / 30.0;
+        for r in 0..2 {
+            if rng.f() < 0.3 {
+                let v = Value::Vec3(Vec3::new(rng.f(), rng.f(), rng.f()));
+                let op = reps[r].edit(
+                    if rng.f() < 0.5 { "Paint" } else { "Crate" },
+                    if rng.f() < 0.5 { "diffuseColor" } else { "scale" },
+                    v,
+                    t,
+                );
+                log.push(op.encode().unwrap());
+            }
+            // Each replica reads the log at its own pace (up to 3 entries a tick).
+            for _ in 0..3 {
+                if read[r] < log.len() {
+                    reps[r].receive(Op::decode(&log[read[r]]).unwrap());
+                    read[r] += 1;
+                }
+            }
+            reps[r].step(t);
+        }
+    }
+    for r in 0..2 {
+        while read[r] < log.len() {
+            reps[r].receive(Op::decode(&log[read[r]]).unwrap());
+            read[r] += 1;
+        }
+        reps[r].step(400.0 / 30.0);
+    }
+    assert_eq!(reps[0].trace.last(), reps[1].trace.last(), "replicas did not converge");
+    assert_eq!(reps[0].state_digest(), reps[1].state_digest(), "shared state differs");
+    assert!(reps[0].gaps.is_empty() && reps[1].gaps.is_empty());
+}
