@@ -262,8 +262,11 @@ pub fn mark_lone_surrogates(text: &str) -> std::borrow::Cow<'_, str> {
                     }
                 }
             }
-            out.push_str(&text[i..i + 2]);
-            i += 2;
+            // The backslash and the whole character after it (which may be more than one byte: never
+            // slice through it).
+            let next = text[i + 1..].chars().next().map_or(0, char::len_utf8);
+            out.push_str(&text[i..i + 1 + next]);
+            i += 1 + next;
             continue;
         }
         let ch = text[i..].chars().next().unwrap_or('\0');
@@ -394,4 +397,19 @@ pub fn refusal_data(r: &Refusal) -> Json {
 /// A number as an integer when it is one (so a range [0, 1] reads back as written).
 pub fn num(x: f64) -> Json {
     if x.fract() == 0.0 && x.abs() < 9.0e15 { Json::from(x as i64) } else { Json::from(x) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A backslash before a multi-byte character must not split it (a panic would stop the server for
+    /// every client): the text passes through unchanged, and lone surrogates are still marked.
+    #[test]
+    fn a_backslash_before_a_multibyte_character_is_kept_whole() {
+        let text = "{\"a\": \"\\é \\u00e9 \\\u{1F600}\"}";
+        assert_eq!(mark_lone_surrogates(text), text);
+        let lone = "{\"a\": \"\\é\\ud800\"}";
+        assert_eq!(mark_lone_surrogates(lone), "{\"a\": \"\\é\\uffff\"}");
+    }
 }

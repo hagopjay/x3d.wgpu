@@ -21,6 +21,8 @@ pub struct WsConfig {
     pub bound: String,
     pub console: Option<Vec<u8>>,
     pub max_message_bytes: usize,
+    /// Bytes one connection may have queued for the core at once (`maxInboundBytes`).
+    pub max_inbound_bytes: usize,
     pub max_sessions: usize,
     pub sessions: Arc<AtomicUsize>,
 }
@@ -157,7 +159,10 @@ fn read_exact(s: &mut TcpStream, n: usize) -> std::io::Result<Vec<u8>> {
 }
 
 /// Read messages until the connection ends; protocol errors close it with their code.
-fn ws_reader(mut stream: TcpStream, sid: u64, out: Outbox, tx: mpsc::Sender<Event>, max: usize) {
+fn ws_reader(mut stream: TcpStream, sid: u64, out: Outbox, tx: mpsc::Sender<Event>, max: usize, inbound: usize) {
+    // Bytes this connection has queued that the core has not handled yet: a client that sends faster
+    // than the core works is closed (1008) rather than let it grow memory without bound.
+    let inflight = Arc::new(AtomicUsize::new(0));
     let mut message: Vec<u8> = Vec::new();
     let mut fragments = 0usize;
     let mut in_message = false;
@@ -228,7 +233,13 @@ fn ws_reader(mut stream: TcpStream, sid: u64, out: Outbox, tx: mpsc::Sender<Even
             let bytes = std::mem::take(&mut message);
             match String::from_utf8(bytes) {
                 Ok(text) => {
-                    if tx.send(Event::Message { sid, text, oversize: false }).is_err() {
+                    if inflight.load(Ordering::SeqCst).saturating_add(text.len()) > inbound {
+                        close(1008, "too much queued (maxInboundBytes)");
+                        break;
+                    }
+                    inflight.fetch_add(text.len(), Ordering::SeqCst);
+                    let inflight = Some(Arc::clone(&inflight));
+                    if tx.send(Event::Message { sid, text, oversize: false, inflight }).is_err() {
                         break;
                     }
                 }
@@ -363,7 +374,7 @@ fn connection(mut stream: TcpStream, cfg: Arc<WsConfig>, tx: mpsc::Sender<Event>
     if tx.send(Event::Open { sid, out: out.clone(), preauth, stdio: false }).is_err() {
         return;
     }
-    ws_reader(stream, sid, out, tx, cfg.max_message_bytes);
+    ws_reader(stream, sid, out, tx, cfg.max_message_bytes, cfg.max_inbound_bytes);
 }
 
 /// Listen at `addr`; returns the bound address.
@@ -424,7 +435,7 @@ pub fn stdio(role: Role, max: usize, tx: mpsc::Sender<Event>) {
                         continue;
                     }
                     let oversize = text.len() > max;
-                    if tx.send(Event::Message { sid, text, oversize }).is_err() {
+                    if tx.send(Event::Message { sid, text, oversize, inflight: None }).is_err() {
                         break;
                     }
                 }

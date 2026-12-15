@@ -151,6 +151,7 @@ fn main() {
         bound: String::new(),
         console,
         max_message_bytes: o.limits.max_message_bytes,
+        max_inbound_bytes: o.limits.max_inbound_bytes,
         max_sessions: o.limits.max_sessions,
         sessions: Default::default(),
     };

@@ -131,10 +131,13 @@ pub enum Event {
         stdio: bool,
     },
     /// A message; `oversize`: it was longer than `maxMessageBytes` (stdio answers it with an error).
+    /// `inflight`: the connection's count of bytes queued for the core, which the core lowers once it
+    /// has handled this message (`maxInboundBytes`).
     Message {
         sid: u64,
         text: String,
         oversize: bool,
+        inflight: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
     },
     Closed {
         sid: u64,
@@ -433,7 +436,12 @@ impl Core {
                     },
                 );
             }
-            Event::Message { sid, text, oversize } => self.message(sid, &text, oversize),
+            Event::Message { sid, text, oversize, inflight } => {
+                self.message(sid, &text, oversize);
+                if let Some(q) = inflight {
+                    q.fetch_sub(text.len(), Ordering::SeqCst);
+                }
+            }
             Event::Closed { sid } => self.drop_session(sid, None),
         }
     }
