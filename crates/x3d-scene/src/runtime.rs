@@ -1478,9 +1478,10 @@ impl Scene {
             changes.merge(more);
         }
         // Inlines loaded or unloaded in this cascade change after it (9.4.2): content is in place from the next.
-        let asked = anim.nodes.iter().any(|n| {
-            matches!(n, AnimNode::Behaviour(Behaviour::Inline { requests, .. }) if !requests.is_empty())
-        });
+        let asked = anim
+            .nodes
+            .iter()
+            .any(|n| matches!(n, AnimNode::Behaviour(Behaviour::Inline { requests, .. }) if !requests.is_empty()));
         if asked {
             std::mem::swap(&mut self.animation, anim);
             if self.apply_inline_requests() {
@@ -1582,7 +1583,8 @@ impl Scene {
         let mut changes = Changes::default();
         // Environmental and keyboard sensors look at the scene as it is (sent after the clocks).
         let nodes = &self.nodes;
-        let mut sensed = if follow_up { Vec::new() } else { anim.sense(&|i| nodes.get(i as usize).map(|n| n.world), now) };
+        let mut sensed =
+            if follow_up { Vec::new() } else { anim.sense(&|i| nodes.get(i as usize).map(|n| n.world), now) };
         // Pick sensors test their geometry against the shapes where they are now.
         for (i, node) in anim.nodes.iter_mut().enumerate().filter(|_| !follow_up) {
             if let AnimNode::Behaviour(Behaviour::Pick(p)) = node {
@@ -1683,7 +1685,8 @@ impl Scene {
                     let end = if *active {
                         let by_stop = (*stop > *start && now >= *stop).then_some(*stop);
                         let boundary = (timing.cycle_n.max(0) + 1) as f64 * cycle;
-                        let by_cycle = (!*looping && since_origin >= boundary).then_some(begun + paused_total + boundary);
+                        let by_cycle =
+                            (!*looping && since_origin >= boundary).then_some(begun + paused_total + boundary);
                         match (by_stop, by_cycle) {
                             (Some(a), Some(b)) => Some(a.min(b)),
                             (a, b) => a.or(b),

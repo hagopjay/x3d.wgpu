@@ -330,7 +330,13 @@ impl PickSensor {
                             let normal = nm
                                 .transform_vector3(n)
                                 .normalize_or((p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero());
-                            hits.push(Hit { target, order: along + t * len, point: a.lerp(b, t), normal, texcoord: tc });
+                            hits.push(Hit {
+                                target,
+                                order: along + t * len,
+                                point: a.lerp(b, t),
+                                normal,
+                                texcoord: tc,
+                            });
                         }
                     }
                     along += len;

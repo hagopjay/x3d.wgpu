@@ -359,8 +359,11 @@ fn an_externproto_url_without_a_fragment_uses_the_first_proto() {
              <connect nodeField='triggerValue' protoField='value'/></IS></IntegerTrigger></ProtoBody></ProtoDeclare>"
         )
     };
-    std::fs::write(dir.join("lib.x3d"), format!("<X3D><Scene>{}{}</Scene></X3D>", proto("First", 40), proto("Second", 26)))
-        .unwrap();
+    std::fs::write(
+        dir.join("lib.x3d"),
+        format!("<X3D><Scene>{}{}</Scene></X3D>", proto("First", 40), proto("Second", 26)),
+    )
+    .unwrap();
     let scene = |instance: &str| {
         x3d_scene::parse_str_in(
             &format!(

@@ -121,7 +121,12 @@ fn transform_sensor_watches_its_target_move_through_the_box() {
     // 22.4.2: the target moved by an event is in the box at that event's timestamp.
     let e = s.inject("Move", "set_fraction", Value::Float(1.0), 2.0);
     assert!(e.contains(&("TS".into(), "isActive".into(), Value::Bool(true))), "{e:?}");
-    assert!(e.iter().any(|(d, f, v)| d == "TS" && f == "enterTime" && matches!(v, Value::Time(t) if *t == x3d_scene::runtime::LOAD_TIME + 2.0)), "{e:?}");
+    assert!(
+        e.iter().any(|(d, f, v)| d == "TS"
+            && f == "enterTime"
+            && matches!(v, Value::Time(t) if *t == x3d_scene::runtime::LOAD_TIME + 2.0)),
+        "{e:?}"
+    );
     // Nothing new the frame after: it was all said then.
     let e = events(&mut s, 3.0);
     assert!(!e.iter().any(|(d, ..)| d == "TS"), "{e:?}");

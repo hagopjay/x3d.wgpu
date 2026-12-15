@@ -18,9 +18,7 @@ fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 fn trigger_file(key: i32) -> String {
-    format!(
-        "<X3D><Scene><IntegerTrigger DEF='T' integerKey='{key}'/><EXPORT localDEF='T' AS='E'/></Scene></X3D>"
-    )
+    format!("<X3D><Scene><IntegerTrigger DEF='T' integerKey='{key}'/><EXPORT localDEF='T' AS='E'/></Scene></X3D>")
 }
 
 fn scene(dir: &std::path::Path, body: &str) -> Scene {

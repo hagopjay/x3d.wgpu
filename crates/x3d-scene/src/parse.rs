@@ -5446,9 +5446,8 @@ impl<'a, 'i> Loader<'a, 'i> {
 
     /// Whether `def` is the name an IMPORT gives (its AS, or its importedDEF).
     fn import_node_exists(&self, doc: &Document<'i>, def: &str) -> bool {
-        doc.descendants().any(|i| {
-            i.has_tag_name("IMPORT") && i.attribute("AS").or_else(|| i.attribute("importedDEF")) == Some(def)
-        })
+        doc.descendants()
+            .any(|i| i.has_tag_name("IMPORT") && i.attribute("AS").or_else(|| i.attribute("importedDEF")) == Some(def))
     }
 
     /// The event-graph node for a DEF name, created on first use.
@@ -5718,7 +5717,9 @@ impl<'a, 'i> Loader<'a, 'i> {
                     // An Inline is watched through its slots; other url objects were read at load.
                     let watch = (watched.iter())
                         .flat_map(|&c| match self.inline_slots.get(&c.id()) {
-                            Some(slots) if c.has_tag_name("Inline") => slots.iter().map(|&s| Watched::Slot(s)).collect(),
+                            Some(slots) if c.has_tag_name("Inline") => {
+                                slots.iter().map(|&s| Watched::Slot(s)).collect()
+                            }
                             _ => vec![Watched::Fixed(self.url_loads(c))],
                         })
                         .collect();
@@ -6355,7 +6356,9 @@ fn pick_geometry_of<'a, 'i>(n: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
 /// polyline) draws; `None` for a PointSet.
 fn pick_segments(g: Node) -> Option<Vec<[u32; 2]>> {
     let ints = |f: &str| -> Vec<i32> {
-        g.attribute(f).map(|s| s.split(|c: char| c.is_whitespace() || c == ',').filter_map(|w| w.parse().ok()).collect()).unwrap_or_default()
+        g.attribute(f)
+            .map(|s| s.split(|c: char| c.is_whitespace() || c == ',').filter_map(|w| w.parse().ok()).collect())
+            .unwrap_or_default()
     };
     let mut out = Vec::new();
     match g.name() {

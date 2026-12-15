@@ -625,7 +625,8 @@ fn weights_f64(given: &[f64], m: usize) -> Option<Vec<f64>> {
 /// step (a fraction is an SFFloat, the knots doubles).
 fn domain_u(u_knots: &[f64], m: usize, p: usize, u: f64) -> f64 {
     let u = u.clamp(u_knots[p], u_knots[m]);
-    let ulp = |x: f64| if x == 0.0 { f64::from(f32::MIN_POSITIVE) } else { 2f64.powi(x.abs().log2().floor() as i32 - 23) };
+    let ulp =
+        |x: f64| if x == 0.0 { f64::from(f32::MIN_POSITIVE) } else { 2f64.powi(x.abs().log2().floor() as i32 - 23) };
     u_knots[p..=m].iter().copied().find(|&t| (u - t).abs() <= ulp(t)).unwrap_or(u)
 }
 
@@ -704,7 +705,8 @@ impl SurfaceEval {
         if nu * nv != m {
             return None;
         }
-        let (uk, vk, w) = (knots_f64(&self.u_knot, nu, uo)?, knots_f64(&self.v_knot, nv, vo)?, weights_f64(&self.weight, m)?);
+        let (uk, vk, w) =
+            (knots_f64(&self.u_knot, nu, uo)?, knots_f64(&self.v_knot, nv, vo)?, weights_f64(&self.weight, m)?);
         let (pu, pv) = (uo - 1, vo - 1);
         let u = domain_u(&uk, nu, pu, f64::from(f.x));
         let v = domain_u(&vk, nv, pv, f64::from(f.y));

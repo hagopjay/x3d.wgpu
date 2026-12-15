@@ -79,8 +79,7 @@ impl Engine {
         for (def, field, v) in trace {
             let Some(&from) = world.defs.get(&def) else { continue };
             if let Some((name, ty)) = output_field(world, from, &field) {
-                let val = from_engine(&ty, v, &anim.pool)
-                    .or_else(|| node_names(world, &ty, v, &anim.pool));
+                let val = from_engine(&ty, v, &anim.pool).or_else(|| node_names(world, &ty, v, &anim.pool));
                 if let Some(val) = val {
                     match echoes.iter().position(|(n, f)| *n == from && *f == name) {
                         Some(i) => {

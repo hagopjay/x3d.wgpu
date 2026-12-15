@@ -164,8 +164,11 @@ impl Scene {
             .iter()
             .filter_map(|r| {
                 let (from, to) = (target(anim, r.from), target(anim, r.to));
-                (from.is_some() || to.is_some())
-                    .then(|| Route { from: from.unwrap_or(r.from), to: to.unwrap_or(r.to), ..r.clone() })
+                (from.is_some() || to.is_some()).then(|| Route {
+                    from: from.unwrap_or(r.from),
+                    to: to.unwrap_or(r.to),
+                    ..r.clone()
+                })
             })
             .collect();
         self.animation.routes.extend(extra);
