@@ -58,6 +58,8 @@ pub struct Book {
     /// Ops applied (local and remote) and remote ops that lost to a newer write.
     pub applied: u64,
     pub overruled: u64,
+    /// Remote ops refused because their DEF is not one the scene shares.
+    pub refused: u64,
 }
 
 impl Book {
@@ -78,7 +80,14 @@ impl Book {
             gaps: Vec::new(),
             applied: 0,
             overruled: 0,
+            refused: 0,
         }
+    }
+
+    /// Whether `scene` shares `def` (its `<MetadataString name='sync'>` lists it). Only shared DEFs are edited
+    /// over the network: a peer cannot reach any other node or field.
+    pub fn shares(scene: &Scene, def: &str) -> bool {
+        scene.shared.iter().any(|d| d == def)
     }
 
     /// A local edit at scene time `t`: applied to `scene`, returned for the others.
@@ -129,6 +138,10 @@ impl Book {
 
     fn apply(&mut self, scene: &mut Scene, op: &Op) {
         self.lamport = self.lamport.max(op.lamport) + 1;
+        if !Self::shares(scene, &op.def) {
+            self.refused += 1;
+            return; // not a shared DEF: a peer does not get to edit it
+        }
         let key = (op.def.clone(), op.field.clone());
         let stamp = (op.lamport, op.sender);
         if self.lww && self.winners.get(&key).is_some_and(|w| *w > stamp) {

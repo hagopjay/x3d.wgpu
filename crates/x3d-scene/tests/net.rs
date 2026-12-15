@@ -222,3 +222,37 @@ fn replicas_converge_through_an_ordered_log_of_encoded_ops() {
     assert_eq!(reps[0].state_digest(), reps[1].state_digest(), "shared state differs");
     assert!(reps[0].gaps.is_empty() && reps[1].gaps.is_empty());
 }
+
+/// A peer reaches only the DEFs the scene shares (`MetadataString name='sync'`): an op for any other node is
+/// refused and counted, and the node keeps its state.
+#[test]
+fn ops_for_a_def_the_scene_does_not_share_are_refused() {
+    use x3d_scene::net::{Book, Op};
+    let mut s = scene();
+    let mut book = Book::new(1);
+    let op = |seq: u64, def: &str| Op {
+        sender: 2,
+        seq,
+        lamport: seq,
+        def: def.into(),
+        field: "translation".into(),
+        value: Value::Vec3(Vec3::new(9.0, 9.0, 9.0)),
+        at: 0.5,
+    };
+    // A Transform's translation, from its event-graph node's scene node.
+    let at = |s: &mut x3d_scene::Scene, def: &str| {
+        use x3d_scene::runtime::{AnimNode, Local, Target};
+        let i = s.animation.names.iter().position(|n| n == def)?;
+        let AnimNode::Target(Target::Transform { nodes, .. }) = &s.animation.nodes[i] else { return None };
+        let Local::Trs(t) = &s.nodes[nodes[0] as usize].local else { return None };
+        Some(Value::Vec3(t.translation))
+    };
+    let spinner = at(&mut s, "Spinner");
+    book.receive(&mut s, op(1, "Spinner"));
+    assert_eq!(book.refused, 1);
+    assert_eq!(at(&mut s, "Spinner"), spinner, "an unshared node must not move");
+    book.receive(&mut s, op(2, "Crate"));
+    assert_eq!((book.refused, book.applied), (1, 1));
+    assert_eq!(at(&mut s, "Crate"), Some(Value::Vec3(Vec3::new(9.0, 9.0, 9.0))));
+    assert!(Book::shares(&s, "Crate") && !Book::shares(&s, "Spinner"));
+}

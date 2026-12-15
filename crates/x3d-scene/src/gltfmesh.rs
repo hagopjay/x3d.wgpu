@@ -51,7 +51,21 @@ fn chunks(glb: &[u8]) -> Result<(Value, &[u8]), String> {
 }
 
 fn idx(v: &Value, key: &str) -> Option<usize> {
-    v.get(key)?.as_u64().map(|n| n as usize)
+    // `as usize` would truncate a 64-bit number on a 32-bit target (wasm32): refuse what does not fit.
+    usize::try_from(v.get(key)?.as_u64()?).ok()
+}
+
+/// Where accessor `a` starts in the BIN chunk and where its bufferView ends, checked: offsets come from the file,
+/// so sums that overflow, and views that end past the chunk, are refused rather than wrapped.
+fn span(view: &Value, a: &Value, bin: &[u8], accessor: usize) -> Result<(usize, usize), String> {
+    let past = || format!("accessor {accessor} runs past its bufferView or the BIN chunk");
+    let view_start = idx(view, "byteOffset").unwrap_or(0);
+    let view_end = view_start
+        .checked_add(idx(view, "byteLength").ok_or("bufferView without byteLength")?)
+        .filter(|&e| e <= bin.len())
+        .ok_or_else(past)?;
+    let start = view_start.checked_add(idx(a, "byteOffset").unwrap_or(0)).ok_or_else(past)?;
+    Ok((start, view_end))
 }
 
 /// One accessor, read as f32 rows of `width` components (normalized integers scaled to 0..1).
@@ -90,14 +104,12 @@ fn read_floats(gltf: &Value, bin: &[u8], accessor: usize, width: usize) -> Resul
     if idx(view, "buffer").unwrap_or(0) != 0 {
         return Err("only buffer 0 (the GLB BIN chunk) is read".into());
     }
-    let start = idx(view, "byteOffset").unwrap_or(0) + idx(a, "byteOffset").unwrap_or(0);
+    let (start, view_end) = span(view, a, bin, accessor)?;
     let elem = size * width;
     let stride = idx(view, "byteStride").filter(|&s| s > 0).unwrap_or(elem);
-    let view_end =
-        idx(view, "byteOffset").unwrap_or(0) + idx(view, "byteLength").ok_or("bufferView without byteLength")?;
     if count > 0 {
-        let last = start + stride * (count - 1) + elem;
-        if last > view_end || view_end > bin.len() {
+        let last = stride.checked_mul(count - 1).and_then(|r| r.checked_add(start)).and_then(|r| r.checked_add(elem));
+        if last.is_none_or(|l| l > view_end) {
             return Err(format!("accessor {accessor} runs past its bufferView or the BIN chunk"));
         }
     }
@@ -130,13 +142,11 @@ fn read_indices(gltf: &Value, bin: &[u8], accessor: usize, vertices: usize) -> R
     }
     let view_i = idx(a, "bufferView").ok_or("index accessor without bufferView")?;
     let view = gltf["bufferViews"].get(view_i).ok_or(format!("bufferView {view_i} does not exist"))?;
-    let start = idx(view, "byteOffset").unwrap_or(0) + idx(a, "byteOffset").unwrap_or(0);
-    let end = start + count * size;
-    let view_end =
-        idx(view, "byteOffset").unwrap_or(0) + idx(view, "byteLength").ok_or("bufferView without byteLength")?;
-    if end > view_end || view_end > bin.len() {
+    let (start, view_end) = span(view, a, bin, accessor)?;
+    let end = start.checked_add(count * size).filter(|&e| e <= view_end);
+    let Some(end) = end else {
         return Err("index accessor runs past its bufferView or the BIN chunk".into());
-    }
+    };
     let b = &bin[start..end];
     let out: Vec<u32> = match size {
         1 => b.iter().map(|&x| u32::from(x)).collect(),
@@ -209,6 +219,15 @@ pub fn read(glb: &[u8]) -> Result<Polygons, String> {
             let nv = pos.len() / 3;
             let nor = idx(attrs, "NORMAL").map(|a| read_floats(&gltf, bin, a, 3)).transpose()?;
             let uv = idx(attrs, "TEXCOORD_0").map(|a| read_floats(&gltf, bin, a, 2)).transpose()?;
+            // glTF: every attribute of a primitive has the same count. One that is shorter would be read past
+            // its end by the vertex indices below.
+            for (name, values, width) in [("NORMAL", &nor, 3), ("TEXCOORD_0", &uv, 2)] {
+                if let Some(v) = values {
+                    if v.len() != nv * width {
+                        return Err(format!("{name} has {} elements for {nv} vertices", v.len() / width));
+                    }
+                }
+            }
             let ind = match idx(prim, "indices") {
                 Some(a) => read_indices(&gltf, bin, a, nv)?,
                 None => (0..nv as u32).collect(),
@@ -348,6 +367,37 @@ mod tests {
         g = glb(&json, &bin);
         let p = read(&g).unwrap();
         assert_eq!(p.points[0], Vec3::new(1., 5., 0.));
+    }
+
+    /// Offsets from the file that would overflow the bounds arithmetic, and attributes shorter than POSITION,
+    /// are refused with an error, not a panic or a wrapped bounds check.
+    #[test]
+    fn refuses_offsets_that_overflow_and_attributes_that_are_short() {
+        let g = quad(&serde_json::json!({"mesh": 0}));
+        let (json, bin) = {
+            let (j, b) = chunks(&g).unwrap();
+            (j, b.to_vec())
+        };
+        let near_max = u64::MAX - 8;
+        for (path, value) in [
+            (("bufferViews", 0, "byteOffset"), near_max),
+            (("bufferViews", 0, "byteLength"), near_max),
+            (("bufferViews", 0, "byteStride"), near_max / 2),
+            (("accessors", 0, "byteOffset"), near_max),
+            (("bufferViews", 3, "byteOffset"), near_max),
+            (("accessors", 3, "byteOffset"), near_max),
+        ] {
+            let mut j = json.clone();
+            j[path.0][path.1][path.2] = serde_json::json!(value);
+            let err = read(&glb(&j, &bin)).unwrap_err();
+            assert!(err.contains("runs past"), "{path:?}: {err}");
+        }
+        for (acc, name) in [(1, "NORMAL"), (2, "TEXCOORD_0")] {
+            let mut j = json.clone();
+            j["accessors"][acc]["count"] = serde_json::json!(2);
+            let err = read(&glb(&j, &bin)).unwrap_err();
+            assert!(err.contains(name) && err.contains("2 elements for 4 vertices"), "{err}");
+        }
     }
 
     #[test]
