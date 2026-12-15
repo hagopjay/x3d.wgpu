@@ -22,10 +22,32 @@ pub struct Spline {
     inc: Vec<Vec4>,
     /// How many components the output has (1, 2 or 3).
     pub dims: u8,
+    /// The fields it was built from (key, keyValue, keyVelocity, closed, normalizeVelocity), so an
+    /// event to one of them rebuilds it (19.4.x: they are inputOutput).
+    source: (Vec<f32>, Vec<Vec4>, Vec<Vec4>, bool, bool),
 }
 
 impl Spline {
+    /// Take an event to `key`, `keyValue` or `keyVelocity` (values as 4-vectors) and rebuild.
+    pub fn edit(&mut self, field: &str, key: Option<Vec<f32>>, values: Option<Vec<Vec4>>) -> bool {
+        let (mut k, mut v, mut vel, closed, normalize) = self.source.clone();
+        match (field, key, values) {
+            ("key", Some(x), _) => k = x,
+            ("keyValue", _, Some(x)) => v = x,
+            ("keyVelocity", _, Some(x)) => vel = x,
+            _ => return false,
+        }
+        *self = Spline::new(&k, &v, &vel, closed, normalize, self.dims);
+        true
+    }
+
+    /// Whether it has no keys (it then sends nothing, 19.3.1).
+    pub fn is_empty(&self) -> bool {
+        self.key.is_empty()
+    }
+
     pub fn new(key: &[f32], values: &[Vec4], velocity: &[Vec4], closed: bool, normalize: bool, dims: u8) -> Self {
+        let source = (key.to_vec(), values.to_vec(), velocity.to_vec(), closed, normalize);
         let n = key.len().min(values.len());
         let (key, values) = (key[..n].to_vec(), values[..n].to_vec());
         // X3D: `closed` only counts when the first and last values agree.
@@ -79,7 +101,7 @@ impl Spline {
                 }
             }
         }
-        Self { key, values, out, inc, dims }
+        Self { key, values, out, inc, dims, source }
     }
 
     pub fn at(&self, f: f32) -> Option<Vec4> {

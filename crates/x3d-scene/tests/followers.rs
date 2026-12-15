@@ -83,7 +83,8 @@ fn a_colour_damper_fades_a_material() {
     s.inject("D", "set_destination", Value::Vec3(Vec3::new(0.0, 0.0, 1.0)), 0.0);
     s.advance(0.3 * std::f64::consts::LN_2);
     let c = s.draws[0].material.diffuse;
-    assert!(c.x > 0.9 && c.z > 0.9 && c.y < 0.05, "half way through HSV is magenta: {c}");
+    // 39.3.2's equations act on the colour values: half way from red to blue is (½, 0, ½).
+    assert!((c - Vec3::new(0.5, 0.0, 0.5)).length() < 0.02, "half way in RGB: {c}");
     s.advance(10.0);
     assert!((s.draws[0].material.diffuse - Vec3::Z).length() < 1e-6);
 }

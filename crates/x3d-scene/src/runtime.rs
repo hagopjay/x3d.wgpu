@@ -382,11 +382,25 @@ pub struct Timing {
     pub paused_for: f64,
     /// The cycle whose `cycleTime` went out (−1: none since it was activated).
     pub cycle_n: i64,
+    /// When it last became active (elapsedTime counts from here, 8.2.4.2).
+    pub activated: f64,
+    /// The time of the previous frame, so a one-shot run that fell wholly between two frames
+    /// still sends its end.
+    pub last: f64,
 }
 
 impl Timing {
     pub fn new(pause: f64, resume: f64) -> Self {
-        Self { pause, resume, paused: false, paused_since: 0.0, paused_for: 0.0, cycle_n: -1 }
+        Self {
+            pause,
+            resume,
+            paused: false,
+            paused_since: 0.0,
+            paused_for: 0.0,
+            cycle_n: -1,
+            activated: 0.0,
+            last: f64::NEG_INFINITY,
+        }
     }
 
     /// Seconds paused since activation, up to `now`.
@@ -456,6 +470,13 @@ pub enum Behaviour {
     GeoInterpolator(Box<crate::geo::GeoInterpolator>),
     /// NurbsSurfaceInterpolator: an SFVec2f `set_fraction` (u, v) → `position_changed` and `normal_changed`.
     NurbsSurface(Box<crate::nurbs::Surface>),
+    /// BooleanSequencer and IntegerSequencer (19775-1 30.2.4, 30.3.1): a step function of the
+    /// fraction, plus `next` and `previous`. `at`: the key value last selected, if known.
+    Sequencer {
+        key: Vec<f32>,
+        values: KeyValues,
+        at: Option<usize>,
+    },
     /// EaseInEaseOut: `set_fraction` → `modifiedFraction_changed`.
     Ease {
         key: Vec<f32>,
@@ -925,12 +946,14 @@ fn fvs_of(l: Option<&List>, kind: crate::follow::Kind) -> Vec<crate::follow::Fv>
 fn mf_follower_events(
     node: u32,
     kind: crate::follow::Kind,
-    value: Option<Vec<crate::follow::Fv>>,
-    active: Option<bool>,
+    (value, active, echo): crate::follow::MfOut,
     pool: &mut Pool,
     queue: &mut Queue,
 ) {
     use crate::follow::{Fv, Kind};
+    if let Some((field, v)) = echo {
+        queue.push_back((node, Cow::Borrowed(field), v));
+    }
     if let Some(items) = value {
         let lin = |f: &Fv| match f {
             Fv::Lin(v) => *v,
@@ -1167,6 +1190,33 @@ impl Scene {
         named
     }
 
+    /// One frame at the absolute time `now` (seconds on the scene clock, where load is
+    /// [`LOAD_TIME`]), with events sent to `def.field` delivered first, as if routed in. Returns
+    /// every event the frame caused: (DEF, field in normal form, value). For conformance runners
+    /// (see `tools/spec-run`); it runs the event cascade only, not streamed media or motion clips.
+    pub fn step_traced(
+        &mut self,
+        now: f64,
+        sends: &[(String, String, Value)],
+        host: Option<&mut dyn ScriptHost>,
+    ) -> (Changes, Vec<(String, String, Value)>) {
+        // MF send values live in the pool: the caller clears last frame's lists before building them.
+        let mut anim = std::mem::take(&mut self.animation);
+        let mut to = Vec::new();
+        for (def, field, value) in sends {
+            for (d, f) in self.interface(def, field) {
+                if let Some(i) = anim.names.iter().position(|n| *n == d) {
+                    to.push((i as u32, f, *value));
+                }
+            }
+        }
+        let mut trace = Vec::new();
+        let changes = self.cascade(&mut anim, now, to, Vec::new(), Some(&mut trace), host);
+        let named = trace.into_iter().map(|(n, f, v)| (anim.names[n as usize].clone(), f, v)).collect();
+        self.animation = anim;
+        (changes, named)
+    }
+
     /// One cascade, then one more for each key still waiting: every key press is its own
     /// event cascade (a ROUTE fires once per cascade), at the same time.
     fn cascade(
@@ -1220,11 +1270,19 @@ impl Scene {
         }
         // Routes by (source node, source field). (Out of `anim` while events flow: delivery changes the rest.)
         let all_routes = std::mem::take(&mut anim.routes);
+        // 19775-1 4.4.8.2: a route that repeats another's path is ignored (field names are in
+        // normal form, so `set_x` / `x` / `x_changed` name one path).
         let mut by_source: HashMap<(u32, &str), Vec<usize>> = HashMap::new();
         for (i, r) in all_routes.iter().enumerate() {
-            by_source.entry((r.from, r.from_field.as_str())).or_default().push(i);
+            let same = |&j: &usize| all_routes[j].to == r.to && all_routes[j].to_field == r.to_field;
+            let list = by_source.entry((r.from, r.from_field.as_str())).or_default();
+            if !list.iter().any(same) {
+                list.push(i);
+            }
         }
-        let mut fired = vec![false; all_routes.len()];
+        // 4.4.8.3: a field sends at most one event per timestamp, the first; that also ends
+        // loops (4.4.8.4). Fan-in still delivers every event that reaches an input (4.4.8.5).
+        let mut sent: HashSet<(u32, Cow<'static, str>)> = HashSet::new();
         let mut queue: VecDeque<(u32, Cow<'static, str>, Value)> = VecDeque::new();
         let mut writes: Vec<(u32, String, Value)> = Vec::new();
         // Events Scripts raised before the cascade (their tick) start it, like sensors.
@@ -1259,7 +1317,8 @@ impl Scene {
             {
                 let i = i as u32;
                 let cycle = cycle.max(1e-6);
-                let begun = start.max(LOAD_TIME - 1e-9);
+                let begun = phase_origin(*start);
+                let last = std::mem::replace(&mut timing.last, now);
                 // 19775-1 8.2.4: active from startTime until stopTime (when stopTime > startTime) or,
                 // without loop, until one cycle of *active* time has passed (pauses do not count).
                 let window = *enabled && now >= *start && (*stop <= *start || now < *stop);
@@ -1272,36 +1331,71 @@ impl Scene {
                 // Pause and resume take effect only while active.
                 if *active && window {
                     let t = &mut **timing;
+                    // 8.2.4.4: the clock stops (and starts again) at the tick that sees it, and
+                    // pauseTime_changed (resumeTime_changed) reports that moment.
                     if !t.paused && t.pause <= now && t.pause > t.resume && t.pause >= begun {
-                        t.paused = true;
-                        t.paused_since = t.pause;
+                        (t.paused, t.paused_since, t.pause) = (true, now, now);
                         queue.push_back((i, Cow::Borrowed("isPaused"), Value::Bool(true)));
+                        queue.push_back((i, Cow::Borrowed("pauseTime"), Value::Time(now)));
                     } else if t.paused && t.resume <= now && t.resume > t.pause {
                         t.paused = false;
-                        t.paused_for += (t.resume - t.paused_since).max(0.0);
+                        t.paused_for += (now - t.paused_since).max(0.0);
+                        t.resume = now;
                         queue.push_back((i, Cow::Borrowed("isPaused"), Value::Bool(false)));
+                        queue.push_back((i, Cow::Borrowed("resumeTime"), Value::Time(now)));
                     }
                 }
                 let paused_total = timing.paused_total(now);
                 let since_start = now - *start - paused_total;
-                let running = window && (*looping || since_start < cycle);
+                let since_origin = now - begun - paused_total;
+                // 19775-1 8.2.4.3: a run ends at stopTime (when after startTime) or, with loop FALSE,
+                // at the end of the cycle in progress. The final events are those of that moment.
+                let end = if *active {
+                    let by_stop = (*stop > *start && now >= *stop).then_some(*stop);
+                    let boundary = (timing.cycle_n.max(0) + 1) as f64 * cycle;
+                    let by_cycle = (!*looping && since_origin >= boundary).then_some(begun + paused_total + boundary);
+                    match (by_stop, by_cycle) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    }
+                } else {
+                    None
+                };
+                if let Some(t) = end {
+                    queue.push_back((i, Cow::Borrowed("time"), Value::Time(t)));
+                    let f = cycle_fraction(t - begun - paused_total, cycle);
+                    queue.push_back((i, Cow::Borrowed("fraction"), Value::Float(f as f32)));
+                    queue.push_back((
+                        i,
+                        Cow::Borrowed("elapsedTime"),
+                        Value::Time(t - timing.activated - paused_total),
+                    ));
+                    if std::mem::take(&mut timing.paused) {
+                        queue.push_back((i, Cow::Borrowed("isPaused"), Value::Bool(false)));
+                    }
+                    queue.push_back((i, Cow::Borrowed("isActive"), Value::Bool(false)));
+                    *active = false;
+                    *finished = *start;
+                    continue;
+                }
+                // An active sensor runs until `end` says otherwise; an inactive one starts only
+                // inside a run (a loop, or the one cycle after startTime).
+                let running = window && (*active || *looping || since_start < cycle);
+                if running && !*active {
+                    timing.activated = now;
+                }
                 if running && !timing.paused {
-                    let elapsed = now - begun - paused_total;
-                    // 19775-1 8.4.1: f = fract(elapsed / cycle), except that a
+                    let elapsed = now - timing.activated - paused_total;
+                    // 19775-1 8.4.1: f = fract((now - startTime) / cycle), except that a
                     // cycle boundary after the start sends 1, not 0.
-                    let fraction = if *looping {
-                        match (elapsed / cycle).fract() {
-                            0.0 if elapsed > 0.0 => 1.0,
-                            f => f,
-                        }
-                    } else {
-                        (since_start / cycle).min(1.0)
-                    };
-                    // cycleTime: at activation and at the start of each later cycle.
-                    let n = if *looping { (elapsed / cycle).floor() as i64 } else { 0 };
+                    let fraction = cycle_fraction(since_origin, cycle);
+                    // cycleTime: at activation and at the start of each later cycle, with the
+                    // time that cycle began.
+                    let n = (since_origin / cycle).floor() as i64;
                     if n != timing.cycle_n {
                         timing.cycle_n = n;
-                        queue.push_back((i, Cow::Borrowed("cycleTime"), Value::Time(now)));
+                        let began = begun + paused_total + n as f64 * cycle;
+                        queue.push_back((i, Cow::Borrowed("cycleTime"), Value::Time(began)));
                     }
                     queue.push_back((i, Cow::Borrowed("fraction"), Value::Float(fraction as f32)));
                     queue.push_back((i, Cow::Borrowed("elapsedTime"), Value::Time(elapsed)));
@@ -1312,6 +1406,7 @@ impl Scene {
                     && since_start >= cycle
                     && (*stop <= *start || *start + cycle + paused_total <= *stop)
                     && *finished != *start
+                    && *start > last
                 {
                     // A one-shot cycle ended (maybe between two frames far apart): X3D sends
                     // fraction 1 last. Not when stopTime cut the cycle short.
@@ -1326,23 +1421,6 @@ impl Scene {
                     }
                     queue.push_back((i, Cow::Borrowed("isActive"), Value::Bool(running)));
                 }
-            }
-        }
-
-        // Followers glide one frame on.
-        for (i, node) in anim.nodes.iter_mut().enumerate() {
-            match node {
-                AnimNode::Behaviour(Behaviour::Follower(f)) => {
-                    for (field, v) in f.tick(now) {
-                        queue.push_back((i as u32, Cow::Borrowed(field), v));
-                    }
-                }
-                AnimNode::Behaviour(Behaviour::MfFollower(f)) => {
-                    let kind = f.kind();
-                    let (value, active) = f.tick(now);
-                    mf_follower_events(i as u32, kind, value, active, &mut anim.pool, &mut queue);
-                }
-                _ => {}
             }
         }
 
@@ -1422,8 +1500,28 @@ impl Scene {
             }
             deliver(self, anim, reborrow(&mut host), (to, &field, value), now, &mut queue, &mut writes);
         }
+        // Followers glide one frame on (39.2: after this timestamp's inputs, which may hold the
+        // step or start a transition in its place).
+        for (i, node) in anim.nodes.iter_mut().enumerate() {
+            match node {
+                AnimNode::Behaviour(Behaviour::Follower(f)) => {
+                    for (field, v) in f.tick(now) {
+                        queue.push_back((i as u32, Cow::Borrowed(field), v));
+                    }
+                }
+                AnimNode::Behaviour(Behaviour::MfFollower(f)) => {
+                    let kind = f.kind();
+                    let out = f.tick(now);
+                    mf_follower_events(i as u32, kind, out, &mut anim.pool, &mut queue);
+                }
+                _ => {}
+            }
+        }
         loop {
             while let Some((from, field, value)) = queue.pop_front() {
+                if !sent.insert((from, field.clone())) {
+                    continue;
+                }
                 if let Some(t) = trace.as_deref_mut() {
                     t.push((from, field.to_string(), value));
                 }
@@ -1431,9 +1529,6 @@ impl Scene {
                     continue;
                 };
                 for &ri in routes {
-                    if std::mem::replace(&mut fired[ri], true) {
-                        continue; // each route fires once per timestamp
-                    }
                     changes.events += 1;
                     let route = &all_routes[ri];
                     if matches!(anim.nodes.get(route.to as usize), Some(AnimNode::Behaviour(Behaviour::Script { .. })))
@@ -1954,8 +2049,8 @@ fn deliver_plain(
         Some(AnimNode::Behaviour(Behaviour::MfFollower(f))) => {
             let kind = f.kind();
             let items = fvs_of(anim.pool.get(value), kind);
-            let (value, active) = f.receive(field, &items, now);
-            mf_follower_events(to, kind, value, active, &mut anim.pool, queue);
+            let out = f.receive(field, &items, value, now);
+            mf_follower_events(to, kind, out, &mut anim.pool, queue);
         }
         Some(AnimNode::Behaviour(Behaviour::Viewpoint { index, .. })) if field == "bind" => {
             if let Some(on) = value.boolean() {
@@ -2023,6 +2118,51 @@ fn deliver(
     }
 }
 
+/// 19775-1 8.4.1: the fractional part of the cycles run `since_start` seconds after startTime,
+/// except that a cycle boundary after the start gives 1, not 0.
+fn cycle_fraction(since_start: f64, cycle: f64) -> f64 {
+    match (since_start / cycle).fract() {
+        0.0 if since_start > 0.0 => 1.0,
+        f => f,
+    }
+}
+
+/// Where a TimeSensor's cycles count from: its startTime, except that a startTime long before
+/// load (`startTime='0'`, the default) counts from load, so a looping sensor starts its first
+/// cycle with the scene instead of at an arbitrary phase of a run begun in 1970. A deliberate
+/// departure from 19775-1 8.4.1 for those sensors only.
+fn phase_origin(start: f64) -> f64 {
+    if start < LOAD_TIME - 1.0e6 { LOAD_TIME - 1e-9 } else { start }
+}
+
+/// The events of a TimeSensor that becomes active at `now` because of an input (8.2.4.3).
+fn activation(start: f64, cycle: f64, timing: &mut Timing, now: f64) -> Vec<(&'static str, Value)> {
+    let cycle = cycle.max(1e-6);
+    (timing.paused, timing.paused_for) = (false, 0.0);
+    let begun = phase_origin(start);
+    let since_origin = now - begun;
+    let n = (since_origin / cycle).floor() as i64;
+    timing.cycle_n = n;
+    timing.activated = now;
+    vec![
+        ("isActive", Value::Bool(true)),
+        ("cycleTime", Value::Time(begun + n as f64 * cycle)),
+        ("time", Value::Time(now)),
+        ("fraction", Value::Float(cycle_fraction(since_origin, cycle) as f32)),
+        ("elapsedTime", Value::Time(0.0)),
+    ]
+}
+
+/// The events of a TimeSensor that an input stops at once (set_enabled FALSE, set_stopTime ≤ now).
+fn deactivation(timing: &mut Timing) -> Vec<(&'static str, Value)> {
+    let mut out = Vec::new();
+    if std::mem::take(&mut timing.paused) {
+        out.push(("isPaused", Value::Bool(false)));
+    }
+    out.push(("isActive", Value::Bool(false)));
+    out
+}
+
 /// A behaviour receives one event and answers with zero or more events.
 fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) -> Vec<(&'static str, Value)> {
     match b {
@@ -2031,6 +2171,8 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
         | Behaviour::MfFollower(_)
         | Behaviour::GeoLod { .. } => Vec::new(),
         Behaviour::Follower(f) => f.receive(field, v, now),
+        // 19.3.1: a node with no keys sends nothing.
+        Behaviour::Interpolator { key, .. } if field == "fraction" && key.is_empty() => Vec::new(),
         Behaviour::Interpolator { key, values } => match (field, v.float()) {
             ("fraction", Some(f)) => match values {
                 KeyValues::Normals(rows) => rows_at(key, rows, f, slerp_normal)
@@ -2079,6 +2221,31 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
             },
             _ => Vec::new(),
         },
+        Behaviour::Spline(sp) if matches!(field, "key" | "keyValue" | "keyVelocity") => {
+            let v4 = |l: &List| -> Option<Vec<glam::Vec4>> {
+                Some(match l {
+                    List::Float(x) => x.iter().map(|&a| glam::Vec4::new(a, 0.0, 0.0, 0.0)).collect(),
+                    List::Vec2(x) => x.iter().map(|a| a.extend(0.0).extend(0.0)).collect(),
+                    List::Vec3(x) => x.iter().map(|a| a.extend(0.0)).collect(),
+                    _ => return None,
+                })
+            };
+            let taken = match (field, pool.get(v)) {
+                ("key", Some(List::Float(k))) => sp.edit("key", Some(k.clone()), None),
+                (f, Some(l)) => match v4(l) {
+                    Some(x) => sp.edit(f, None, Some(x)),
+                    None => false,
+                },
+                _ => false,
+            };
+            let name = match field {
+                "key" => "key",
+                "keyValue" => "keyValue",
+                _ => "keyVelocity",
+            };
+            if taken { vec![(name, v)] } else { Vec::new() }
+        }
+        Behaviour::Spline(sp) if field == "fraction" && sp.is_empty() => Vec::new(),
         Behaviour::Spline(sp) => match (field, v.float()) {
             ("fraction", Some(f)) => sp
                 .at(f)
@@ -2114,8 +2281,80 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
         },
         Behaviour::Ease { key, ease } => match (field, v.float()) {
             ("fraction", Some(f)) => vec![("modifiedFraction", Value::Float(crate::interp::ease(key, ease, f)))],
+            // key and easeInEaseOut are inputOutput (19.4.4): new tables take effect at once.
+            ("key", _) => match pool.get(v) {
+                Some(List::Float(k)) => {
+                    *key = k.clone();
+                    vec![("key", v)]
+                }
+                _ => Vec::new(),
+            },
+            ("easeInEaseOut", _) => match pool.get(v) {
+                Some(List::Vec2(e)) => {
+                    *ease = e.clone();
+                    vec![("easeInEaseOut", v)]
+                }
+                _ => Vec::new(),
+            },
             _ => Vec::new(),
         },
+        Behaviour::Sequencer { key, values, at } => {
+            let n = key.len();
+            let value = |values: &KeyValues, i: usize| match values {
+                KeyValues::Int(x) => x.get(i).map(|&x| Value::Int(x)),
+                KeyValues::Bool(x) => x.get(i).map(|&x| Value::Bool(x)),
+                _ => None,
+            };
+            let len = match values {
+                KeyValues::Int(x) => x.len(),
+                KeyValues::Bool(x) => x.len(),
+                _ => 0,
+            };
+            match (field, pool.get(v)) {
+                ("key", Some(List::Float(k))) => {
+                    *key = k.clone();
+                    *at = None;
+                    return vec![("key", v)];
+                }
+                ("keyValue", Some(l)) => {
+                    match (values, l) {
+                        (KeyValues::Int(d), List::Int(x)) => d.clone_from(x),
+                        (KeyValues::Bool(d), List::Bool(x)) => d.clone_from(x),
+                        _ => return Vec::new(),
+                    }
+                    *at = None;
+                    return vec![("keyValue", v)];
+                }
+                _ => {}
+            }
+            // 30.2.4: no keys, or key and keyValue of different lengths: the result is undefined.
+            if n == 0 || len != n {
+                return Vec::new();
+            }
+            let pick = match (field, v.float(), v.boolean()) {
+                // 30.2.4: [key[i], key[i+1]) selects keyValue[i]; a key given more than once
+                // selects its first value; below the first key the first value, past the last the last.
+                ("fraction", Some(f), _) => {
+                    if f < key[0] {
+                        0
+                    } else if let Some(i) = key.iter().position(|&k| k == f) {
+                        i
+                    } else {
+                        key.partition_point(|&k| k < f) - 1
+                    }
+                }
+                // 30.3.1: next and previous step through the key values, wrapping; FALSE does nothing.
+                ("next", _, Some(true)) => (at.unwrap_or(0) + 1) % n,
+                ("previous", _, Some(true)) => (at.unwrap_or(0) + n - 1) % n,
+                _ => return Vec::new(),
+            };
+            // One value_changed per key interval: a fraction that selects the same value again is quiet.
+            if field == "fraction" && *at == Some(pick) {
+                return Vec::new();
+            }
+            *at = Some(pick);
+            value(values, pick).map(|x| ("value", x)).into_iter().collect()
+        }
         Behaviour::BooleanFilter => match (field, v.boolean()) {
             ("boolean", Some(x)) => {
                 let mut out = vec![("inputNegate", Value::Bool(!x))];
@@ -2180,35 +2419,97 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
             ("triggerTime", Some(_)) => vec![("triggerTrue", Value::Bool(true))],
             _ => Vec::new(),
         },
+        // 30.4.6: a TRUE set_boolean sends triggerValue; setting integerKey sends it too.
         Behaviour::IntegerTrigger { key } => match (field, v.boolean()) {
-            ("boolean", Some(_)) => vec![("triggerValue", Value::Int(*key))],
+            ("boolean", Some(true)) => vec![("triggerValue", Value::Int(*key))],
             ("integerKey", _) => match v.int() {
                 Some(k) => {
                     *key = k;
-                    vec![("integerKey", Value::Int(k))]
+                    vec![("integerKey", Value::Int(k)), ("triggerValue", Value::Int(k))]
                 }
                 None => Vec::new(),
             },
             _ => Vec::new(),
         },
-        Behaviour::TimeSensor { start, stop, enabled, cycle, looping, active, timing, .. } => {
+        Behaviour::TimeSensor { start, stop, enabled, cycle, looping, active, timing, finished } => {
             // 19775-1 8.4.1: an active TimeSensor ignores set_startTime and
             // set_cycleInterval, and a set_stopTime at or before its startTime.
             // A field that takes the event sends it on as its `_changed` (4.4.2.2).
+            // 8.2.3: what time alone causes in this timestamp came first (the clocks tick before
+            // events flow); an input then takes effect at once, in the same timestamp.
+            let ended = |start: f64, stop: f64, looping: bool, cycle: f64| {
+                (stop > start && now >= stop) || (!looping && now >= start + cycle)
+            };
             match field {
                 "startTime" if !*active => {
-                    v.time().map(|t| *start = t).map(|()| ("startTime", v)).into_iter().collect()
+                    let Some(t) = v.time() else { return Vec::new() };
+                    *start = t;
+                    *finished = f64::NAN;
+                    let mut out = vec![("startTime", v)];
+                    if *enabled && now >= t && !ended(t, *stop, *looping, *cycle) {
+                        *active = true;
+                        out.extend(activation(t, *cycle, timing, now));
+                    }
+                    out
                 }
-                "stopTime" => v
-                    .time()
-                    .filter(|&t| !*active || t > *start)
-                    .map(|t| *stop = t)
-                    .map(|()| ("stopTime", v))
-                    .into_iter()
-                    .collect(),
-                "pauseTime" => v.time().map(|t| timing.pause = t).map(|()| ("pauseTime", v)).into_iter().collect(),
-                "resumeTime" => v.time().map(|t| timing.resume = t).map(|()| ("resumeTime", v)).into_iter().collect(),
-                "enabled" => v.boolean().map(|x| *enabled = x).map(|()| ("enabled", v)).into_iter().collect(),
+                "stopTime" => {
+                    let Some(t) = v.time().filter(|&t| !*active || t > *start) else { return Vec::new() };
+                    *stop = t;
+                    let mut out = vec![("stopTime", v)];
+                    if *active && t <= now {
+                        out.extend(deactivation(timing));
+                        *active = false;
+                        *finished = *start;
+                    }
+                    out
+                }
+                // 8.2.4.4: a pauseTime or resumeTime input that makes the sensor due to pause or
+                // resume takes effect now.
+                "pauseTime" | "resumeTime" => {
+                    let Some(t) = v.time() else { return Vec::new() };
+                    let mut out = if field == "pauseTime" {
+                        timing.pause = t;
+                        vec![("pauseTime", v)]
+                    } else {
+                        timing.resume = t;
+                        vec![("resumeTime", v)]
+                    };
+                    if !*active {
+                        return out;
+                    }
+                    // The field sends once in this timestamp (4.4.8.3): the report of the moment.
+                    if !timing.paused && now >= timing.pause && timing.pause > timing.resume {
+                        (timing.paused, timing.paused_since, timing.pause) = (true, now, now);
+                        out.retain(|(f, _)| *f != "pauseTime");
+                        out.push(("isPaused", Value::Bool(true)));
+                        out.push(("pauseTime", Value::Time(now)));
+                    } else if timing.paused && now >= timing.resume && timing.resume > timing.pause {
+                        timing.paused = false;
+                        timing.paused_for += (now - timing.paused_since).max(0.0);
+                        timing.resume = now;
+                        let run = now - phase_origin(*start) - timing.paused_for;
+                        out.retain(|(f, _)| *f != "resumeTime");
+                        out.push(("isPaused", Value::Bool(false)));
+                        out.push(("resumeTime", Value::Time(now)));
+                        out.push(("time", Value::Time(now)));
+                        out.push(("fraction", Value::Float(cycle_fraction(run, cycle.max(1e-6)) as f32)));
+                        out.push(("elapsedTime", Value::Time(now - timing.activated - timing.paused_for)));
+                    }
+                    out
+                }
+                "enabled" => {
+                    let Some(x) = v.boolean() else { return Vec::new() };
+                    let was = std::mem::replace(enabled, x);
+                    let mut out = vec![("enabled", v)];
+                    if !x && *active {
+                        out.extend(deactivation(timing));
+                        *active = false;
+                    } else if x && !was && !*active && now >= *start && !ended(*start, *stop, *looping, *cycle) {
+                        *active = true;
+                        out.extend(activation(*start, *cycle, timing, now));
+                    }
+                    out
+                }
                 "cycleInterval" if !*active => v
                     .time()
                     .filter(|&t| t > 0.0)
