@@ -4,7 +4,7 @@
 # renderer depends on it.
 [workspace]
 resolver = "3"
-members = ["crates/x3d-scene", "crates/x3d-physics", "crates/x3d-render", "crates/x3d-web"]
+members = ["crates/x3d-scene", "crates/x3d-physics", "crates/x3d-render", "crates/x3d-web", "crates/x3d-rc"]
 
 # 🦀 Shared metadata: member crates say `edition.workspace = true`.
 [workspace.package]

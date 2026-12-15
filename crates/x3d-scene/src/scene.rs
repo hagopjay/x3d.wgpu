@@ -768,6 +768,9 @@ pub struct Draw {
     pub fog: Option<u32>,
     /// X3D 4 `Shape.castShadow` (default TRUE): FALSE keeps it out of every shadow map.
     pub cast_shadow: bool,
+    /// How many PickableGroups around it have `pickable` FALSE now: pick sensors pass it by unless 0
+    /// (38.4.2; `set_pickable` changes it, see [`crate::runtime::Target::Pickable`]).
+    pub unpickable: u16,
 }
 
 /// A named thing a viewer can see (S7 perception): the nearest DEF above (or on) the Shape or
@@ -1006,6 +1009,8 @@ pub struct Viewpoint {
     pub displayed: bool,
     /// An OrthoViewpoint: its `fieldOfView` box (min x, min y, max x, max y), seen in parallel projection.
     pub ortho: Option<[f32; 4]>,
+    /// `jump`: binding it moves the viewer there (FALSE: the view stays where it was, 23.3.1).
+    pub jump: bool,
 }
 
 impl Default for Viewpoint {
@@ -1018,6 +1023,7 @@ impl Default for Viewpoint {
             center_of_rotation: Vec3::ZERO,
             def: String::new(),
             displayed: true,
+            jump: true,
             ortho: None,
         }
     }
@@ -1085,6 +1091,10 @@ impl Background {
 /// Everything the renderer needs.
 #[derive(Debug, Clone, Default)]
 pub struct Scene {
+    /// Every Inline: where its content goes and what is loaded there now ([`crate::inline`]).
+    pub inlines: Vec<crate::inline::Slot>,
+    /// EXPORT statements of this file: (the name it is exported AS, its DEF).
+    pub exports: Vec<(String, String)>,
     pub draws: Vec<Draw>,
     /// The named things draws and splat clouds belong to (S7 perception); `Draw::label` indexes it.
     pub labels: Vec<Label>,
@@ -1461,6 +1471,7 @@ impl Scene {
                 clips: clips.iter().copied().chain(d.clips.iter().map(|c| c + clip_offset)).collect(),
                 anchor: d.anchor.map(|a| a + anchor_offset).or(anchor),
                 fog: d.fog.map(|f| f + fog_offset),
+                unpickable: d.unpickable,
                 layer,
                 sensors: d
                     .sensors
@@ -1533,7 +1544,22 @@ impl Scene {
             layer,
             ..l.transformed(&m)
         }));
-        self.animation.absorb(&child.animation, &o);
+        let inline_offset = self.inlines.len() as u32;
+        self.animation.absorb(&child.animation, &o, inline_offset);
+        // The child's own Inlines stay slots, renumbered.
+        self.inlines.extend(child.inlines.iter().map(|s| crate::inline::Slot {
+            parent: s.parent + o.nodes,
+            place: m * s.place,
+            scopes: scopes.iter().copied().chain(s.scopes.iter().map(|x| x + scope_offset)).collect(),
+            clips: clips.iter().copied().chain(s.clips.iter().map(|c| c + clip_offset)).collect(),
+            layer,
+            copy: s.copy.as_ref().map(|c| crate::inline::Copy {
+                anims: c.anims.start + anim_offset..c.anims.end + anim_offset,
+                switch: c.switch + o.switches,
+                exports: c.exports.iter().map(|(n, a)| (n.clone(), a + anim_offset)).collect(),
+            }),
+            ..s.clone()
+        }));
         self.dis.absorb(&child.dis, o.nodes, o.switches, anim_offset);
         let (_, rotation, _) = m.to_scale_rotation_translation();
         self.viewpoints.extend(child.viewpoints.iter().map(|v| Viewpoint {

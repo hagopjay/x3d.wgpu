@@ -180,12 +180,25 @@ impl Net {
         (a, if self.port == 0 { DEFAULT_PORT } else { self.port })
     }
 
-    fn set(&mut self, field: &str, v: Value, text: Option<&str>) -> bool {
+    /// A mode change (28.2.3) sends each of `isStandAlone`, `isNetworkReader`, `isNetworkWriter` that
+    /// changes, into `out`, in the timestamp of the change. It also counts as the announcement at load.
+    fn set(&mut self, field: &str, v: Value, text: Option<&str>, out: &mut Vec<(&'static str, Out)>) -> bool {
         match field {
             "networkMode" => text.map(|t| {
-                let m = Mode::parse(t);
-                self.announce |= m != self.mode;
+                let (was, m) = (self.mode, Mode::parse(t));
                 self.mode = m;
+                if m != was {
+                    self.announce = false;
+                    for (name, mode) in [
+                        ("isStandAlone", Mode::StandAlone),
+                        ("isNetworkReader", Mode::Reader),
+                        ("isNetworkWriter", Mode::Writer),
+                    ] {
+                        if (was == mode) != (m == mode) {
+                            out.push((name, Out::V(Value::Bool(m == mode))));
+                        }
+                    }
+                }
             }),
             "enabled" => v.boolean().map(|b| self.enabled = b),
             "address" => text.map(|t| self.address = t.to_owned()),
@@ -430,7 +443,7 @@ impl Espdu {
     /// Take an event (ROUTE or SAI). `text` is the string of an SFString value, `list` an MF value. True if
     /// the transform moved.
     pub fn set(&mut self, field: &str, v: Value, text: Option<&str>, list: Option<&List>) -> bool {
-        if self.net.set(field, v, text) {
+        if self.net.set(field, v, text, &mut self.out) {
             return false;
         }
         let u16_of = |v: Value| v.int().map(|i| i.clamp(0, 65535) as u16);
@@ -877,7 +890,7 @@ impl Radio {
     }
 
     pub fn set(&mut self, field: &str, v: Value, text: Option<&str>, list: Option<&List>) {
-        if self.net.set(field, v, text) {
+        if self.net.set(field, v, text, &mut self.out) {
             return;
         }
         let u16_of = |v: Value| v.int().map(|i| i.clamp(0, 65535) as u16);

@@ -98,6 +98,8 @@ pub fn types_match(sensor: &[String], target: &[String], criterion: &str) -> boo
 /// One hit: how far along the picking geometry (for sorting), and where, in world space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Hit {
+    /// The target draw it lies on (ANY and CLOSEST keep one target's hits, 38.4.1).
+    target: u32,
     order: f32,
     point: Vec3,
     normal: Vec3,
@@ -245,11 +247,8 @@ impl PickSensor {
         if field == "enabled"
             && let Some(x) = v.boolean()
         {
+            // Not evaluated while disabled; the next frame's evaluation reports it inactive (38.2.2).
             self.enabled = x;
-            if !x && std::mem::take(&mut self.active) {
-                self.picked.clear();
-                return vec![("isActive", crate::runtime::Value::Bool(false))];
-            }
         }
         Vec::new()
     }
@@ -293,7 +292,8 @@ impl PickSensor {
 
     fn hits(&self, draws: &[Draw], world: Mat4) -> Vec<Hit> {
         let mut hits = Vec::new();
-        let targets = || self.targets.iter().filter_map(|&i| draws.get(i as usize));
+        let targets =
+            || self.targets.iter().filter_map(|&i| draws.get(i as usize).filter(|d| d.unpickable == 0).map(|d| (i, d)));
         let normal_matrix = |d: &Draw| d.transform.inverse().transpose();
         match &self.shape {
             PickShape::Segments(segs) => {
@@ -301,11 +301,12 @@ impl PickSensor {
                 for &(a, b) in segs {
                     let (a, b) = (world.transform_point3(a), world.transform_point3(b));
                     let len = a.distance(b);
-                    for d in targets() {
+                    for (target, d) in targets() {
                         let bounds = d.world_bounds();
                         let Some(t_box) = segment_box(a, b, bounds.min, bounds.max) else { continue };
                         if !self.geometry {
                             hits.push(Hit {
+                                target,
                                 order: along + t_box * len,
                                 point: a.lerp(b, t_box),
                                 normal: (a - b).normalize_or_zero(),
@@ -329,7 +330,7 @@ impl PickSensor {
                             let normal = nm
                                 .transform_vector3(n)
                                 .normalize_or((p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero());
-                            hits.push(Hit { order: along + t * len, point: a.lerp(b, t), normal, texcoord: tc });
+                            hits.push(Hit { target, order: along + t * len, point: a.lerp(b, t), normal, texcoord: tc });
                         }
                     }
                     along += len;
@@ -338,13 +339,14 @@ impl PickSensor {
             PickShape::Points(points) => {
                 for (k, &p) in points.iter().enumerate() {
                     let p = world.transform_point3(p);
-                    let inside = targets().any(|d| {
+                    // A point inside several targets is reported once (38.4.3), with the first.
+                    let inside = targets().find(|(_, d)| {
                         let b = d.world_bounds();
                         let in_box = (p - b.min).cmpge(Vec3::ZERO).all() && (b.max - p).cmpge(Vec3::ZERO).all();
                         in_box && (!self.geometry || inside_mesh(d, p, (b.max - b.min).length() * 2.0 + 1.0))
                     });
-                    if inside {
-                        hits.push(Hit { order: k as f32, point: p, normal: Vec3::ZERO, texcoord: Vec3::ZERO });
+                    if let Some((target, _)) = inside {
+                        hits.push(Hit { target, order: k as f32, point: p, normal: Vec3::ZERO, texcoord: Vec3::ZERO });
                     }
                 }
             }
@@ -360,7 +362,7 @@ impl PickSensor {
                     }
                     _ => Vec::new(),
                 };
-                for d in targets() {
+                for (target, d) in targets() {
                     let b = d.world_bounds();
                     let overlap = own.min.cmple(b.max).all() && b.min.cmple(own.max).all();
                     if !overlap {
@@ -386,6 +388,7 @@ impl PickSensor {
                         };
                     if hit {
                         hits.push(Hit {
+                            target,
                             order: centre.distance(b.center()),
                             point: centre,
                             normal: Vec3::ZERO,
@@ -395,15 +398,31 @@ impl PickSensor {
                 }
             }
         }
-        match self.sort {
-            SortOrder::Any => hits.truncate(1),
-            SortOrder::All => {}
-            SortOrder::Closest | SortOrder::AllSorted => {
+        // 38.3.2 / 38.4.1, as x3d-cpp's oracle reads them: sorting is by *object* (so pickedPoint follows
+        // pickedGeometry). ANY: the first object found; CLOSEST: the one whose first hit is nearest;
+        // ALL: every object, in any order; ALL_SORTED: every object by its first hit. Each object's hits
+        // are listed together, nearest the start first.
+        let group = |hits: &mut Vec<Hit>, sort_objects: bool| {
+            if sort_objects {
                 hits.sort_by(|a, b| a.order.total_cmp(&b.order));
-                if self.sort == SortOrder::Closest {
-                    hits.truncate(1);
+            }
+            let mut rank: Vec<u32> = Vec::new();
+            for h in hits.iter() {
+                if !rank.contains(&h.target) {
+                    rank.push(h.target);
                 }
             }
+            let at = |t: u32| rank.iter().position(|&r| r == t).unwrap_or(0);
+            hits.sort_by(|a, b| at(a.target).cmp(&at(b.target)).then(a.order.total_cmp(&b.order)));
+        };
+        match self.sort {
+            SortOrder::Any | SortOrder::All => group(&mut hits, false),
+            SortOrder::Closest | SortOrder::AllSorted => group(&mut hits, true),
+        }
+        if matches!(self.sort, SortOrder::Any | SortOrder::Closest)
+            && let Some(t) = hits.first().map(|h| h.target)
+        {
+            hits.retain(|h| h.target == t);
         }
         hits
     }
@@ -411,13 +430,29 @@ impl PickSensor {
     /// This cascade's events: (field, value or list), given the draws as they are now.
     pub(crate) fn sense(&mut self, draws: &[Draw], world: Mat4) -> Vec<(&'static str, Picked)> {
         let mut out = Vec::new();
-        let hits = if self.enabled { self.hits(draws, world) } else { Vec::new() };
+        // Disabled: not evaluated, and reported inactive (38.2.2). The picked fields are not sent and
+        // keep what they last said, so re-enabled with nothing picked they are cleared then.
+        if !self.enabled {
+            if std::mem::take(&mut self.active) {
+                out.push(("isActive", Picked::Bool(false)));
+            }
+            return out;
+        }
+        let hits = self.hits(draws, world);
         let active = !hits.is_empty();
         if active != self.active {
             self.active = active;
             out.push(("isActive", Picked::Bool(active)));
         }
         if !active {
+            // Nothing picked: the picked fields hold no values (38.4.1, 38.4.3), sent when they had some.
+            if !self.picked.is_empty() {
+                out.push(("pickedPoint", Picked::Points(Vec::new())));
+                if matches!(self.shape, PickShape::Segments(_)) {
+                    out.push(("pickedNormal", Picked::Points(Vec::new())));
+                    out.push(("pickedTextureCoordinate", Picked::Points(Vec::new())));
+                }
+            }
             self.picked.clear();
             self.normals.clear();
             return out;

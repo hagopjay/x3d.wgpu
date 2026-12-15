@@ -150,6 +150,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             field_of_view: n.field_or("fieldOfView", Viewpoint::default().field_of_view)?,
             ortho: None,
             center_of_rotation,
+            jump: n.field_or("jump", true)?,
         });
         Ok(())
     }

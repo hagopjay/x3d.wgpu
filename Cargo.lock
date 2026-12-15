@@ -4378,6 +4378,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "x3d-rc"
+version = "0.5.1"
+dependencies = [
+ "glam 0.34.3",
+ "libc",
+ "roxmltree",
+ "serde_json",
+ "x3d-scene",
+]
+
+[[package]]
 name = "x3d-render"
 version = "0.5.1"
 dependencies = [

@@ -454,6 +454,11 @@ fn outputs(g: &mut Guest, v: &JsValue) -> Vec<(String, Out)> {
 
 /// A flat JS value (number, boolean, string or list of numbers) as an event of X3D type `ty`.
 fn from_js(ty: &str, v: &JsValue, ctx: &mut Context) -> Option<Out> {
+    // SFNode / MFNode: the DEF names of the nodes (see `__x3d_flat`), as a string list.
+    if ty == "SFNode" || ty == "MFNode" {
+        let names = array(ctx, v).iter().filter_map(|x| x.as_string().map(|s| s.to_std_string_escaped())).collect();
+        return Some(Out::List(List::Str(names)));
+    }
     if let Some(one) = ty.strip_prefix("MF") {
         return mf_from_js(one, v, ctx).map(Out::List);
     }

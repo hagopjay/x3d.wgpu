@@ -361,9 +361,8 @@ pub enum KeyValues {
     Rotation(Vec<Quat>),
     Int(Vec<i32>),
     Bool(Vec<bool>),
-    /// CoordinateInterpolator: `keys × points` values, row by row. Its output is an MFVec3f, which an event
-    /// [`Value`] cannot carry, so it sends the fraction on and the [`Target::Coordinate`] it is ROUTEd to
-    /// blends the rows itself (see [`crate::scene::Morph`]).
+    /// CoordinateInterpolator: `keys × points` values, row by row; sends an MFVec3f (the blended row),
+    /// which a [`Target::Coordinate`] takes as its new points.
     Coords(Vec<Vec3>),
     /// NormalInterpolator: `keys × normals`, row by row; sends an MFVec3f of unit vectors (each turned
     /// along the great circle).
@@ -429,12 +428,27 @@ pub enum Behaviour {
     },
     /// A Viewpoint as an event *source*: binding it sends `bindTime` and
     /// `isBound`, which scenes use to start intro animations.
-    /// LoadSensor: whether everything it watches loaded (all of it is read at load here), and whether
-    /// it still has to say so (in the first frame).
+    /// LoadSensor (9.4.3): what it watches, whether it has an outcome to report at the next cascade, and
+    /// whether it is enabled. See [`crate::inline`].
     LoadSensor {
-        loaded: bool,
+        watch: Vec<crate::inline::Watched>,
         pending: bool,
+        enabled: bool,
     },
+    /// An Inline's `load` and `url` (9.4.2): `slots` are its places in [`Scene::inlines`] (one per use);
+    /// changes asked for wait in `requests` until the cascade is over.
+    Inline {
+        slots: Vec<u32>,
+        load: bool,
+        requests: Vec<crate::inline::Request>,
+    },
+    /// An IMPORTed node (9.2.5): its ROUTEs are copied onto exported node `name` of slot `slot`'s loaded copy.
+    Import {
+        slot: u32,
+        name: String,
+    },
+    /// A node of Inline content that was unloaded: it takes and sends nothing.
+    Unloaded,
     Viewpoint {
         /// Index into `Scene::viewpoints`.
         index: u32,
@@ -468,8 +482,16 @@ pub enum Behaviour {
     },
     /// GeoPositionInterpolator: `geovalue_changed` in its geoSystem, `value_changed` in the scene's frame.
     GeoInterpolator(Box<crate::geo::GeoInterpolator>),
-    /// NurbsSurfaceInterpolator: an SFVec2f `set_fraction` (u, v) → `position_changed` and `normal_changed`.
-    NurbsSurface(Box<crate::nurbs::Surface>),
+    /// NurbsPositionInterpolator (`orientation` false: `value_changed` is the point, 27.4.7) and
+    /// NurbsOrientationInterpolator (true: the turn of +Z onto the tangent, 27.4.5), evaluated exactly at
+    /// each `set_fraction`. `knot`, `weight`, `order` and `controlPoint` are inputOutput.
+    NurbsCurve {
+        eval: Box<crate::nurbs::CurveEval>,
+        orientation: bool,
+    },
+    /// NurbsSurfaceInterpolator: an SFVec2f `set_fraction` (u, v) → `position_changed` and `normal_changed`
+    /// (27.4.9). `weight` and `controlPoint` are inputOutput.
+    NurbsSurface(Box<crate::nurbs::SurfaceEval>),
     /// BooleanSequencer and IntegerSequencer (19775-1 30.2.4, 30.3.1): a step function of the
     /// fraction, plus `next` and `previous`. `at`: the key value last selected, if known.
     Sequencer {
@@ -486,6 +508,9 @@ pub enum Behaviour {
     BooleanToggle {
         state: bool,
     },
+    /// MetadataBoolean, MetadataInteger, MetadataFloat, MetadataDouble (as `List::Time`) and MetadataString
+    /// (19775-1 7.4): `value` is inputOutput, so an event stores the list and sends it back (4.4.2.2).
+    Metadata(Box<List>),
     /// A TouchSensor. Its events come from [`Scene::pointer`] (a picked ray), or from
     /// [`Scene::press`] / [`Scene::release`] (`x3d-view behaviour --click`).
     TouchSensor {
@@ -510,6 +535,8 @@ pub enum Behaviour {
     MfFollower(Box<crate::follow::MfFollower>),
     /// `set_triggerTime` → `triggerTrue` TRUE.
     BooleanTrigger,
+    /// A NavigationInfo as an event source: `transitionComplete` when the view rig ends a transition.
+    NavigationInfo,
     /// `set_boolean` (either value) → `triggerValue` = `integerKey`.
     IntegerTrigger {
         key: i32,
@@ -603,6 +630,12 @@ pub enum Target {
     GeoLocation { nodes: Vec<u32>, system: crate::geo::GeoSystem, coords: glam::DVec3 },
     /// A Coordinate under an IndexedFaceSet or triangle set: index into [`Scene::morphs`].
     Coordinate(u32),
+    /// A Coordinate in a pick sensor's `pickingGeometry`: new `point`s become the pick shape of
+    /// `sensors` (event-graph nodes), as points (PointSet) or as `segments` (point index pairs, for a
+    /// LineSet or IndexedLineSet). Picking reads them at the start of the next frame (38.2.2).
+    PickGeometry { sensors: Vec<u32>, segments: Option<Vec<[u32; 2]>> },
+    /// A PickableGroup: its draws (index ranges into [`Scene::draws`], one per use) and its `pickable`.
+    Pickable { draws: Vec<(u32, u32)>, on: bool },
     /// A Text whose `string` events re-lay it out into the vertex buffer of [`Scene::morphs`]`[morph]`,
     /// `capacity` triangles long.
     Text { morph: u32, layout: Box<crate::text::TextLayout>, capacity: u32 },
@@ -641,6 +674,8 @@ pub struct Route {
 /// The event graph of a scene.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Animation {
+    /// The viewer the scene moves itself, when a host asked for it ([`Scene::drive_viewer`]).
+    pub rig: Option<crate::navigate::ViewRig>,
     pub nodes: Vec<AnimNode>,
     /// DEF names, for messages.
     pub names: Vec<String>,
@@ -722,7 +757,7 @@ impl Animation {
     }
 
     /// Append another scene's graph, renumbering everything it refers to.
-    pub(crate) fn absorb(&mut self, other: &Animation, offsets: &Offsets) {
+    pub(crate) fn absorb(&mut self, other: &Animation, offsets: &Offsets, inlines: u32) {
         let base = self.nodes.len() as u32;
         let shift = |v: &[u32], by: u32| v.iter().map(|i| i + by).collect::<Vec<_>>();
         for n in &other.nodes {
@@ -741,6 +776,22 @@ impl Animation {
                         Behaviour::Drag(d)
                     }
                     Behaviour::GeoLod { index } => Behaviour::GeoLod { index: index + offsets.geo_lods },
+                    Behaviour::Inline { slots, load, requests } => Behaviour::Inline {
+                        slots: slots.iter().map(|s| s + inlines).collect(),
+                        load: *load,
+                        requests: requests.clone(),
+                    },
+                    Behaviour::Import { slot, name } => Behaviour::Import { slot: slot + inlines, name: name.clone() },
+                    Behaviour::LoadSensor { watch, pending, enabled } => Behaviour::LoadSensor {
+                        watch: (watch.iter())
+                            .map(|w| match *w {
+                                crate::inline::Watched::Slot(s) => crate::inline::Watched::Slot(s + inlines),
+                                fixed => fixed,
+                            })
+                            .collect(),
+                        pending: *pending,
+                        enabled: *enabled,
+                    },
                     Behaviour::Pick(p) => {
                         let mut p = p.clone();
                         p.node += offsets.nodes;
@@ -776,6 +827,13 @@ impl Animation {
                         Target::Shader(v.iter().map(|(n, i)| (n.clone(), i + offsets.shader_fields)).collect())
                     }
                     Target::Coordinate(m) => Target::Coordinate(m + offsets.morphs),
+                    Target::Pickable { draws, on } => Target::Pickable {
+                        draws: draws.iter().map(|&(a, b)| (a + offsets.draws, b + offsets.draws)).collect(),
+                        on: *on,
+                    },
+                    Target::PickGeometry { sensors, segments } => {
+                        Target::PickGeometry { sensors: shift(sensors, base), segments: segments.clone() }
+                    }
                     Target::Displacer { skin, index } => {
                         Target::Displacer { skin: skin + offsets.skins, index: *index }
                     }
@@ -904,8 +962,98 @@ fn interpolate(key: &[f32], values: &KeyValues, f: f32) -> Option<Value> {
         KeyValues::Rotation(v) => Value::Rotation(v.get(lo)?.slerp(*v.get(hi)?, t)),
         KeyValues::Int(v) => Value::Int(*v.get(step(key, f))?),
         KeyValues::Bool(v) => Value::Bool(*v.get(step(key, f))?),
-        KeyValues::Coords(_) => Value::Float(f),
-        KeyValues::Normals(_) | KeyValues::Coords2D(_) => return None,
+        // Whole rows: sent as lists by `receive` (they need the pool).
+        KeyValues::Coords(_) | KeyValues::Normals(_) | KeyValues::Coords2D(_) => return None,
+    })
+}
+
+/// `point` reaching a [`Target::PickGeometry`]: its sensors pick with the new points. Whether `to` is one.
+fn set_pick_points(anim: &mut Animation, to: u32, field: &str, value: Value) -> bool {
+    use crate::picking::PickShape;
+    let Some(AnimNode::Target(Target::PickGeometry { sensors, segments })) = anim.nodes.get(to as usize) else {
+        return false;
+    };
+    let (Some(List::Vec3(p)), "point") = (anim.pool.get(value), field) else { return true };
+    let shape = match segments {
+        Some(s) => PickShape::Segments(
+            s.iter().filter_map(|[a, b]| Some((*p.get(*a as usize)?, *p.get(*b as usize)?))).collect(),
+        ),
+        None => PickShape::Points(p.clone()),
+    };
+    for s in sensors.clone() {
+        if let Some(AnimNode::Behaviour(Behaviour::Pick(ps))) = anim.nodes.get_mut(s as usize) {
+            ps.shape = shape.clone();
+        }
+    }
+    true
+}
+
+/// [`Scene::initial_value`] for one behaviour; `field` in normal form.
+fn behaviour_initial(b: &Behaviour, field: &str, pool: &mut Pool) -> Option<Value> {
+    // The first row of a table of `key.len()` rows (19.3.1: an interpolator's value before any
+    // input is keyValue[0]); empty without keys.
+    fn first_row<T: Clone>(key: &[f32], rows: &[T]) -> Vec<T> {
+        if key.is_empty() || rows.len() % key.len() != 0 { Vec::new() } else { rows[..rows.len() / key.len()].to_vec() }
+    }
+    Some(match (b, field) {
+        (Behaviour::Interpolator { key, values }, "value") => match values {
+            KeyValues::Float(v) => Value::Float(v.first().copied().unwrap_or(0.0)),
+            KeyValues::Vec2(v) => Value::Vec2(v.first().copied().unwrap_or(Vec2::ZERO)),
+            KeyValues::Vec3(v) | KeyValues::Color(v) => Value::Vec3(v.first().copied().unwrap_or(Vec3::ZERO)),
+            KeyValues::Rotation(v) => Value::Rotation(v.first().copied().unwrap_or(Quat::IDENTITY)),
+            KeyValues::Int(v) => Value::Int(v.first().copied().unwrap_or(0)),
+            KeyValues::Bool(v) => Value::Bool(v.first().copied().unwrap_or(false)),
+            KeyValues::Coords(v) | KeyValues::Normals(v) => pool.list(List::Vec3(first_row(key, v))),
+            KeyValues::Coords2D(v) => pool.list(List::Vec2(first_row(key, v))),
+        },
+        (Behaviour::Interpolator { key, .. } | Behaviour::Sequencer { key, .. }, "key") => {
+            pool.list(List::Float(key.clone()))
+        }
+        (Behaviour::Spline(s), "value") => {
+            let v = s.values.first().copied().unwrap_or(glam::Vec4::ZERO);
+            match s.dims {
+                1 => Value::Float(v.x),
+                2 => Value::Vec2(v.truncate().truncate()),
+                _ => Value::Vec3(v.truncate()),
+            }
+        }
+        (Behaviour::Spline(s), "key") => pool.list(List::Float(s.source().0.clone())),
+        (Behaviour::Spline(s), "keyValue" | "keyVelocity") => {
+            let src = s.source();
+            let v = if field == "keyValue" { &src.1 } else { &src.2 };
+            pool.list(match s.dims {
+                1 => List::Float(v.iter().map(|p| p.x).collect()),
+                2 => List::Vec2(v.iter().map(|p| p.truncate().truncate()).collect()),
+                _ => List::Vec3(v.iter().map(|p| p.truncate()).collect()),
+            })
+        }
+        (Behaviour::Spline(s), "closed") => Value::Bool(s.source().3),
+        (Behaviour::Spline(s), "normalizeVelocity") => Value::Bool(s.source().4),
+        (Behaviour::TimeSensor { active, .. }, "isActive") => Value::Bool(*active),
+        (Behaviour::TimeSensor { timing, .. }, "isPaused") => Value::Bool(timing.paused),
+        (Behaviour::TimeSensor { enabled, .. }, "enabled") => Value::Bool(*enabled),
+        (Behaviour::TimeSensor { looping, .. }, "loop") => Value::Bool(*looping),
+        (Behaviour::TimeSensor { cycle, .. }, "cycleInterval") => Value::Time(*cycle),
+        (Behaviour::TimeSensor { start, .. }, "startTime") => Value::Time(*start),
+        (Behaviour::TimeSensor { stop, .. }, "stopTime") => Value::Time(*stop),
+        (Behaviour::TimeSensor { timing, .. }, "pauseTime") => Value::Time(timing.pause),
+        (Behaviour::TimeSensor { timing, .. }, "resumeTime") => Value::Time(timing.resume),
+        (Behaviour::BooleanToggle { state }, "toggle") => Value::Bool(*state),
+        (Behaviour::Inline { load, .. }, "load") => Value::Bool(*load),
+        (Behaviour::NurbsCurve { eval, .. }, "knot") => pool.list(List::Time(eval.knot.clone())),
+        (Behaviour::NurbsCurve { eval, .. }, "weight") => pool.list(List::Time(eval.weight.clone())),
+        (Behaviour::NurbsCurve { eval, .. }, "order") => Value::Int(eval.order),
+        (Behaviour::NurbsSurface(s), "weight") => pool.list(List::Time(s.weight.clone())),
+        (Behaviour::Metadata(l), "value") => pool.list((**l).clone()),
+        (Behaviour::IntegerTrigger { key }, "integerKey") => Value::Int(*key),
+        (Behaviour::Follower(f), "isActive") => Value::Bool(f.active),
+        (Behaviour::Env(e), "isActive") => Value::Bool(e.active),
+        (Behaviour::Env(e), "enabled") => Value::Bool(e.enabled),
+        (Behaviour::Env(e), "center") => Value::Vec3(e.center),
+        (Behaviour::Env(e), "size") => Value::Vec3(e.size),
+        (Behaviour::Pick(p), "isActive") => Value::Bool(p.active),
+        (Behaviour::NavigationInfo, "transitionComplete") => Value::Bool(false),
+        _ => return None,
     })
 }
 
@@ -1092,7 +1240,8 @@ impl Scene {
             );
         }
         // HAnimMotions show their frame for this moment first; events may then move the joints further.
-        let mut moved = !self.motions.is_empty() && self.step_motions(LOAD_TIME + t.max(0.0));
+        // HAnimMotions step in the cascade (their frameIndex and elapsedTime are events of this timestamp).
+        let mut moved = false;
         if !self.poses.is_empty() {
             let (posed, active) = self.step_poses(LOAD_TIME + t.max(0.0));
             moved |= posed;
@@ -1217,6 +1366,52 @@ impl Scene {
         (changes, named)
     }
 
+    /// What `def.field` reads as before any event reached or left it, from the node's own state:
+    /// an SAI `getValue` at load. `None` where the engine keeps no such state (this is not general
+    /// field reflection: Targets and fields a behaviour does not model are not answered).
+    /// MF values are put in the pool, so read them before the caller clears it.
+    pub fn initial_value(&mut self, def: &str, field: &str) -> Option<Value> {
+        let (d, f) = self.interface(def, field).into_iter().next()?;
+        let i = self.animation.names.iter().position(|n| *n == d)?;
+        let b = match &self.animation.nodes[i] {
+            AnimNode::Behaviour(b) => b.clone(),
+            // DIS nodes keep their network state (isActive, the mode flags, …).
+            AnimNode::Target(Target::Espdu(e)) => {
+                let out = self.dis.espdus.get(*e as usize)?.get(&f)?;
+                return Some(crate::dis::to_value(out, &mut self.animation.pool));
+            }
+            AnimNode::Target(Target::DisRadio(r)) => {
+                let out = self.dis.radios.get(*r as usize)?.get(&f)?;
+                return Some(crate::dis::to_value(out, &mut self.animation.pool));
+            }
+            // An HAnimMotion's playback (26.3.4).
+            AnimNode::Target(Target::Motion(m)) => {
+                let m = self.motions.get(*m as usize)?;
+                return Some(match f.as_str() {
+                    "frameCount" => Value::Int(m.frames as i32),
+                    "frameIndex" => Value::Int(m.shown.map_or(m.index0, |s| s as i32)),
+                    "elapsedTime" => Value::Time(m.elapsed),
+                    "enabled" => Value::Bool(m.enabled),
+                    "loop" => Value::Bool(m.looping),
+                    _ => return None,
+                });
+            }
+            // A Transform (or HAnimJoint) as it stands: what events and motions have made it.
+            AnimNode::Target(Target::Transform { nodes, .. }) => {
+                let Local::Trs(t) = &self.nodes.get(*nodes.first()? as usize)?.local else { return None };
+                return Some(match f.as_str() {
+                    "translation" => Value::Vec3(t.translation),
+                    "rotation" => Value::Rotation(t.rotation),
+                    "scale" => Value::Vec3(t.scale),
+                    "center" => Value::Vec3(t.center),
+                    _ => return None,
+                });
+            }
+            _ => return None,
+        };
+        behaviour_initial(&b, &f, &mut self.animation.pool)
+    }
+
     /// One cascade, then one more for each key still waiting: every key press is its own
     /// event cascade (a ROUTE fires once per cascade), at the same time.
     fn cascade(
@@ -1235,28 +1430,161 @@ impl Scene {
                 None => None,
             }
         }
-        let mut changes = self.cascade_once(anim, now, inject, from, trace.as_deref_mut(), again(&mut host));
+        // The view rig steps first: sensors this timestamp see where a transition has brought the viewer.
+        let mut from = from;
+        from.extend(self.rig_step(anim, now));
+        let mut stepped = self.motion_step(anim, now);
+        from.extend(std::mem::take(&mut stepped.1));
+        let mut changes = self.cascade_once(anim, now, inject, from, false, trace.as_deref_mut(), again(&mut host));
+        changes.merge(stepped.0);
         while !anim.keys.is_empty() {
-            changes.merge(self.cascade_once(anim, now, Vec::new(), Vec::new(), trace.as_deref_mut(), again(&mut host)));
+            changes.merge(self.cascade_once(
+                anim,
+                now,
+                Vec::new(),
+                Vec::new(),
+                false,
+                trace.as_deref_mut(),
+                again(&mut host),
+            ));
+        }
+        // TransformSensors (22.4.2): the target and the sensor's frame move by events, so they report
+        // in the timestamp of the event that moved them, after this cascade's writes. What they send
+        // runs on in the same timestamp (bounded, should their routes keep moving their own targets).
+        // A Viewpoint bound in this timestamp starts the view rig's transition (a teleport lands now), and
+        // ProximitySensors see the viewer where it now is.
+        let mut bound = changes.viewpoint;
+        for _ in 0..8 {
+            let mut sensed = match bound.take() {
+                Some(vp) => self.rig_bind(anim, vp as u32, now),
+                None => Vec::new(),
+            };
+            let nodes = &self.nodes;
+            sensed.extend(anim.sense_after(&|i| nodes.get(i as usize).map(|n| n.world), now));
+            // HAnimMotions an event stepped (next, previous, frameIndex) show the new frame in its timestamp.
+            let (moved, motion) = self.motion_step(anim, now);
+            changes.merge(moved);
+            sensed.extend(motion);
+            // DIS outputs an event caused (a networkMode change's flags) go out in its timestamp.
+            if !self.dis.is_empty() {
+                let dis = self.dis.take_events().into_iter();
+                sensed.extend(dis.map(|(n, f, v)| (n, Cow::Borrowed(f), crate::dis::to_value(v, &mut anim.pool))));
+            }
+            if sensed.is_empty() {
+                break;
+            }
+            let more = self.cascade_once(anim, now, Vec::new(), sensed, true, trace.as_deref_mut(), again(&mut host));
+            bound = more.viewpoint;
+            changes.merge(more);
+        }
+        // Inlines loaded or unloaded in this cascade change after it (9.4.2): content is in place from the next.
+        let asked = anim.nodes.iter().any(|n| {
+            matches!(n, AnimNode::Behaviour(Behaviour::Inline { requests, .. }) if !requests.is_empty())
+        });
+        if asked {
+            std::mem::swap(&mut self.animation, anim);
+            if self.apply_inline_requests() {
+                changes.scene = true;
+                changes.transforms = true;
+                changes.switches = true;
+                changes.lights = true;
+            }
+            std::mem::swap(&mut self.animation, anim);
         }
         changes
     }
 
+    /// Let the scene move the viewer itself: it starts at the bound Viewpoint, and binding another runs the
+    /// NavigationInfo transition (23.4.4) and sends `transitionComplete`. Hosts that drive their own camera
+    /// (and call [`Scene::set_viewer`]) leave this off.
+    pub fn drive_viewer(&mut self) {
+        let vp = self.viewpoints.get(self.bound_viewpoint()).cloned().unwrap_or_default();
+        let rig = crate::navigate::ViewRig::at(vp.position, vp.orientation, vp.field_of_view);
+        self.animation.viewer = Some(rig.viewer());
+        self.animation.rig = Some(rig);
+    }
+
+    /// The view rig, when [`Scene::drive_viewer`] turned it on: a host's camera follows it while
+    /// [`crate::navigate::ViewRig::progress`] is `Some`.
+    pub fn view_rig(&self) -> Option<&crate::navigate::ViewRig> {
+        self.animation.rig.as_ref()
+    }
+
+    /// Step the HAnimMotions to `now` (26.3.4): joints moved, and their events by event-graph node.
+    fn motion_step(&mut self, anim: &Animation, now: f64) -> (Changes, Vec<(u32, Cow<'static, str>, Value)>) {
+        let mut changes = Changes::default();
+        if self.motions.is_empty() {
+            return (changes, Vec::new());
+        }
+        let (moved, events) = self.step_motions(now);
+        if moved {
+            self.update_worlds();
+            self.update_light_worlds();
+            changes.transforms = true;
+            changes.morphs |= self.pose_skins();
+        }
+        let node_of = |m: usize| {
+            anim.nodes.iter().position(|n| matches!(n, AnimNode::Target(Target::Motion(k)) if *k as usize == m))
+        };
+        let out = events.into_iter().filter_map(|(m, f, v)| Some((node_of(m)? as u32, Cow::Borrowed(f), v))).collect();
+        (changes, out)
+    }
+
+    /// Events of NavigationInfo nodes: `transitionComplete` TRUE.
+    fn transition_complete(anim: &Animation) -> Vec<(u32, Cow<'static, str>, Value)> {
+        (0..anim.nodes.len() as u32)
+            .filter(|&i| matches!(anim.nodes[i as usize], AnimNode::Behaviour(Behaviour::NavigationInfo)))
+            .map(|i| (i, Cow::Borrowed("transitionComplete"), Value::Bool(true)))
+            .collect()
+    }
+
+    /// The view rig at `now`: where a transition in progress has got to, and its end.
+    fn rig_step(&mut self, anim: &mut Animation, now: f64) -> Vec<(u32, Cow<'static, str>, Value)> {
+        let Some(rig) = &mut anim.rig else { return Vec::new() };
+        // At rest the rig follows a host's camera (Scene::set_view), so a transition starts where the user is.
+        if rig.progress().is_none() {
+            if let Some(v) = anim.viewer {
+                (rig.position, rig.orientation) = (v.position, v.orientation);
+            }
+            return Vec::new();
+        }
+        let done = rig.step(now);
+        anim.viewer = Some(rig.viewer());
+        if done { Self::transition_complete(anim) } else { Vec::new() }
+    }
+
+    /// Viewpoint `vp` was bound at `now`: the rig goes there as the NavigationInfo says.
+    fn rig_bind(&mut self, anim: &mut Animation, vp: u32, now: f64) -> Vec<(u32, Cow<'static, str>, Value)> {
+        let Some(rig) = &mut anim.rig else { return Vec::new() };
+        let Some(v) = self.viewpoints.get(vp as usize) else { return Vec::new() };
+        if !v.jump {
+            return Vec::new();
+        }
+        let mode = self.navigation.transition();
+        let duration = self.navigation.transition_time;
+        let done = rig.go(v.position, v.orientation, v.field_of_view, mode, duration, now);
+        anim.viewer = Some(rig.viewer());
+        if done { Self::transition_complete(anim) } else { Vec::new() }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn cascade_once(
         &mut self,
         anim: &mut Animation,
         now: f64,
         inject: Vec<(u32, String, Value)>,
         from: Vec<(u32, Cow<'static, str>, Value)>,
+        // A follow-up pass in a timestamp already run: only `from` flows (no sensors, clocks or followers).
+        follow_up: bool,
         mut trace: Option<&mut Vec<(u32, String, Value)>>,
         mut host: Option<&mut dyn ScriptHost>,
     ) -> Changes {
         let mut changes = Changes::default();
         // Environmental and keyboard sensors look at the scene as it is (sent after the clocks).
         let nodes = &self.nodes;
-        let mut sensed = anim.sense(&|i| nodes.get(i as usize).map(|n| n.world), now);
+        let mut sensed = if follow_up { Vec::new() } else { anim.sense(&|i| nodes.get(i as usize).map(|n| n.world), now) };
         // Pick sensors test their geometry against the shapes where they are now.
-        for (i, node) in anim.nodes.iter_mut().enumerate() {
+        for (i, node) in anim.nodes.iter_mut().enumerate().filter(|_| !follow_up) {
             if let AnimNode::Behaviour(Behaviour::Pick(p)) = node {
                 let world = nodes.get(p.node as usize).map_or(Mat4::IDENTITY, |n| n.world);
                 for (f, v) in p.sense(&self.draws, world) {
@@ -1285,200 +1613,212 @@ impl Scene {
         let mut sent: HashSet<(u32, Cow<'static, str>)> = HashSet::new();
         let mut queue: VecDeque<(u32, Cow<'static, str>, Value)> = VecDeque::new();
         let mut writes: Vec<(u32, String, Value)> = Vec::new();
-        // Events Scripts raised before the cascade (their tick) start it, like sensors.
-        if let Some(h) = host.as_deref_mut() {
-            let created_base = self.created.len() + anim.created.len();
-            let mut ctx = EventCtx::new(&mut anim.pool, self, &anim.nodes, created_base);
-            let pending = h.take_pending_with(&mut ctx);
-            let direct = std::mem::take(&mut ctx.direct);
-            let (created, structure) = (std::mem::take(&mut ctx.created), std::mem::take(&mut ctx.structure));
-            anim.created.extend(created);
-            anim.edits.extend(structure);
-            for (node, field, value) in pending {
-                queue.push_back((node, Cow::Owned(field), value));
+        // A follow-up pass has done all this already in this timestamp.
+        if !follow_up {
+            // Events Scripts raised before the cascade (their tick) start it, like sensors.
+            if let Some(h) = host.as_deref_mut() {
+                let created_base = self.created.len() + anim.created.len();
+                let mut ctx = EventCtx::new(&mut anim.pool, self, &anim.nodes, created_base);
+                let pending = h.take_pending_with(&mut ctx);
+                let direct = std::mem::take(&mut ctx.direct);
+                let (created, structure) = (std::mem::take(&mut ctx.created), std::mem::take(&mut ctx.structure));
+                anim.created.extend(created);
+                anim.edits.extend(structure);
+                for (node, field, value) in pending {
+                    queue.push_back((node, Cow::Owned(field), value));
+                }
+                for (n, f, v) in direct {
+                    deliver_plain(anim, (n, &f, v), now, &mut queue, &mut writes);
+                }
             }
-            for (n, f, v) in direct {
-                deliver_plain(anim, (n, &f, v), now, &mut queue, &mut writes);
-            }
-        }
 
-        // 1. Clocks tick.
-        for (i, node) in anim.nodes.iter_mut().enumerate() {
-            if let AnimNode::Behaviour(Behaviour::TimeSensor {
-                cycle,
-                looping,
-                start,
-                stop,
-                enabled,
-                active,
-                finished,
-                timing,
-            }) = node
-            {
-                let i = i as u32;
-                let cycle = cycle.max(1e-6);
-                let begun = phase_origin(*start);
-                let last = std::mem::replace(&mut timing.last, now);
-                // 19775-1 8.2.4: active from startTime until stopTime (when stopTime > startTime) or,
-                // without loop, until one cycle of *active* time has passed (pauses do not count).
-                let window = *enabled && now >= *start && (*stop <= *start || now < *stop);
-                if !*active {
-                    // Paused time is counted from activation on.
-                    timing.paused = false;
-                    timing.paused_for = 0.0;
-                    timing.cycle_n = -1;
-                }
-                // Pause and resume take effect only while active.
-                if *active && window {
-                    let t = &mut **timing;
-                    // 8.2.4.4: the clock stops (and starts again) at the tick that sees it, and
-                    // pauseTime_changed (resumeTime_changed) reports that moment.
-                    if !t.paused && t.pause <= now && t.pause > t.resume && t.pause >= begun {
-                        (t.paused, t.paused_since, t.pause) = (true, now, now);
-                        queue.push_back((i, Cow::Borrowed("isPaused"), Value::Bool(true)));
-                        queue.push_back((i, Cow::Borrowed("pauseTime"), Value::Time(now)));
-                    } else if t.paused && t.resume <= now && t.resume > t.pause {
-                        t.paused = false;
-                        t.paused_for += (now - t.paused_since).max(0.0);
-                        t.resume = now;
-                        queue.push_back((i, Cow::Borrowed("isPaused"), Value::Bool(false)));
-                        queue.push_back((i, Cow::Borrowed("resumeTime"), Value::Time(now)));
-                    }
-                }
-                let paused_total = timing.paused_total(now);
-                let since_start = now - *start - paused_total;
-                let since_origin = now - begun - paused_total;
-                // 19775-1 8.2.4.3: a run ends at stopTime (when after startTime) or, with loop FALSE,
-                // at the end of the cycle in progress. The final events are those of that moment.
-                let end = if *active {
-                    let by_stop = (*stop > *start && now >= *stop).then_some(*stop);
-                    let boundary = (timing.cycle_n.max(0) + 1) as f64 * cycle;
-                    let by_cycle = (!*looping && since_origin >= boundary).then_some(begun + paused_total + boundary);
-                    match (by_stop, by_cycle) {
-                        (Some(a), Some(b)) => Some(a.min(b)),
-                        (a, b) => a.or(b),
-                    }
-                } else {
-                    None
-                };
-                if let Some(t) = end {
-                    queue.push_back((i, Cow::Borrowed("time"), Value::Time(t)));
-                    let f = cycle_fraction(t - begun - paused_total, cycle);
-                    queue.push_back((i, Cow::Borrowed("fraction"), Value::Float(f as f32)));
-                    queue.push_back((
-                        i,
-                        Cow::Borrowed("elapsedTime"),
-                        Value::Time(t - timing.activated - paused_total),
-                    ));
-                    if std::mem::take(&mut timing.paused) {
-                        queue.push_back((i, Cow::Borrowed("isPaused"), Value::Bool(false)));
-                    }
-                    queue.push_back((i, Cow::Borrowed("isActive"), Value::Bool(false)));
-                    *active = false;
-                    *finished = *start;
-                    continue;
-                }
-                // An active sensor runs until `end` says otherwise; an inactive one starts only
-                // inside a run (a loop, or the one cycle after startTime).
-                let running = window && (*active || *looping || since_start < cycle);
-                if running && !*active {
-                    timing.activated = now;
-                }
-                if running && !timing.paused {
-                    let elapsed = now - timing.activated - paused_total;
-                    // 19775-1 8.4.1: f = fract((now - startTime) / cycle), except that a
-                    // cycle boundary after the start sends 1, not 0.
-                    let fraction = cycle_fraction(since_origin, cycle);
-                    // cycleTime: at activation and at the start of each later cycle, with the
-                    // time that cycle began.
-                    let n = (since_origin / cycle).floor() as i64;
-                    if n != timing.cycle_n {
-                        timing.cycle_n = n;
-                        let began = begun + paused_total + n as f64 * cycle;
-                        queue.push_back((i, Cow::Borrowed("cycleTime"), Value::Time(began)));
-                    }
-                    queue.push_back((i, Cow::Borrowed("fraction"), Value::Float(fraction as f32)));
-                    queue.push_back((i, Cow::Borrowed("elapsedTime"), Value::Time(elapsed)));
-                    queue.push_back((i, Cow::Borrowed("time"), Value::Time(now)));
-                } else if !*looping
-                    && *enabled
-                    && *start >= LOAD_TIME
-                    && since_start >= cycle
-                    && (*stop <= *start || *start + cycle + paused_total <= *stop)
-                    && *finished != *start
-                    && *start > last
+            // 1. Clocks tick.
+            for (i, node) in anim.nodes.iter_mut().enumerate() {
+                if let AnimNode::Behaviour(Behaviour::TimeSensor {
+                    cycle,
+                    looping,
+                    start,
+                    stop,
+                    enabled,
+                    active,
+                    finished,
+                    timing,
+                }) = node
                 {
-                    // A one-shot cycle ended (maybe between two frames far apart): X3D sends
-                    // fraction 1 last. Not when stopTime cut the cycle short.
-                    *finished = *start;
-                    queue.push_back((i, Cow::Borrowed("fraction"), Value::Float(1.0)));
-                    queue.push_back((i, Cow::Borrowed("elapsedTime"), Value::Time(cycle)));
-                }
-                if running != *active {
-                    *active = running;
-                    if !running && std::mem::take(&mut timing.paused) {
-                        queue.push_back((i, Cow::Borrowed("isPaused"), Value::Bool(false)));
-                    }
-                    queue.push_back((i, Cow::Borrowed("isActive"), Value::Bool(running)));
-                }
-            }
-        }
-
-        // Viewpoints bound since the last frame announce it; LoadSensors say what loaded.
-        for (i, node) in anim.nodes.iter_mut().enumerate() {
-            match node {
-                AnimNode::Behaviour(Behaviour::Viewpoint { pending, index }) if *pending => {
-                    *pending = false;
-                    if anim.viewpoint_stack.is_empty() {
-                        anim.viewpoint_stack.push(*index);
-                    }
-                    queue.push_back((i as u32, Cow::Borrowed("bindTime"), Value::Time(now)));
-                    queue.push_back((i as u32, Cow::Borrowed("isBound"), Value::Bool(true)));
-                }
-                AnimNode::Behaviour(Behaviour::LoadSensor { loaded, pending }) if *pending => {
-                    *pending = false;
                     let i = i as u32;
-                    queue.push_back((i, Cow::Borrowed("progress"), Value::Float(if *loaded { 1.0 } else { 0.0 })));
-                    queue.push_back((i, Cow::Borrowed("isLoaded"), Value::Bool(*loaded)));
-                    if *loaded {
-                        queue.push_back((i, Cow::Borrowed("loadTime"), Value::Time(now)));
+                    let cycle = cycle.max(1e-6);
+                    let begun = phase_origin(*start);
+                    let last = std::mem::replace(&mut timing.last, now);
+                    // 19775-1 8.2.4: active from startTime until stopTime (when stopTime > startTime) or,
+                    // without loop, until one cycle of *active* time has passed (pauses do not count).
+                    let window = *enabled && now >= *start && (*stop <= *start || now < *stop);
+                    if !*active {
+                        // Paused time is counted from activation on.
+                        timing.paused = false;
+                        timing.paused_for = 0.0;
+                        timing.cycle_n = -1;
                     }
-                }
-                _ => {}
-            }
-        }
-
-        // Viewpoints the user picked (Tab, an Anchor) are bound like a set_bind TRUE.
-        for vp in std::mem::take(&mut anim.user_binds) {
-            anim.bind(vp, true, now, &mut queue);
-        }
-        anim.rebound = None;
-
-        // Environmental and keyboard sensors.
-        queue.extend(sensed);
-
-        // Pointer events (one press or release per cascade: each is its own timestamp).
-        for input in std::mem::take(&mut anim.inputs) {
-            let (Input::Press(i) | Input::Release(i)) = input;
-            let Some(AnimNode::Behaviour(Behaviour::TouchSensor { enabled: true, over, active, .. })) =
-                anim.nodes.get_mut(i as usize)
-            else {
-                continue;
-            };
-            match input {
-                Input::Press(_) => {
-                    if !std::mem::replace(over, true) {
-                        queue.push_back((i, Cow::Borrowed("isOver"), Value::Bool(true)));
+                    // Pause and resume take effect only while active.
+                    if *active && window {
+                        let t = &mut **timing;
+                        // 8.2.4.4: the clock stops (and starts again) at the tick that sees it, and
+                        // pauseTime_changed (resumeTime_changed) reports that moment.
+                        if !t.paused && t.pause <= now && t.pause > t.resume && t.pause >= begun {
+                            (t.paused, t.paused_since, t.pause) = (true, now, now);
+                            queue.push_back((i, Cow::Borrowed("isPaused"), Value::Bool(true)));
+                            queue.push_back((i, Cow::Borrowed("pauseTime"), Value::Time(now)));
+                        } else if t.paused && t.resume <= now && t.resume > t.pause {
+                            t.paused = false;
+                            t.paused_for += (now - t.paused_since).max(0.0);
+                            t.resume = now;
+                            queue.push_back((i, Cow::Borrowed("isPaused"), Value::Bool(false)));
+                            queue.push_back((i, Cow::Borrowed("resumeTime"), Value::Time(now)));
+                        }
                     }
-                    if !std::mem::replace(active, true) {
-                        queue.push_back((i, Cow::Borrowed("isActive"), Value::Bool(true)));
-                    }
-                }
-                Input::Release(_) => {
-                    if std::mem::replace(active, false) {
+                    let paused_total = timing.paused_total(now);
+                    let since_start = now - *start - paused_total;
+                    let since_origin = now - begun - paused_total;
+                    // 19775-1 8.2.4.3: a run ends at stopTime (when after startTime) or, with loop FALSE,
+                    // at the end of the cycle in progress. The final events are those of that moment.
+                    let end = if *active {
+                        let by_stop = (*stop > *start && now >= *stop).then_some(*stop);
+                        let boundary = (timing.cycle_n.max(0) + 1) as f64 * cycle;
+                        let by_cycle = (!*looping && since_origin >= boundary).then_some(begun + paused_total + boundary);
+                        match (by_stop, by_cycle) {
+                            (Some(a), Some(b)) => Some(a.min(b)),
+                            (a, b) => a.or(b),
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(t) = end {
+                        queue.push_back((i, Cow::Borrowed("time"), Value::Time(t)));
+                        let f = cycle_fraction(t - begun - paused_total, cycle);
+                        queue.push_back((i, Cow::Borrowed("fraction"), Value::Float(f as f32)));
+                        queue.push_back((
+                            i,
+                            Cow::Borrowed("elapsedTime"),
+                            Value::Time(t - timing.activated - paused_total),
+                        ));
+                        if std::mem::take(&mut timing.paused) {
+                            queue.push_back((i, Cow::Borrowed("isPaused"), Value::Bool(false)));
+                        }
                         queue.push_back((i, Cow::Borrowed("isActive"), Value::Bool(false)));
-                        if *over {
-                            queue.push_back((i, Cow::Borrowed("touchTime"), Value::Time(now)));
+                        *active = false;
+                        *finished = *start;
+                        continue;
+                    }
+                    // An active sensor runs until `end` says otherwise; an inactive one starts only
+                    // inside a run (a loop, or the one cycle after startTime).
+                    let running = window && (*active || *looping || since_start < cycle);
+                    if running && !*active {
+                        timing.activated = now;
+                    }
+                    if running && !timing.paused {
+                        let elapsed = now - timing.activated - paused_total;
+                        // 19775-1 8.4.1: f = fract((now - startTime) / cycle), except that a
+                        // cycle boundary after the start sends 1, not 0.
+                        let fraction = cycle_fraction(since_origin, cycle);
+                        // cycleTime: at activation and at the start of each later cycle, with the
+                        // time that cycle began.
+                        let n = (since_origin / cycle).floor() as i64;
+                        if n != timing.cycle_n {
+                            timing.cycle_n = n;
+                            let began = begun + paused_total + n as f64 * cycle;
+                            queue.push_back((i, Cow::Borrowed("cycleTime"), Value::Time(began)));
+                        }
+                        queue.push_back((i, Cow::Borrowed("fraction"), Value::Float(fraction as f32)));
+                        queue.push_back((i, Cow::Borrowed("elapsedTime"), Value::Time(elapsed)));
+                        queue.push_back((i, Cow::Borrowed("time"), Value::Time(now)));
+                    } else if !*looping
+                        && *enabled
+                        && *start >= LOAD_TIME
+                        && since_start >= cycle
+                        && (*stop <= *start || *start + cycle + paused_total <= *stop)
+                        && *finished != *start
+                        && *start > last
+                    {
+                        // A one-shot cycle ended (maybe between two frames far apart): X3D sends
+                        // fraction 1 last. Not when stopTime cut the cycle short.
+                        *finished = *start;
+                        queue.push_back((i, Cow::Borrowed("fraction"), Value::Float(1.0)));
+                        queue.push_back((i, Cow::Borrowed("elapsedTime"), Value::Time(cycle)));
+                    }
+                    if running != *active {
+                        *active = running;
+                        if !running && std::mem::take(&mut timing.paused) {
+                            queue.push_back((i, Cow::Borrowed("isPaused"), Value::Bool(false)));
+                        }
+                        queue.push_back((i, Cow::Borrowed("isActive"), Value::Bool(running)));
+                    }
+                }
+            }
+
+            // Viewpoints bound since the last frame announce it; LoadSensors say what loaded.
+            for (i, node) in anim.nodes.iter_mut().enumerate() {
+                match node {
+                    AnimNode::Behaviour(Behaviour::Viewpoint { pending, index }) if *pending => {
+                        *pending = false;
+                        if anim.viewpoint_stack.is_empty() {
+                            anim.viewpoint_stack.push(*index);
+                        }
+                        queue.push_back((i as u32, Cow::Borrowed("bindTime"), Value::Time(now)));
+                        queue.push_back((i as u32, Cow::Borrowed("isBound"), Value::Bool(true)));
+                    }
+                    // An outcome only when everything watched has loaded or one child has failed (9.4.3).
+                    AnimNode::Behaviour(Behaviour::LoadSensor { watch, pending, .. }) if *pending => {
+                        *pending = false;
+                        let i = i as u32;
+                        let states = self.watched_states(watch);
+                        match crate::inline::outcome(states).filter(|_| !watch.is_empty()) {
+                            Some(true) => {
+                                queue.push_back((i, Cow::Borrowed("isLoaded"), Value::Bool(true)));
+                                queue.push_back((i, Cow::Borrowed("progress"), Value::Float(1.0)));
+                                queue.push_back((i, Cow::Borrowed("loadTime"), Value::Time(now)));
+                            }
+                            Some(false) => queue.push_back((i, Cow::Borrowed("isLoaded"), Value::Bool(false))),
+                            None if watch.is_empty() => {
+                                queue.push_back((i, Cow::Borrowed("isLoaded"), Value::Bool(false)));
+                            }
+                            None => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            // Viewpoints the user picked (Tab, an Anchor) are bound like a set_bind TRUE.
+            for vp in std::mem::take(&mut anim.user_binds) {
+                anim.bind(vp, true, now, &mut queue);
+            }
+            anim.rebound = None;
+
+            // Environmental and keyboard sensors.
+            queue.extend(sensed);
+
+            // Pointer events (one press or release per cascade: each is its own timestamp).
+            for input in std::mem::take(&mut anim.inputs) {
+                let (Input::Press(i) | Input::Release(i)) = input;
+                let Some(AnimNode::Behaviour(Behaviour::TouchSensor { enabled: true, over, active, .. })) =
+                    anim.nodes.get_mut(i as usize)
+                else {
+                    continue;
+                };
+                match input {
+                    Input::Press(_) => {
+                        if !std::mem::replace(over, true) {
+                            queue.push_back((i, Cow::Borrowed("isOver"), Value::Bool(true)));
+                        }
+                        if !std::mem::replace(active, true) {
+                            queue.push_back((i, Cow::Borrowed("isActive"), Value::Bool(true)));
+                        }
+                    }
+                    Input::Release(_) => {
+                        if std::mem::replace(active, false) {
+                            queue.push_back((i, Cow::Borrowed("isActive"), Value::Bool(false)));
+                            if *over {
+                                queue.push_back((i, Cow::Borrowed("touchTime"), Value::Time(now)));
+                            }
                         }
                     }
                 }
@@ -1502,7 +1842,7 @@ impl Scene {
         }
         // Followers glide one frame on (39.2: after this timestamp's inputs, which may hold the
         // step or start a transition in its place).
-        for (i, node) in anim.nodes.iter_mut().enumerate() {
+        for (i, node) in anim.nodes.iter_mut().enumerate().filter(|_| !follow_up) {
             match node {
                 AnimNode::Behaviour(Behaviour::Follower(f)) => {
                     for (field, v) in f.tick(now) {
@@ -1576,6 +1916,9 @@ impl Scene {
 
         // 3. Targets apply what reached them.
         for (to, field, value) in writes {
+            if set_pick_points(anim, to, &field, value) {
+                continue;
+            }
             if let AnimNode::Target(target) = &mut anim.nodes[to as usize] {
                 self.apply(target, &field, value, &mut changes, &anim.pool);
             }
@@ -1736,7 +2079,22 @@ impl Scene {
                     changes.shader_fields = true;
                 }
             }
-            // The interpolator sent its fraction (see KeyValues::Coords); the morph blends the rows.
+            // New points (an MFVec3f: a CoordinateInterpolator's row, a Script's array). A bare fraction is
+            // still blended from the rows the morph copied at load, for hosts that send one.
+            // Applied by set_pick_points before it gets here.
+            Target::PickGeometry { .. } => {}
+            Target::Pickable { draws, on } => {
+                if let (true, Some(b)) = (field == "pickable", v.boolean())
+                    && b != *on
+                {
+                    *on = b;
+                    for &(a, z) in draws.iter() {
+                        for d in &mut self.draws[a as usize..z as usize] {
+                            d.unpickable = if b { d.unpickable.saturating_sub(1) } else { d.unpickable + 1 };
+                        }
+                    }
+                }
+            }
             Target::Coordinate(m) => {
                 let Some(morph) = self.morphs.get_mut(*m as usize) else { return };
                 match (field, pool.get(v)) {
@@ -1854,7 +2212,8 @@ impl Scene {
     pub fn set_field(&mut self, node: u32, field: &str, v: Value) -> Changes {
         let mut changes = Changes::default();
         let mut anim = std::mem::take(&mut self.animation);
-        if let Some(AnimNode::Target(target)) = anim.nodes.get_mut(node as usize) {
+        if set_pick_points(&mut anim, node, field, v) {
+        } else if let Some(AnimNode::Target(target)) = anim.nodes.get_mut(node as usize) {
             self.apply(target, field, v, &mut changes, &anim.pool);
         }
         self.animation = anim;
@@ -2164,11 +2523,41 @@ fn deactivation(timing: &mut Timing) -> Vec<(&'static str, Value)> {
 }
 
 /// A behaviour receives one event and answers with zero or more events.
+/// `v` as a list of the same kind as `like` (a metadata node's value): one value or a list of that kind,
+/// a float list into a double one and back (a runner may type MFDouble as floats). `None` for anything else.
+fn metadata_list(like: &List, v: Value, pool: &Pool) -> Option<List> {
+    Some(match (like, v, pool.get(v)) {
+        (List::Bool(_), _, Some(List::Bool(x))) => List::Bool(x.clone()),
+        (List::Bool(_), Value::Bool(x), _) => List::Bool(vec![x]),
+        (List::Int(_), _, Some(List::Int(x))) => List::Int(x.clone()),
+        (List::Int(_), Value::Int(x), _) => List::Int(vec![x]),
+        (List::Float(_), _, Some(List::Float(x))) => List::Float(x.clone()),
+        (List::Float(_), _, Some(List::Time(x))) => List::Float(x.iter().map(|&d| d as f32).collect()),
+        (List::Float(_), Value::Float(x), _) => List::Float(vec![x]),
+        (List::Time(_), _, Some(List::Time(x))) => List::Time(x.clone()),
+        (List::Time(_), _, Some(List::Float(x))) => List::Time(x.iter().map(|&f| f64::from(f)).collect()),
+        (List::Time(_), Value::Time(x), _) => List::Time(vec![x]),
+        (List::Time(_), Value::Float(x), _) => List::Time(vec![f64::from(x)]),
+        (List::Str(_), _, Some(List::Str(x))) => List::Str(x.clone()),
+        _ => return None,
+    })
+}
+
+/// An MFDouble or MFFloat value as f64s.
+fn f64_list(v: Value, pool: &Pool) -> Option<Vec<f64>> {
+    match pool.get(v)? {
+        List::Time(x) => Some(x.clone()),
+        List::Float(x) => Some(x.iter().map(|&f| f64::from(f)).collect()),
+        _ => None,
+    }
+}
+
 fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) -> Vec<(&'static str, Value)> {
     match b {
         Behaviour::RigidBody { .. }
         | Behaviour::CollisionSensor { .. }
         | Behaviour::MfFollower(_)
+        | Behaviour::NavigationInfo
         | Behaviour::GeoLod { .. } => Vec::new(),
         Behaviour::Follower(f) => f.receive(field, v, now),
         // 19.3.1: a node with no keys sends nothing.
@@ -2181,6 +2570,10 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
                     .collect(),
                 KeyValues::Coords2D(rows) => {
                     rows_at(key, rows, f, Vec2::lerp).map(|r| ("value", pool.list(List::Vec2(r)))).into_iter().collect()
+                }
+                // CoordinateInterpolator (19.4.3): the MFVec3f row at f, which a Coordinate takes as its points.
+                KeyValues::Coords(rows) => {
+                    rows_at(key, rows, f, Vec3::lerp).map(|r| ("value", pool.list(List::Vec3(r)))).into_iter().collect()
                 }
                 _ => interpolate(key, values, f).map(|v| ("value", v)).into_iter().collect(),
             },
@@ -2201,7 +2594,10 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
                     d.clone_from(n);
                     vec![("keyValue", v)]
                 }
-                (KeyValues::Vec3(d) | KeyValues::Color(d) | KeyValues::Normals(d), Some(List::Vec3(n))) => {
+                (
+                    KeyValues::Vec3(d) | KeyValues::Color(d) | KeyValues::Normals(d) | KeyValues::Coords(d),
+                    Some(List::Vec3(n)),
+                ) => {
                     d.clone_from(n);
                     vec![("keyValue", v)]
                 }
@@ -2245,6 +2641,14 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
             };
             if taken { vec![(name, v)] } else { Vec::new() }
         }
+        // closed and normalizeVelocity are inputOutput too (19.4.x): rebuild with the new flag.
+        Behaviour::Spline(sp) if matches!(field, "closed" | "normalizeVelocity") => match v {
+            Value::Bool(b) => {
+                sp.set_flag(field, b);
+                vec![(if field == "closed" { "closed" } else { "normalizeVelocity" }, v)]
+            }
+            _ => Vec::new(),
+        },
         Behaviour::Spline(sp) if field == "fraction" && sp.is_empty() => Vec::new(),
         Behaviour::Spline(sp) => match (field, v.float()) {
             ("fraction", Some(f)) => sp
@@ -2272,11 +2676,43 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
             },
             _ => Vec::new(),
         },
-        Behaviour::NurbsSurface(s) => match (field, v.vec2()) {
-            ("fraction", Some(uv)) => vec![
-                ("position", Value::Vec3(s.eval(uv.x, uv.y))),
-                ("normal", Value::Vec3(s.normal(uv.x, uv.y).normalize_or(Vec3::Y))),
-            ],
+        Behaviour::NurbsCurve { eval, orientation } => match field {
+            "fraction" => {
+                let Some(f) = v.float() else { return Vec::new() };
+                let out = if *orientation {
+                    eval.tangent(f64::from(f)).map(|t| Value::Rotation(Quat::from_rotation_arc(Vec3::Z, t.as_vec3())))
+                } else {
+                    eval.point(f64::from(f)).map(|c| Value::Vec3(c.as_vec3()))
+                };
+                out.map(|x| ("value", x)).into_iter().collect()
+            }
+            // inputOutput fields (4.4.2.2): stored, used from the next fraction on.
+            "knot" => f64_list(v, pool).map(|k| eval.knot = k).into_iter().map(|_| ("knot", v)).collect(),
+            "weight" => f64_list(v, pool).map(|w| eval.weight = w).into_iter().map(|_| ("weight", v)).collect(),
+            "order" => v.int().map(|o| eval.order = o).into_iter().map(|_| ("order", v)).collect(),
+            "controlPoint" => match pool.get(v) {
+                Some(List::Vec3(p)) => {
+                    eval.points = p.iter().map(|q| q.as_dvec3()).collect();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        },
+        Behaviour::NurbsSurface(s) => match field {
+            "fraction" => {
+                let Some((p, n)) = v.vec2().and_then(|uv| s.at(uv)) else { return Vec::new() };
+                let mut out = vec![("position", Value::Vec3(p.as_vec3()))];
+                out.extend(n.map(|n| ("normal", Value::Vec3(n.as_vec3()))));
+                out
+            }
+            "weight" => f64_list(v, pool).map(|w| s.weight = w).into_iter().map(|_| ("weight", v)).collect(),
+            "controlPoint" => {
+                if let Some(List::Vec3(p)) = pool.get(v) {
+                    s.points = p.iter().map(|q| q.as_dvec3()).collect();
+                }
+                Vec::new()
+            }
             _ => Vec::new(),
         },
         Behaviour::Ease { key, ease } => match (field, v.float()) {
@@ -2375,12 +2811,52 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
             }
             _ => Vec::new(),
         },
-        Behaviour::Viewpoint { .. } | Behaviour::Script { .. } | Behaviour::LoadSensor { .. } => Vec::new(),
+        Behaviour::Metadata(l) => match (field, metadata_list(l, v, pool)) {
+            ("value", Some(new)) => {
+                **l = new;
+                vec![("value", pool.list((**l).clone()))]
+            }
+            _ => Vec::new(),
+        },
+        Behaviour::Inline { load, requests, .. } => match field {
+            // load and url are inputOutput: stored and echoed now, acted on after the cascade (9.4.2).
+            "load" => match v.boolean() {
+                Some(b) => {
+                    *load = b;
+                    requests.push(crate::inline::Request::Load(b));
+                    vec![("load", v)]
+                }
+                None => Vec::new(),
+            },
+            "url" => match pool.get(v) {
+                Some(List::Str(urls)) => {
+                    requests.push(crate::inline::Request::Url(urls.clone()));
+                    vec![("url", v)]
+                }
+                _ => match pool.text(v) {
+                    Some(t) => {
+                        requests.push(crate::inline::Request::Url(vec![t.to_owned()]));
+                        vec![("url", v)]
+                    }
+                    None => Vec::new(),
+                },
+            },
+            _ => Vec::new(),
+        },
+        Behaviour::LoadSensor { enabled, .. } => {
+            if let ("enabled", Some(b)) = (field, v.boolean()) {
+                *enabled = b;
+            }
+            Vec::new()
+        }
+        Behaviour::Viewpoint { .. } | Behaviour::Script { .. } | Behaviour::Import { .. } | Behaviour::Unloaded => {
+            Vec::new()
+        }
         Behaviour::Drag(d) => {
             d.receive(field, v);
             Vec::new()
         }
-        Behaviour::Env(e) => e.receive(field, v),
+        Behaviour::Env(e) => e.receive(field, v, now),
         Behaviour::Pick(p) => p.receive(field, v),
         Behaviour::Key(k) => {
             if let ("enabled", Some(x)) = (field, v.boolean()) {

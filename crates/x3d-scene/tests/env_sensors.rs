@@ -118,9 +118,13 @@ fn transform_sensor_watches_its_target_move_through_the_box() {
     assert!(s.report.approximated.is_empty() && s.report.ignored.is_empty(), "{:?}", s.report);
     let e = events(&mut s, 1.0);
     assert!(!e.iter().any(|(d, ..)| d == "TS"), "{e:?}");
-    s.inject("Move", "set_fraction", Value::Float(1.0), 2.0);
-    let e = events(&mut s, 3.0);
+    // 22.4.2: the target moved by an event is in the box at that event's timestamp.
+    let e = s.inject("Move", "set_fraction", Value::Float(1.0), 2.0);
     assert!(e.contains(&("TS".into(), "isActive".into(), Value::Bool(true))), "{e:?}");
+    assert!(e.iter().any(|(d, f, v)| d == "TS" && f == "enterTime" && matches!(v, Value::Time(t) if *t == x3d_scene::runtime::LOAD_TIME + 2.0)), "{e:?}");
+    // Nothing new the frame after: it was all said then.
+    let e = events(&mut s, 3.0);
+    assert!(!e.iter().any(|(d, ..)| d == "TS"), "{e:?}");
     // In the sensor's space: the sensor's group is 1 up.
     assert!(translation(&s, "Echo").distance(Vec3::new(0.5, -1.0, 0.0)) < 1e-5);
 }
@@ -185,4 +189,45 @@ fn string_sensor_builds_text_and_finishes_on_enter() {
     let nd = of("NoDelete");
     let fin = nd.iter().find(|(f, _)| f == "finalText").unwrap();
     assert_eq!(text(fin.1), "hix");
+}
+
+#[test]
+fn the_view_rig_runs_navigation_transitions_and_reports_the_end() {
+    // 23.4.4: LINEAR over transitionTime, then transitionComplete; TELEPORT lands at the bind.
+    let body = |kind: &str| {
+        format!(
+            "<NavigationInfo DEF='Nav' transitionType='\"{kind}\"' transitionTime='1'/>
+             <Viewpoint DEF='A' position='0 0 0'/>
+             <Viewpoint DEF='B' position='10 0 0'/>
+             <ProximitySensor DEF='P' size='1000 1000 1000'/>
+             <WorldInfo><MetadataString name='sync' value='\"Nav\" \"B\" \"P\"'/></WorldInfo>"
+        )
+    };
+    let t0 = x3d_scene::runtime::LOAD_TIME;
+    let bind = |s: &mut Scene, t: f64| s.step_traced(t, &[("B".into(), "bind".into(), Value::Bool(true))], None).1;
+    let pos = |ev: &[(String, String, Value)]| {
+        ev.iter().find_map(|(d, f, v)| match v {
+            Value::Vec3(p) if d == "P" && f == "position" => Some(*p),
+            _ => None,
+        })
+    };
+    let done = |ev: &[(String, String, Value)]| ev.iter().any(|(d, f, _)| d == "Nav" && f == "transitionComplete");
+
+    let mut s = scene(&body("LINEAR"));
+    s.drive_viewer();
+    let ev = s.step_traced(t0, &[], None).1;
+    assert_eq!(pos(&ev), Some(Vec3::ZERO), "the viewer at load: {ev:?}");
+    let ev = bind(&mut s, t0 + 1.0);
+    assert!(!done(&ev) && pos(&ev).is_none(), "LINEAR starts where it was: {ev:?}");
+    let ev = s.step_traced(t0 + 1.5, &[], None).1;
+    assert!(pos(&ev).unwrap().distance(Vec3::new(5.0, 0.0, 0.0)) < 1e-4, "half way: {ev:?}");
+    assert!(!done(&ev));
+    let ev = s.step_traced(t0 + 2.0, &[], None).1;
+    assert!(pos(&ev).unwrap().distance(Vec3::new(10.0, 0.0, 0.0)) < 1e-4 && done(&ev), "{ev:?}");
+
+    let mut s = scene(&body("TELEPORT"));
+    s.drive_viewer();
+    s.step_traced(t0, &[], None);
+    let ev = bind(&mut s, t0 + 1.0);
+    assert!(pos(&ev).unwrap().distance(Vec3::new(10.0, 0.0, 0.0)) < 1e-4 && done(&ev), "{ev:?}");
 }

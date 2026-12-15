@@ -144,6 +144,12 @@ pub struct Motion {
     pub restart: bool,
     /// The frame last applied.
     pub shown: Option<usize>,
+    /// `frameIndex` as the file gives it (0 by default): what it reads before a frame is shown.
+    pub index0: i32,
+    /// `elapsedTime` last sent.
+    pub elapsed: f64,
+    /// `channelsEnabled`: one per channel, in `channels` order; a FALSE channel is not applied (missing ones are).
+    pub channels_enabled: Vec<bool>,
 }
 
 impl Motion {
@@ -199,7 +205,17 @@ impl Motion {
             offset: 0,
             restart: false,
             shown: None,
+            index0: 0,
+            elapsed: 0.0,
+            channels_enabled: Vec::new(),
         }
+    }
+
+    /// The first and last frames played, and their order: `(lo, hi, forward)`.
+    fn range(&self) -> (i64, i64, bool) {
+        let last = self.frames.saturating_sub(1);
+        let (start, end) = (self.start_frame.min(last) as i64, self.end_frame.min(last) as i64);
+        (start.min(end), start.max(end), end >= start)
     }
 
     /// The frame to show at event time `now`.
@@ -226,7 +242,11 @@ impl Motion {
             let mut rot: Option<Quat> = None;
             for c in chans {
                 let v = row[k];
+                let on = self.channels_enabled.get(k).copied().unwrap_or(true);
                 k += 1;
+                if !on {
+                    continue;
+                }
                 match c {
                     Channel::Position(a) => pos[*a] = Some(v),
                     Channel::Rotation(a) => {
@@ -258,8 +278,15 @@ impl Motion {
                 }
             }
             "loop" => self.looping = v.boolean().unwrap_or(self.looping),
-            "next" => self.offset += 1,
-            "previous" => self.offset -= 1,
+            // 26.3.4: one frame on (next) or back (previous) from startFrame towards endFrame, wrapping at the ends.
+            "next" | "previous" if v.boolean() == Some(true) => {
+                let (lo, hi, forward) = self.range();
+                let count = hi - lo + 1;
+                let at = self.shown.map_or(0, |s| s as i64 - lo);
+                let dir = if (field == "next") == forward { 1 } else { -1 };
+                self.offset += (at + dir).rem_euclid(count) - at;
+            }
+            "next" | "previous" => return false,
             "frameIndex" => {
                 if let Some(i) = v.int() {
                     self.offset += i64::from(i) - self.shown.map_or(0, |s| s as i64);
@@ -426,9 +453,13 @@ impl Scene {
         changed
     }
 
-    /// Show each enabled HAnimMotion's frame for event time `now` on its joints. True if a joint moved.
-    pub fn step_motions(&mut self, now: f64) -> bool {
+    /// Show each enabled HAnimMotion's frame for event time `now` on its joints. Returns whether a joint
+    /// moved, and the events the motions send (26.3.4): `frameIndex` for each new frame, and `elapsedTime` (the
+    /// time since activation) when playback moved it on.
+    pub fn step_motions(&mut self, now: f64) -> (bool, Vec<(usize, &'static str, crate::runtime::Value)>) {
+        use crate::runtime::Value;
         let mut moved = false;
+        let mut events = Vec::new();
         for i in 0..self.motions.len() {
             let m = &mut self.motions[i];
             if m.restart {
@@ -441,7 +472,12 @@ impl Scene {
             if m.shown == Some(f) {
                 continue;
             }
+            if m.shown.is_some() && m.increment != 0 {
+                m.elapsed = now - m.started;
+                events.push((i, "elapsedTime", Value::Time(m.elapsed)));
+            }
             m.shown = Some(f);
+            events.push((i, "frameIndex", Value::Int(f as i32)));
             for (node, pos, rot) in self.motions[i].frame(f) {
                 let Some(crate::runtime::Local::Trs(trs)) = self.nodes.get_mut(node as usize).map(|n| &mut n.local)
                 else {
@@ -458,7 +494,7 @@ impl Scene {
                 moved = true;
             }
         }
-        moved
+        (moved, events)
     }
 
     /// Splice a child scene's skins and motions in (see [`Scene::splice`]).

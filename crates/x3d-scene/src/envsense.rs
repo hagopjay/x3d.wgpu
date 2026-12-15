@@ -72,25 +72,34 @@ impl EnvSensor {
         ((local - self.center).abs() - self.size * 0.5).cmple(Vec3::ZERO).all()
     }
 
-    pub(crate) fn receive(&mut self, field: &str, v: Value) -> Vec<(&'static str, Value)> {
+    pub(crate) fn receive(&mut self, field: &str, v: Value, now: f64) -> Vec<(&'static str, Value)> {
         match field {
             "enabled" => {
                 if let Some(x) = v.boolean() {
                     self.enabled = x;
+                    // Disabling an active sensor ends what it sensed, now: isActive FALSE and the exit time.
+                    // (inputOutput: the new value goes on as enabled_changed, 4.4.2.2.)
+                    let mut out = vec![("enabled", v)];
                     if !x && std::mem::take(&mut self.active) {
                         self.last = None;
-                        return vec![("isActive", Value::Bool(false))];
+                        out.push(("isActive", Value::Bool(false)));
+                        if self.kind != EnvKind::Collision {
+                            out.push(("exitTime", Value::Time(now)));
+                        }
                     }
+                    return out;
                 }
             }
             "center" => {
                 if let Some(c) = v.vec3() {
                     self.center = c;
+                    return vec![("center", v)];
                 }
             }
             "size" => {
                 if let Some(s) = v.vec3() {
                     self.size = s;
+                    return vec![("size", v)];
                 }
             }
             _ => {}
@@ -146,15 +155,15 @@ impl EnvSensor {
                 EnvKind::Collision => (false, None), // answered above
             }
         };
+        // A TransformSensor leaving reports where the target went, for the pose outputs that changed
+        // (22.4.2, as x3d-cpp's oracle reads it).
+        let leaving = !inside && self.active && matches!(self.kind, EnvKind::Transform { .. });
         if inside != self.active {
             self.active = inside;
             out.push(("isActive", Value::Bool(inside)));
             out.push(if inside { ("enterTime", Value::Time(now)) } else { ("exitTime", Value::Time(now)) });
-            if !inside {
-                self.last = None;
-            }
         }
-        if let (true, Some((p, r))) = (inside, pose) {
+        if let (true, Some((p, r))) = (inside || leaving, pose) {
             let (lp, lr) = self.last.map_or((None, None), |(p, r)| (Some(p), Some(r)));
             if lp.is_none_or(|q| q.distance_squared(p) > 1e-12) {
                 out.push(("position", Value::Vec3(p)));
@@ -167,6 +176,9 @@ impl EnvSensor {
                 out.push(("orientation", Value::Rotation(r)));
             }
             self.last = Some((p, r));
+        }
+        if !inside {
+            self.last = None;
         }
         out
     }
@@ -300,6 +312,27 @@ impl Animation {
         self.pool.text(v)
     }
 
+    /// After a cascade's writes: TransformSensors (22.4.2) and ProximitySensors (22.4.1) send what changed, in
+    /// the timestamp of the event that moved their target, their frame or the viewer.
+    pub(crate) fn sense_after(
+        &mut self,
+        worlds: &dyn Fn(u32) -> Option<Mat4>,
+        now: f64,
+    ) -> Vec<(u32, Cow<'static, str>, Value)> {
+        let mut out = Vec::new();
+        let viewer = self.viewer;
+        for (i, node) in self.nodes.iter_mut().enumerate() {
+            if let AnimNode::Behaviour(Behaviour::Env(s)) = node
+                && matches!(s.kind, EnvKind::Transform { .. } | EnvKind::Proximity)
+            {
+                out.extend(
+                    s.sense(worlds, viewer.as_ref(), now).into_iter().map(|(f, v)| (i as u32, Cow::Borrowed(f), v)),
+                );
+            }
+        }
+        out
+    }
+
     /// Step 1 of a cascade: environmental and keyboard sensors send what changed.
     pub(crate) fn sense(
         &mut self,
@@ -309,7 +342,10 @@ impl Animation {
         let mut queue = Vec::new();
         let viewer = self.viewer;
         for (i, node) in self.nodes.iter_mut().enumerate() {
-            if let AnimNode::Behaviour(Behaviour::Env(s)) = node {
+            // TransformSensors look after the cascade (see `sense_transforms`).
+            if let AnimNode::Behaviour(Behaviour::Env(s)) = node
+                && !matches!(s.kind, EnvKind::Transform { .. })
+            {
                 for (f, v) in s.sense(worlds, viewer.as_ref(), now) {
                     queue.push((i as u32, Cow::Borrowed(f), v));
                 }

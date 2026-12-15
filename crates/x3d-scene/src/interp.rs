@@ -41,6 +41,23 @@ impl Spline {
         true
     }
 
+    /// Take an event to `closed` or `normalizeVelocity` and rebuild.
+    pub fn set_flag(&mut self, field: &str, on: bool) {
+        let (k, v, vel, mut closed, mut normalize) = self.source.clone();
+        if field == "closed" {
+            closed = on;
+        } else {
+            normalize = on;
+        }
+        *self = Spline::new(&k, &v, &vel, closed, normalize, self.dims);
+    }
+
+    /// The fields it was built from: key, keyValue, keyVelocity (as 4-vectors), closed,
+    /// normalizeVelocity.
+    pub fn source(&self) -> &(Vec<f32>, Vec<Vec4>, Vec<Vec4>, bool, bool) {
+        &self.source
+    }
+
     /// Whether it has no keys (it then sends nothing, 19.3.1).
     pub fn is_empty(&self) -> bool {
         self.key.is_empty()
@@ -50,54 +67,52 @@ impl Spline {
         let source = (key.to_vec(), values.to_vec(), velocity.to_vec(), closed, normalize);
         let n = key.len().min(values.len());
         let (key, values) = (key[..n].to_vec(), values[..n].to_vec());
-        // X3D: `closed` only counts when the first and last values agree.
-        let closed = closed && n > 2 && (values[0] - values[n - 1]).length() < 1e-6;
-        let mut t: Vec<Vec4> = (0..n)
-            .map(|i| {
-                if n < 2 {
-                    Vec4::ZERO
-                } else if i > 0 && i < n - 1 {
-                    (values[i + 1] - values[i - 1]) * 0.5
-                } else if closed {
-                    (values[1] - values[n - 2]) * 0.5
-                } else {
-                    Vec4::ZERO
-                }
+        // 19.2.4. The author's velocities: one per key, or the first and last only.
+        let given: Vec<Option<Vec4>> = (0..n)
+            .map(|i| match velocity.len() {
+                l if l == n => Some(velocity[i]),
+                2 if i == 0 => Some(velocity[0]),
+                2 if i + 1 == n => Some(velocity[1]),
+                _ => None,
             })
             .collect();
-        if velocity.len() == n {
-            t = velocity.to_vec();
-        } else if velocity.len() == 2 && n >= 2 && !closed {
-            (t[0], t[n - 1]) = (velocity[0], velocity[1]);
-        }
-        if normalize && !velocity.is_empty() {
-            let d: f32 = values.windows(2).map(|w| (w[1] - w[0]).length()).sum();
-            for v in &mut t {
-                let len = v.length();
-                if len > 0.0 {
-                    *v *= d / len;
-                }
-            }
-        }
-        // Spacing factors: the velocity at key i, per unit of segment parameter, for the segment after it
-        // (out) and the one before it (inc).
+        // `closed` counts when the first and last values agree, unless both their velocities are given.
+        let closed = closed
+            && n > 2
+            && (values[0] - values[n - 1]).length() < 1e-6
+            && !(given[0].is_some() && given[n - 1].is_some());
+        // normalizeVelocity scales the author's velocities (only those) to the polyline's length.
+        let d: f32 = values.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+        let t: Vec<Vec4> = (0..n)
+            .map(|i| match given[i] {
+                Some(v) if normalize && v.length() > 0.0 => v * (d / v.length()),
+                Some(v) => v,
+                None if n < 2 => Vec4::ZERO,
+                None if i > 0 && i < n - 1 => (values[i + 1] - values[i - 1]) * 0.5,
+                None if closed => (values[1] - values[n - 2]) * 0.5,
+                None => Vec4::ZERO,
+            })
+            .collect();
+        // Unequal key intervals (19.2.4, F+ and F-): at an inner key (or any key of a closed
+        // spline), the tangent leaving it is T·2·before/(before+after) and the one arriving at it
+        // T·2·after/(before+after), `before` and `after` being the key intervals either side.
+        // (The clause's letter, which x3d-cpp's oracle reads too; it is not the time-C1 choice.)
         let interval = |a: usize, b: usize| key[b] - key[a];
-        let span = |i: usize| -> Option<(f32, f32)> {
+        let sides = |i: usize| -> Option<(f32, f32)> {
             match (i.checked_sub(1), (i + 1 < n).then_some(i + 1)) {
-                (Some(p), Some(q)) => Some((interval(i, q), interval(p, q))),
-                (None, Some(q)) if closed => Some((interval(i, q), interval(i, q) + interval(n - 2, n - 1))),
-                (Some(p), None) if closed => Some((interval(0, 1), interval(0, 1) + interval(p, i))),
+                (Some(p), Some(q)) => Some((interval(p, i), interval(i, q))),
+                _ if closed => Some((interval(n - 2, n - 1), interval(0, 1))),
                 _ => None,
             }
         };
         let mut out = t.clone();
         let mut inc = t.clone();
         for i in 0..n {
-            if let Some((after, total)) = span(i) {
+            if let Some((before, after)) = sides(i) {
+                let total = before + after;
                 if total > 0.0 {
-                    let before = total - after;
-                    out[i] = t[i] * (2.0 * after / total);
-                    inc[i] = t[i] * (2.0 * before / total);
+                    out[i] = t[i] * (2.0 * before / total);
+                    inc[i] = t[i] * (2.0 * after / total);
                 }
             }
         }

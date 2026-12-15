@@ -8,9 +8,13 @@
 //! What is read here, and how:
 //! - **Tessellation** (27.2.3): a positive `uTessellation` gives that many segments, 0 gives twice the
 //!   control-point count (at least 16), a negative one `|t|` times the count.
-//! - **Knots**: a knot vector of the wrong length (or one that goes backwards) is replaced by a uniform one,
-//!   clamped at both ends so the curve starts and ends on its end control points. `closed` with matching end
-//!   points and no usable knots gives an unclamped (periodic) uniform vector.
+//! - **Weights** (27.2.3, x3d-cpp finding NRB-4): `controlPoint` holds homogeneous coordinates, the point
+//!   already multiplied by its weight, so `C(t) = Σ Nᵢ(t)·Pᵢ / Σ Nᵢ(t)·wᵢ`. The clause is silent on it, and
+//!   FreeWRL, Castle, InstantPlayer, White Dune and X3DOM all read it this way. Weights of 1 are the same
+//!   either way. Fewer weights than control points (or a non-positive one) give every point weight 1.
+//! - **Knots**: a knot vector of the wrong length (or one that goes backwards) is replaced by the uniform one
+//!   clamped on [0, 1], so the curve starts and ends on its end control points. `closed` with matching end
+//!   points and no usable knots gives the unclamped uniform vector `i / (n + order - 1)`.
 //! - **Normals** come from the surface itself (the cross product of its u and v tangents), so seams of closed
 //!   surfaces and poles shade smoothly. The front is the side `∂S/∂u × ∂S/∂v` points to; `ccw='false'` turns it.
 //! - **Trimming** (27.4.9): the contours are polygons in (u, v). Grid cells wholly inside them are kept as
@@ -83,12 +87,13 @@ fn knot_vector(given: &[f32], n: usize, order: usize, periodic: bool) -> Vec<f32
         return given.to_vec();
     }
     if periodic {
-        return (0..n + order).map(|i| i as f32).collect();
+        let last = (n + order - 1) as f32;
+        return (0..n + order).map(|i| i as f32 / last).collect();
     }
     let inner = n - order;
     let mut k = vec![0.0; order];
-    k.extend((1..=inner).map(|i| i as f32));
-    k.extend(std::iter::repeat_n((inner + 1) as f32, order));
+    k.extend((1..=inner).map(|i| i as f32 / (inner + 1) as f32));
+    k.extend(std::iter::repeat_n(1.0, order));
     k
 }
 
@@ -166,14 +171,10 @@ impl Dir {
     }
 }
 
-/// Control points with their weights, premultiplied: `(w·x, w·y, w·z, w)`.
+/// Control points as homogeneous coordinates: the point (already times its weight, NRB-4) and the weight.
 fn homogeneous(points: &[Vec3], weights: &[f32]) -> Vec<Vec4> {
-    let fits = weights.len() == points.len() && weights.iter().all(|&w| w > 0.0);
-    points
-        .iter()
-        .enumerate()
-        .map(|(i, p)| if fits { (*p * weights[i]).extend(weights[i]) } else { p.extend(1.0) })
-        .collect()
+    let fits = weights.len() >= points.len() && weights.iter().take(points.len()).all(|&w| w > 0.0);
+    points.iter().enumerate().map(|(i, p)| p.extend(if fits { weights[i] } else { 1.0 })).collect()
 }
 
 fn project(h: Vec4) -> Vec3 {
@@ -211,13 +212,6 @@ impl Curve {
     pub fn sample(&self, segments: usize) -> Vec<Vec3> {
         let (lo, hi) = self.domain();
         (0..=segments).map(|i| self.eval(lo + (hi - lo) * i as f32 / segments as f32)).collect()
-    }
-    /// `samples` parameter values across the domain with their points, for an interpolator's key and keyValue.
-    pub fn keyed(&self, samples: usize) -> (Vec<f32>, Vec<Vec3>) {
-        let (lo, hi) = self.domain();
-        let key: Vec<f32> = (0..samples).map(|i| lo + (hi - lo) * i as f32 / (samples - 1) as f32).collect();
-        let values = key.iter().map(|&t| self.eval(t)).collect();
-        (key, values)
     }
 }
 
@@ -527,6 +521,217 @@ pub fn swung(profile: &[Vec2], trajectory: &[Vec2]) -> Vec<Vec3> {
     trajectory.iter().flat_map(|t| profile.iter().map(move |p| Vec3::new(t.x * p.x, p.y, t.y * p.x))).collect()
 }
 
+// ------------------------------------------------------------------ exact (f64) evaluation
+//
+// The NURBS interpolators (27.4.5, 27.4.7, 27.4.9) evaluate their curve or surface at each `set_fraction`,
+// in f64, with derivatives from the basis itself (no differences). Their fields can change at run time.
+
+/// The knot vector that applies: the given one if it is usable (27.2.3: `m + order` non-decreasing values,
+/// no interior run longer than `order - 1`, end runs at most `order`, a non-empty domain); the uniform one
+/// clamped on [0, 1] when it has the wrong length; `None` (undefined) for a usable-length vector that breaks
+/// those rules.
+pub fn knots_f64(given: &[f64], m: usize, order: usize) -> Option<Vec<f64>> {
+    if given.len() != m + order {
+        let inner = m.checked_sub(order)?;
+        let mut k = vec![0.0; order];
+        k.extend((1..=inner).map(|i| i as f64 / (inner + 1) as f64));
+        k.extend(std::iter::repeat_n(1.0, order));
+        return Some(k);
+    }
+    if given.windows(2).any(|w| w[1] < w[0]) {
+        return None;
+    }
+    let mut i = 0;
+    while i < given.len() {
+        let mut j = i;
+        while j + 1 < given.len() && given[j + 1] == given[i] {
+            j += 1;
+        }
+        let run = j - i + 1;
+        let end = i == 0 || j + 1 == given.len();
+        if run > if end { order } else { order - 1 } {
+            return None;
+        }
+        i = j + 1;
+    }
+    (given[order - 1] < given[m]).then(|| given.to_vec())
+}
+
+/// The non-empty span `[U[i], U[i+1])` holding `u`, `i` in `p..m`; with `left`, the span `(U[i], U[i+1]]`
+/// (a derivative from below). Past the ends: the first or last span.
+fn span_f64(u_knots: &[f64], m: usize, p: usize, u: f64, left: bool) -> usize {
+    let spans = (p..m).filter(|&i| u_knots[i] < u_knots[i + 1]);
+    let hit = if left {
+        spans.clone().find(|&i| u_knots[i] < u && u <= u_knots[i + 1]).or_else(|| spans.clone().next())
+    } else {
+        spans.clone().find(|&i| u_knots[i] <= u && u < u_knots[i + 1]).or_else(|| spans.clone().next_back())
+    };
+    hit.unwrap_or(p)
+}
+
+/// All `m` degree-`p` basis values at `u` and their derivatives (Cox–de Boor seeded on span `s`).
+fn basis_f64(u_knots: &[f64], p: usize, s: usize, u: f64) -> (Vec<f64>, Vec<f64>) {
+    let count = u_knots.len() - 1;
+    let mut n: Vec<f64> = (0..count).map(|j| if j == s { 1.0 } else { 0.0 }).collect();
+    let mut lower = n.clone();
+    for d in 1..=p {
+        lower = n;
+        n = (0..count - d)
+            .map(|j| {
+                let mut value = 0.0;
+                let den = u_knots[j + d] - u_knots[j];
+                if den != 0.0 {
+                    value += (u - u_knots[j]) / den * lower[j];
+                }
+                let den = u_knots[j + d + 1] - u_knots[j + 1];
+                if den != 0.0 {
+                    value += (u_knots[j + d + 1] - u) / den * lower[j + 1];
+                }
+                value
+            })
+            .collect();
+    }
+    let dn = (0..n.len())
+        .map(|j| {
+            if p == 0 {
+                return 0.0;
+            }
+            let mut value = 0.0;
+            let den = u_knots[j + p] - u_knots[j];
+            if den != 0.0 {
+                value += p as f64 / den * lower[j];
+            }
+            let den = u_knots[j + p + 1] - u_knots[j + 1];
+            if den != 0.0 {
+                value -= p as f64 / den * lower[j + 1];
+            }
+            value
+        })
+        .collect();
+    (n, dn)
+}
+
+/// The weights that apply to `m` control points: the given ones, or all 1 when there are fewer.
+/// `None` (undefined) with more weights than points.
+fn weights_f64(given: &[f64], m: usize) -> Option<Vec<f64>> {
+    match given.len().cmp(&m) {
+        std::cmp::Ordering::Greater => None,
+        std::cmp::Ordering::Equal => Some(given.to_vec()),
+        std::cmp::Ordering::Less => Some(vec![1.0; m]),
+    }
+}
+
+/// `set_fraction` moved into the domain `[U[p], U[m]]`, and snapped onto a knot it names to within one f32
+/// step (a fraction is an SFFloat, the knots doubles).
+fn domain_u(u_knots: &[f64], m: usize, p: usize, u: f64) -> f64 {
+    let u = u.clamp(u_knots[p], u_knots[m]);
+    let ulp = |x: f64| if x == 0.0 { f64::from(f32::MIN_POSITIVE) } else { 2f64.powi(x.abs().log2().floor() as i32 - 23) };
+    u_knots[p..=m].iter().copied().find(|&t| (u - t).abs() <= ulp(t)).unwrap_or(u)
+}
+
+/// A NURBS interpolator's curve (NurbsPositionInterpolator, NurbsOrientationInterpolator), as its fields
+/// stand now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurveEval {
+    pub points: Vec<glam::DVec3>,
+    pub weight: Vec<f64>,
+    pub knot: Vec<f64>,
+    pub order: i32,
+}
+
+impl CurveEval {
+    /// The knots, weights and degree that apply, or `None` where 27.2.3 leaves the curve undefined.
+    fn setup(&self) -> Option<(Vec<f64>, Vec<f64>, usize)> {
+        let m = self.points.len();
+        let order = usize::try_from(self.order).ok().filter(|&o| o >= 2 && o <= m)?;
+        Some((knots_f64(&self.knot, m, order)?, weights_f64(&self.weight, m)?, order - 1))
+    }
+
+    fn at(&self, u_knots: &[f64], w: &[f64], p: usize, u: f64, left: bool) -> (glam::DVec3, glam::DVec3) {
+        let m = self.points.len();
+        let (n, dn) = basis_f64(u_knots, p, span_f64(u_knots, m, p, u, left), u);
+        let (mut a, mut da, mut ww, mut dw) = (glam::DVec3::ZERO, glam::DVec3::ZERO, 0.0, 0.0);
+        for i in 0..m {
+            a += self.points[i] * n[i];
+            da += self.points[i] * dn[i];
+            ww += w[i] * n[i];
+            dw += w[i] * dn[i];
+        }
+        let c = a / ww;
+        (c, (da - c * dw) / ww)
+    }
+
+    /// The point at `fraction` (27.4.7), clamped into the knot domain.
+    pub fn point(&self, fraction: f64) -> Option<glam::DVec3> {
+        let (u_knots, w, p) = self.setup()?;
+        let u = domain_u(&u_knots, self.points.len(), p, fraction);
+        Some(self.at(&u_knots, &w, p, u, false).0).filter(|c| c.is_finite())
+    }
+
+    /// The unit tangent at `fraction`, towards the last knot (27.4.5): the derivative from above, except at
+    /// the domain's end, which has only one from below.
+    pub fn tangent(&self, fraction: f64) -> Option<glam::DVec3> {
+        let (u_knots, w, p) = self.setup()?;
+        let m = self.points.len();
+        let u = domain_u(&u_knots, m, p, fraction);
+        let d = self.at(&u_knots, &w, p, u, u == u_knots[m]).1;
+        let scale = self.points.iter().fold(1.0f64, |s, q| s.max(q.abs().max_element()));
+        (d.length() > 1e-9 * scale).then(|| d.normalize())
+    }
+}
+
+/// A NurbsSurfaceInterpolator's surface, as its fields stand now: `P[i, j] = points[i + j * nu]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SurfaceEval {
+    pub points: Vec<glam::DVec3>,
+    pub weight: Vec<f64>,
+    pub nu: i32,
+    pub nv: i32,
+    pub u_knot: Vec<f64>,
+    pub v_knot: Vec<f64>,
+    pub u_order: i32,
+    pub v_order: i32,
+}
+
+impl SurfaceEval {
+    /// `S(u, v)` and the unit normal `∂S/∂u × ∂S/∂v` (27.4.9), or `None` where 27.2.3 leaves the surface
+    /// undefined. The normal is `None` where the cross product vanishes.
+    pub fn at(&self, f: Vec2) -> Option<(glam::DVec3, Option<glam::DVec3>)> {
+        let (nu, nv) = (usize::try_from(self.nu).ok()?, usize::try_from(self.nv).ok()?);
+        let m = self.points.len();
+        let uo = usize::try_from(self.u_order).ok().filter(|&o| o >= 2 && o <= nu)?;
+        let vo = usize::try_from(self.v_order).ok().filter(|&o| o >= 2 && o <= nv)?;
+        if nu * nv != m {
+            return None;
+        }
+        let (uk, vk, w) = (knots_f64(&self.u_knot, nu, uo)?, knots_f64(&self.v_knot, nv, vo)?, weights_f64(&self.weight, m)?);
+        let (pu, pv) = (uo - 1, vo - 1);
+        let u = domain_u(&uk, nu, pu, f64::from(f.x));
+        let v = domain_u(&vk, nv, pv, f64::from(f.y));
+        let (bu, dbu) = basis_f64(&uk, pu, span_f64(&uk, nu, pu, u, false), u);
+        let (bv, dbv) = basis_f64(&vk, pv, span_f64(&vk, nv, pv, v, false), v);
+        let (mut a, mut au, mut av) = (glam::DVec3::ZERO, glam::DVec3::ZERO, glam::DVec3::ZERO);
+        let (mut ww, mut wu, mut wv) = (0.0, 0.0, 0.0);
+        for j in 0..nv {
+            for i in 0..nu {
+                let (q, wt) = (self.points[i + j * nu], w[i + j * nu]);
+                let (b, b_u, b_v) = (bu[i] * bv[j], dbu[i] * bv[j], bu[i] * dbv[j]);
+                a += q * b;
+                au += q * b_u;
+                av += q * b_v;
+                ww += wt * b;
+                wu += wt * b_u;
+                wv += wt * b_v;
+            }
+        }
+        let s = a / ww;
+        let (su, sv) = ((au - s * wu) / ww, (av - s * wv) / ww);
+        let n = su.cross(sv);
+        let scale = self.points.iter().fold(1.0f64, |x, q| x.max(q.abs().max_element()));
+        s.is_finite().then_some((s, (n.length() > 1e-9 * scale * scale).then(|| n.normalize())))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,7 +752,8 @@ mod tests {
     #[test]
     fn rational_quarter_circle_is_round() {
         let c = Curve::new(
-            &[Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y],
+            // Homogeneous (NRB-4): the corner (1, 1) times its weight √½.
+            &[Vec3::X, Vec3::new(1.0, 1.0, 0.0) * 0.5f32.sqrt(), Vec3::Y],
             &[1.0, 0.5f32.sqrt(), 1.0],
             &[0., 0., 0., 1., 1., 1.],
             3,
@@ -587,8 +793,8 @@ mod tests {
             Patch { surface: surface.clone(), tex: None, u_segments: 16, v_segments: 16, ccw: true, trim: vec![] }
                 .mesh();
         assert!((area(&whole) - 4.0).abs() < 1e-3, "{}", area(&whole));
-        // A clockwise square hole, half the domain wide, in parameter space (domain 0..2 for order 2, 3 points).
-        let hole = vec![Vec2::new(0.5, 0.5), Vec2::new(0.5, 1.5), Vec2::new(1.5, 1.5), Vec2::new(1.5, 0.5)];
+        // A clockwise square hole, half the domain wide, in parameter space (default knots: domain 0..1).
+        let hole = vec![Vec2::new(0.25, 0.25), Vec2::new(0.25, 0.75), Vec2::new(0.75, 0.75), Vec2::new(0.75, 0.25)];
         let cut = Patch { surface, tex: None, u_segments: 16, v_segments: 16, ccw: true, trim: vec![hole] }.mesh();
         assert!((area(&cut) - 3.0).abs() < 1e-3, "{}", area(&cut));
         assert!(cut.indices.chunks_exact(3).all(|t| {

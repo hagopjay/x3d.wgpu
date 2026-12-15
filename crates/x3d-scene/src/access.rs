@@ -60,7 +60,8 @@ pub fn fields_of(nodes: &[AnimNode], node: u32) -> &'static [(&'static str, &'st
             Target::TextureTransform3D { .. } => {
                 &[("translation", "SFVec3f"), ("scale", "SFVec3f"), ("center", "SFVec3f"), ("rotation", "SFRotation")]
             }
-            Target::Coordinate(_) => &[("point", "MFVec3f")],
+            Target::Coordinate(_) | Target::PickGeometry { .. } => &[("point", "MFVec3f")],
+            Target::Pickable { .. } => &[("pickable", "SFBool")],
             Target::Text { .. } => &[
                 ("string", "MFString"),
                 ("maxExtent", "SFFloat"),

@@ -10,8 +10,11 @@ fn scene(body: &str) -> Scene {
 
 const CIRCLE_KNOT: &str = "0 0 0 1 1 2 2 3 3 4 4 4";
 const CIRCLE_WEIGHT: &str = "1 0.70710678 1 0.70710678 1 0.70710678 1 0.70710678 1";
-const CIRCLE: &str = "1 0 0, 1 1 0, 0 1 0, -1 1 0, -1 0 0, -1 -1 0, 0 -1 0, 1 -1 0, 1 0 0";
-const CIRCLE_2D: &str = "1 0, 1 1, 0 1, -1 1, -1 0, -1 -1, 0 -1, 1 -1, 1 0";
+// Homogeneous control points (27.2.3, NRB-4): each corner (±1, ±1) times its weight √½.
+const CIRCLE: &str = "1 0 0, 0.70710678 0.70710678 0, 0 1 0, -0.70710678 0.70710678 0, -1 0 0, \
+                      -0.70710678 -0.70710678 0, 0 -1 0, 0.70710678 -0.70710678 0, 1 0 0";
+const CIRCLE_2D: &str = "1 0, 0.70710678 0.70710678, 0 1, -0.70710678 0.70710678, -1 0, \
+                         -0.70710678 -0.70710678, 0 -1, 0.70710678 -0.70710678, 1 0";
 
 #[test]
 fn a_rational_nurbs_curve_is_an_exact_circle() {
@@ -63,7 +66,8 @@ fn mismatched_dimensions_warn_and_draw_nothing() {
 
 #[test]
 fn a_trimming_circle_cuts_a_hole() {
-    let hole = "0.75 0.5, 0.75 0.25, 0.5 0.25, 0.25 0.25, 0.25 0.5, 0.25 0.75, 0.5 0.75, 0.75 0.75, 0.75 0.5";
+    // A circle of radius ¼ about (½, ½), its corners times their weight √½ (homogeneous, NRB-4).
+    let hole = "0.75 0.5, 0.53033 0.176777, 0.5 0.25, 0.176777 0.176777, 0.25 0.5, 0.176777 0.53033, 0.5 0.75, 0.53033 0.53033, 0.75 0.5";
     let s = scene(&format!(
         "<Shape><NurbsTrimmedSurface uDimension='2' vDimension='2' uOrder='2' vOrder='2' uTessellation='20' vTessellation='20'>\
          <Coordinate containerField='controlPoint' point='0 0 0, 1 0 0, 0 1 0, 1 1 0'/>\

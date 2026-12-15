@@ -340,3 +340,48 @@ fn the_same_names_defined_inside_the_body_still_work() {
     assert_eq!(s.scripts[0].binds[0].targets.len(), 2, "the body's own Swarm (2), not the scene's (3)");
     assert_eq!(s.report.stats.routes, 2);
 }
+
+/// 4.4.5.3: an EXTERNPROTO url without a `#Name` fragment means the file's first PROTO; urls that give no file
+/// are passed over; `fieldValue` on the instance wins over the file's default (4.4.5.2).
+#[test]
+fn an_externproto_url_without_a_fragment_uses_the_first_proto() {
+    use x3d_scene::runtime::Value;
+    let dir = std::env::temp_dir().join(format!("x3d-externproto-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let proto = |name: &str, key: i32| {
+        format!(
+            "<ProtoDeclare name='{name}'><ProtoInterface>\
+             <field name='key' type='SFInt32' accessType='inputOutput' value='{key}'/>\
+             <field name='fire' type='SFBool' accessType='inputOnly'/>\
+             <field name='value' type='SFInt32' accessType='outputOnly'/></ProtoInterface>\
+             <ProtoBody><IntegerTrigger><IS><connect nodeField='integerKey' protoField='key'/>\
+             <connect nodeField='set_boolean' protoField='fire'/>\
+             <connect nodeField='triggerValue' protoField='value'/></IS></IntegerTrigger></ProtoBody></ProtoDeclare>"
+        )
+    };
+    std::fs::write(dir.join("lib.x3d"), format!("<X3D><Scene>{}{}</Scene></X3D>", proto("First", 40), proto("Second", 26)))
+        .unwrap();
+    let scene = |instance: &str| {
+        x3d_scene::parse_str_in(
+            &format!(
+                "<X3D><Scene><ExternProtoDeclare name='Ext' url='\"missing.x3d\" \"lib.x3d\"'>\
+                 <field name='key' type='SFInt32' accessType='inputOutput'/>\
+                 <field name='fire' type='SFBool' accessType='inputOnly'/>\
+                 <field name='value' type='SFInt32' accessType='outputOnly'/></ExternProtoDeclare>\
+                 {instance}<IntegerTrigger DEF='R'/>\
+                 <ROUTE fromNode='I' fromField='value' toNode='R' toField='set_integerKey'/></Scene></X3D>"
+            ),
+            &dir,
+            &x3d_scene::LoadOptions::default(),
+        )
+        .unwrap()
+    };
+    let key = |s: &mut x3d_scene::Scene| {
+        let e = s.inject("I", "fire", Value::Bool(true), 1.0);
+        e.iter().find(|(d, f, _)| d == "R" && f == "integerKey").map(|x| x.2)
+    };
+    assert_eq!(key(&mut scene("<ProtoInstance DEF='I' name='Ext'/>")), Some(Value::Int(40)));
+    let mut given = scene("<ProtoInstance DEF='I' name='Ext'><fieldValue name='key' value='100'/></ProtoInstance>");
+    assert_eq!(key(&mut given), Some(Value::Int(100)));
+    let _ = std::fs::remove_dir_all(dir);
+}
