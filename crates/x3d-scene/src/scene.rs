@@ -1180,6 +1180,9 @@ pub struct Scene {
     pub collision_sensors: Vec<crate::physics::CollisionSensor>,
     /// Surfaces with X3D 4 AcousticProperties (see [`crate::sound::Room`]).
     pub acoustics: Vec<crate::sound::AcousticSurface>,
+    /// The DEFs this scene shares over the network (S8): the `<MetadataString name='sync'>` list. Ops for any
+    /// other DEF are refused ([`crate::net::Book`]).
+    pub shared: Vec<String>,
 }
 
 /// A Coordinate that a CoordinateInterpolator drives (`ROUTE CI.value_changed TO CO.set_point`). The interpolator's

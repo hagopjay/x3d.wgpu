@@ -5245,6 +5245,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             })
             .collect();
         for def in synced {
+            if !self.scene.shared.iter().any(|d| d == def) {
+                self.scene.shared.push(def.to_owned());
+            }
             if self.anim_node(def).is_none() {
                 self.scene.report.warn(format!("sync: {def} is not a node that can take edits"));
             }

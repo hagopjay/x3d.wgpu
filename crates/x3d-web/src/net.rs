@@ -25,6 +25,10 @@ impl Viewer {
     /// op as octets to send, or an empty array if the edit could not be made.
     pub fn net_edit(&mut self, def: &str, field: &str, kind: &str, values: &[f32], seconds: f64) -> Vec<u8> {
         let Some(book) = self.net.as_mut() else { return Vec::new() };
+        // Only DEFs the scene shares are edited and sent (peers refuse the others anyway).
+        if !Book::shares(&self.scene, def) {
+            return Vec::new();
+        }
         let v = |i: usize| values.get(i).copied().unwrap_or(0.0);
         let value = match kind {
             "bool" => Value::Bool(v(0) != 0.0),
@@ -61,15 +65,16 @@ impl Viewer {
         }
     }
 
-    /// {id, applied, overruled, waiting, gaps, digest} as JSON. `digest` covers the shared fields' winning
+    /// {id, applied, overruled, refused, waiting, gaps, digest} as JSON. `digest` covers the shared fields' winning
     /// values and stamps: equal on two pages means they agree on every shared field.
     pub fn net_stats(&self) -> String {
         let Some(b) = self.net.as_ref() else { return "null".into() };
         format!(
-            r#"{{"id":{},"applied":{},"overruled":{},"waiting":{},"gaps":{},"digest":"{:016x}"}}"#,
+            r#"{{"id":{},"applied":{},"overruled":{},"refused":{},"waiting":{},"gaps":{},"digest":"{:016x}"}}"#,
             b.id,
             b.applied,
             b.overruled,
+            b.refused,
             b.waiting(),
             b.gaps.len(),
             b.state_digest()
