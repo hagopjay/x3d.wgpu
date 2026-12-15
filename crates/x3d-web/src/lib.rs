@@ -37,6 +37,8 @@ pub struct Viewer {
     renderer: Renderer,
     scene: Scene,
     camera: OrbitCamera,
+    /// A transition to a Viewpoint an event bound, in progress (the scene's view rig leads it).
+    glide: x3d_render::headless::Glide,
     settings: RenderSettings,
     backend: &'static str,
     msaa: u32,
@@ -135,6 +137,7 @@ impl Viewer {
             renderer,
             scene,
             camera,
+            glide: None,
             settings: RenderSettings::default(),
             backend: name,
             msaa,
@@ -247,7 +250,10 @@ impl Viewer {
     pub fn load_scene(&mut self, xml: &str) -> Result<String, JsValue> {
         self.check_device()?;
         let mut scene = x3d_scene::parse_str(xml).map_err(js_err)?;
+        // The scene runs NavigationInfo transitions; the camera follows them (follow_viewpoint).
+        scene.drive_viewer();
         scene.advance(0.0);
+        self.glide = None;
         self.renderer.set_scene(&scene);
         self.camera = camera_for(&scene, None);
         let st = scene.report.stats;
@@ -288,10 +294,9 @@ impl Viewer {
                 changes.transforms = true;
                 changes.lights = true;
             }
-            // A ROUTEd set_bind moved the Viewpoint stack: the camera goes there.
-            if let Some(vp) = changes.viewpoint.filter(|&vp| vp < self.scene.viewpoints.len()) {
-                self.camera = camera_for(&self.scene, Some(vp));
-            }
+            // A ROUTEd set_bind moved the Viewpoint stack: the camera goes there, by the NavigationInfo's
+            // transition.
+            x3d_render::headless::follow_viewpoint(&self.scene, changes.viewpoint, &mut self.camera, &mut self.glide);
             self.renderer.update(&self.scene, &changes);
         }
         let frame = match self.surface.get_current_texture() {

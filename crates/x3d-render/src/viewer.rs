@@ -186,6 +186,8 @@ struct State {
     gpu: Gpu,
     renderer: Renderer,
     camera: OrbitCamera,
+    /// A transition to a Viewpoint an event bound, in progress (the scene's view rig leads it).
+    glide: crate::headless::Glide,
     settings: RenderSettings,
     viewpoint: usize,
     input: Input,
@@ -383,6 +385,8 @@ impl App {
         if let Some(path) = &self.opts.shader {
             shader_error = load_shader(&mut renderer, path).is_err();
         }
+        // The scene runs NavigationInfo transitions; the camera follows them (follow_viewpoint).
+        self.scene.drive_viewer();
         self.scene.advance(0.0);
         renderer.set_scene(&self.scene);
         let camera = camera_for(&self.scene, None);
@@ -402,6 +406,7 @@ impl App {
             gpu,
             renderer,
             camera,
+            glide: None,
             settings: self.opts.settings,
             viewpoint: 0,
             input: Input { walker, ..Input::default() },
@@ -456,7 +461,9 @@ impl App {
         match x3d_scene::load_with(path, &self.opts.load) {
             Ok(mut scene) => {
                 print_report(path, &scene);
+                scene.drive_viewer();
                 if let Some(s) = &mut self.state {
+                    s.glide = None;
                     scene.advance(s.clock.now());
                     s.renderer.set_scene(&scene);
                     if s.truth.is_some() {
@@ -1019,10 +1026,13 @@ impl ApplicationHandler<UserEvent> for App {
                         changes.transforms = true;
                         changes.lights = true;
                     }
-                    // A ROUTEd set_bind moved the Viewpoint stack: the camera goes there.
+                    // A ROUTEd set_bind moved the Viewpoint stack: the camera goes there, by the
+                    // NavigationInfo's transition.
                     if let Some(vp) = changes.viewpoint.filter(|&vp| vp < self.scene.viewpoints.len()) {
                         s.viewpoint = vp;
-                        s.camera = camera_for(&self.scene, Some(vp));
+                    }
+                    if crate::headless::follow_viewpoint(&self.scene, changes.viewpoint, &mut s.camera, &mut s.glide) {
+                        s.window.request_redraw();
                     }
                     s.renderer.update(&self.scene, &changes);
                 }

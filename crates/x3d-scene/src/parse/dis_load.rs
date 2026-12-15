@@ -96,6 +96,9 @@ impl<'a, 'i> Loader<'a, 'i> {
                 each_field(n, |f, v, text, list| {
                     e.set(f, v, text, list);
                 });
+                // The file's mode is the initial state, not a change: announced at the first frame.
+                e.out.clear();
+                e.net.announce = true;
                 e.translation = trs.translation;
                 e.rotation = trs.rotation;
                 let i = self.scene.dis.espdus.len() as u32;
@@ -118,6 +121,8 @@ impl<'a, 'i> Loader<'a, 'i> {
         }
         let mut r = Radio::new(kind);
         each_field(n, |f, v, text, list| r.set(f, v, text, list));
+        r.out.clear();
+        r.net.announce = true;
         self.radio_ids.insert(n.id(), self.scene.dis.radios.len() as u32);
         self.scene.dis.radios.push(r);
     }

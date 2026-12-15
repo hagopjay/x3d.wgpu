@@ -8,12 +8,12 @@ and idiomatic Rust that can grow with you. Start with [LEARNING.md](LEARNING.md)
 ![The eight sample scenes, rendered by x3d-view on Vulkan](docs/gallery.png)
 
 ```sh
-cargo run --release -- view scenes/05_still_life.x3d     # interactive window
-cargo run --release -- render scenes/06_terrain.x3d -o terrain.png
-cargo run --release -- info scenes/08_what_gets_skipped.x3d
+cargo run --release --bin x3d-view -- view scenes/05_still_life.x3d     # interactive window
+cargo run --release --bin x3d-view -- render scenes/06_terrain.x3d -o terrain.png
+cargo run --release --bin x3d-view -- info scenes/08_what_gets_skipped.x3d
 ```
 
-`x3d-view` is the workspace's only binary, so `cargo run` finds it. To put it on
+`x3d-view` is the viewer binary; the workspace also has `x3drc-serve`, so name the binary with `--bin x3d-view`. To put it on
 your PATH: `cargo install --path crates/x3d-render`.
 
 ## What it draws

@@ -15,7 +15,8 @@
 //!   (sensors, interpolators, ROUTEs) but are hidden under `Switch whichChoice='-1'`,
 //!   since X3D draws only the first;
 //! - nested instances (inside bodies or field values) expand in further passes;
-//! - `ExternProtoDeclare` is resolved from `file#Name` urls next to the scene, when there is a folder.
+//! - `ExternProtoDeclare` is resolved from `file#Name` urls next to the scene, when there is a folder; a url
+//!   without a fragment means the file's first PROTO (4.4.5.3). The first url that gives one is used.
 //!
 //! Then the declarations are dropped, and the ordinary loader reads the result:
 //! everything it supports works inside PROTOs too.
@@ -137,7 +138,11 @@ fn inline_externs(xml: &str, dir: Option<&Path>, notes: &mut ProtoNotes) -> Opti
         let mut found = None;
         if let Some(dir) = dir {
             for u in urls.iter().filter(|u| !u.contains("://")) {
-                let (file, frag) = u.split_once('#').unwrap_or((u.as_str(), name));
+                // 4.4.5.3: `file#Name` names a PROTO; a url without a fragment means the file's first one.
+                let (file, frag) = match u.split_once('#') {
+                    Some((f, n)) => (f, Some(n)),
+                    None => (u.as_str(), None),
+                };
                 let Ok(src) = std::fs::read_to_string(dir.join(file)) else { continue };
                 let Ok(other) = Document::parse_with_options(
                     &src,
@@ -145,9 +150,11 @@ fn inline_externs(xml: &str, dir: Option<&Path>, notes: &mut ProtoNotes) -> Opti
                 ) else {
                     continue;
                 };
-                if let Some(decl) =
-                    other.descendants().find(|n| n.has_tag_name("ProtoDeclare") && n.attribute("name") == Some(frag))
-                {
+                let decl = other
+                    .descendants()
+                    .find(|n| n.has_tag_name("ProtoDeclare") && frag.is_none_or(|f| n.attribute("name") == Some(f)));
+                if let Some(decl) = decl {
+                    let frag = decl.attribute("name").unwrap_or_default();
                     let mut body = src[decl.range()].to_owned();
                     if frag != name {
                         body = body.replacen(&format!("name=\"{frag}\""), &format!("name=\"{name}\""), 1).replacen(

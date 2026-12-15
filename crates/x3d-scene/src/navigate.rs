@@ -3,7 +3,7 @@
 //! the ground, stepping up ledges no higher than `avatarSize[2]` and falling under gravity.
 //! Walls and ground are whatever [`Scene::pick`] hits.
 
-use glam::Vec3;
+use glam::{Mat4, Quat, Vec3};
 
 use crate::Scene;
 
@@ -16,11 +16,30 @@ pub struct Navigation {
     pub speed: f32,
     /// Collision radius, eye height, the highest step the walker climbs.
     pub avatar: [f32; 3],
+    /// `transitionType` as written (an ordered list; the first one recognized applies, 23.4.4).
+    pub transition_type: Vec<String>,
+    /// `transitionTime`, seconds.
+    pub transition_time: f64,
+}
+
+/// How the viewer goes to a newly bound Viewpoint (19775-1 23.4.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transition {
+    Teleport,
+    Linear,
+    /// Browser-specific: done here as LINEAR.
+    Animate,
 }
 
 impl Default for Navigation {
     fn default() -> Self {
-        Self { types: vec!["EXAMINE".into(), "ANY".into()], speed: 1.0, avatar: [0.25, 1.6, 0.75] }
+        Self {
+            types: vec!["EXAMINE".into(), "ANY".into()],
+            speed: 1.0,
+            avatar: [0.25, 1.6, 0.75],
+            transition_type: vec!["LINEAR".into()],
+            transition_time: 1.0,
+        }
     }
 }
 
@@ -34,6 +53,19 @@ pub enum Mode {
 }
 
 impl Navigation {
+    /// The first `transitionType` recognized (names are case-sensitive), LINEAR when none is.
+    pub fn transition(&self) -> Transition {
+        self.transition_type
+            .iter()
+            .find_map(|t| match t.as_str() {
+                "TELEPORT" => Some(Transition::Teleport),
+                "LINEAR" => Some(Transition::Linear),
+                "ANIMATE" => Some(Transition::Animate),
+                _ => None,
+            })
+            .unwrap_or(Transition::Linear)
+    }
+
     /// The first of `type` this viewer has.
     pub fn mode(&self) -> Mode {
         self.types
@@ -200,4 +232,63 @@ fn hit_normal(hit: Option<&crate::pointer::Hit>, knee: f32) -> Vec3 {
         n.y = 0.0;
     }
     n.normalize_or(Vec3::ZERO)
+}
+
+/// A viewer the scene moves itself (see `Scene::drive_viewer`): at a Viewpoint, or on its way to one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewRig {
+    pub position: Vec3,
+    pub orientation: Quat,
+    pub field_of_view: f32,
+    /// A LINEAR transition in progress: from, to (position, orientation), start time, duration.
+    moving: Option<(Vec3, Quat, Vec3, Quat, f64, f64)>,
+    /// How far that transition has got (0 to 1) at the last step.
+    done: f32,
+}
+
+impl ViewRig {
+    pub fn at(position: Vec3, orientation: Quat, field_of_view: f32) -> Self {
+        Self { position, orientation, field_of_view, moving: None, done: 0.0 }
+    }
+
+    /// While a transition runs, how far it has got (0 to 1); `None` when the view is at rest.
+    pub fn progress(&self) -> Option<f32> {
+        self.moving.map(|_| self.done)
+    }
+
+    /// The viewer environmental sensors see (a square view, for VisibilitySensors).
+    pub fn viewer(&self) -> crate::envsense::Viewer {
+        let view = Mat4::from_rotation_translation(self.orientation, self.position).inverse();
+        let proj = glam::camera::rh::proj::directx::perspective(self.field_of_view.max(1e-3), 1.0, 0.1, 1e5);
+        crate::envsense::Viewer { position: self.position, orientation: self.orientation, view_proj: proj * view }
+    }
+
+    /// Head for a Viewpoint bound at `now`. True when the view is there already (TELEPORT, or LINEAR over
+    /// no time): the transition is complete.
+    pub fn go(&mut self, to: Vec3, turn: Quat, fov: f32, mode: Transition, duration: f64, now: f64) -> bool {
+        self.field_of_view = fov;
+        if mode == Transition::Teleport || duration <= 0.0 {
+            (self.position, self.orientation, self.moving) = (to, turn, None);
+            return true;
+        }
+        self.moving = Some((self.position, self.orientation, to, turn, now, duration));
+        self.done = 0.0;
+        false
+    }
+
+    /// Where the view is at `now`: along the straight line, turning along the shortest arc, in proportion
+    /// to the time since the bind (23.4.4). True at the first step at or past the end (it is complete).
+    pub fn step(&mut self, now: f64) -> bool {
+        let Some((p0, q0, p1, q1, start, duration)) = self.moving else { return false };
+        let s = ((now - start) / duration).max(0.0);
+        if s >= 1.0 - 1e-9 {
+            (self.position, self.orientation, self.moving) = (p1, q1, None);
+            return true;
+        }
+        let q1 = if q0.dot(q1) < 0.0 { -q1 } else { q1 };
+        self.done = s as f32;
+        self.position = p0.lerp(p1, s as f32);
+        self.orientation = q0.slerp(q1, s as f32).normalize();
+        false
+    }
 }

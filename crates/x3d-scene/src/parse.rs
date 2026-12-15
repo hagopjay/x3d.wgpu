@@ -140,6 +140,12 @@ pub fn parse_str_with(xml: &str, opts: &LoadOptions) -> Result<Scene> {
     parse_inner(xml, opts, None, &mut InlineState::default())
 }
 
+/// Parse text as if it were a file in folder `dir`: `Inline` and texture urls are found there (a scene
+/// prepared in memory from a file, as a test runner does).
+pub fn parse_str_in(xml: &str, dir: &Path, opts: &LoadOptions) -> Result<Scene> {
+    parse_inner(xml, opts, Some(dir), &mut InlineState::default())
+}
+
 fn parse_inner(xml: &str, opts: &LoadOptions, dir: Option<&Path>, state: &mut InlineState) -> Result<Scene> {
     let head = xml.trim_start();
     if head.starts_with("#X3D") || head.starts_with("#VRML") {
@@ -618,6 +624,8 @@ struct Loader<'a, 'i> {
     texture_transforms_3d: HashMap<NodeId, (Vec<u32>, crate::runtime::TextureTransform3D)>,
     /// X3D node → its node in `Scene::animation`.
     anim_ids: HashMap<NodeId, u32>,
+    /// Inline element → its slots in `Scene::inlines` (one per place it is used).
+    inline_slots: HashMap<NodeId, Vec<u32>>,
     /// ComposedShader node → index into `Scene::shaders`.
     shader_ids: HashMap<NodeId, u32>,
     /// RigidBody node → (collection, body) in `Scene::physics`, for ROUTEs.
@@ -649,6 +657,8 @@ struct Loader<'a, 'i> {
     /// The PickableGroups we are inside: (pickable, objectType); and, per draw under one, the innermost's.
     pickables: Vec<(bool, Vec<String>)>,
     draw_pick: HashMap<u32, (bool, Vec<String>)>,
+    /// Each PickableGroup's draws (one range per use) and its `pickable` at load.
+    pickable_ranges: HashMap<NodeId, Vec<(u32, u32, bool)>>,
     /// Pick sensors (event-graph node, element), given their targets once every node is drawn.
     pick_sensors: Vec<(u32, Node<'a, 'i>)>,
     /// The first viewpoint was a GeoViewpoint: navigation speed is scaled by this (its elevation / 10).
@@ -732,6 +742,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             texture_transforms: HashMap::new(),
             texture_transforms_3d: HashMap::new(),
             anim_ids: HashMap::new(),
+            inline_slots: HashMap::new(),
             shader_ids: HashMap::new(),
             body_ids: HashMap::new(),
             collidable_ids: HashMap::new(),
@@ -763,6 +774,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             manager_ids: HashMap::new(),
             pickables: Vec::new(),
             draw_pick: HashMap::new(),
+            pickable_ranges: HashMap::new(),
             pick_sensors: Vec::new(),
         }
     }
@@ -1066,11 +1078,17 @@ impl<'a, 'i> Loader<'a, 'i> {
                 let first = self.scene.draws.len() as u32;
                 let result = self.children(n, world, depth);
                 let here = self.pickables.pop().unwrap_or((true, Vec::new()));
-                // Inner groups finished first and keep their say; an unpickable outer group still hides them.
-                for d in first..self.scene.draws.len() as u32 {
+                // Inner groups finished first and keep their objectType. Pickability is counted per draw
+                // (every unpickable group around it), so `set_pickable` can change it later.
+                let end = self.scene.draws.len() as u32;
+                for d in first..end {
                     let e = self.draw_pick.entry(d).or_insert_with(|| here.clone());
                     e.0 &= here.0;
+                    if !here.0 {
+                        self.scene.draws[d as usize].unpickable += 1;
+                    }
                 }
+                self.pickable_ranges.entry(n.id()).or_default().push((first, end, here.0));
                 result
             }
             "HAnimHumanoid" => self.hanim_humanoid(n, world, depth),
@@ -1199,6 +1217,10 @@ impl<'a, 'i> Loader<'a, 'i> {
                     if !types.is_empty() {
                         nav.types = types.iter().map(|t| t.to_ascii_uppercase()).collect();
                     }
+                    if n.attribute("transitionType").is_some() {
+                        nav.transition_type = n.field_or("transitionType", Vec::new())?;
+                    }
+                    nav.transition_time = n.field_or("transitionTime", 1.0f64)?.max(0.0);
                 }
                 Ok(())
             }
@@ -1643,6 +1665,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             sensors: self.nearest_sensors().into(),
             fog: self.local_fogs.last().copied(),
             cast_shadow: n.field_or("castShadow", true)?,
+            unpickable: 0,
             mesh,
             transform: world,
         });
@@ -2151,13 +2174,20 @@ impl<'a, 'i> Loader<'a, 'i> {
                 crate::hanim::Motion::new(channels, names, values, |name| by_name.get(&key(name)).copied());
             motion.enabled = m.field_or("enabled", true)? && enabled.get(k).copied().unwrap_or(true);
             motion.looping = m.field_or("loop", false)?;
+            motion.channels_enabled = m.field_or("channelsEnabled", Vec::new())?;
             motion.frame_duration = m.field_or("frameDuration", 0.1f64)?.max(1e-6);
             motion.increment = m.field_or("frameIncrement", 1)?;
             motion.start_frame = m.field_or("startFrame", 0)?.max(0) as usize;
-            if let Some(end) = m.field::<i32>("endFrame")?.filter(|&e| e > 0) {
-                motion.end_frame = end as usize;
+            // An endFrame of 0 below a later startFrame plays backwards (26.3.4); 0 with startFrame 0 is the
+            // default, and plays the whole clip.
+            if let Some(end) = m.field::<i32>("endFrame")?.filter(|&e| e > 0 || motion.start_frame > 0) {
+                motion.end_frame = end.max(0) as usize;
             }
-            motion.offset = i64::from(m.field_or("frameIndex", 0)?) - motion.start_frame as i64;
+            // Playback starts at startFrame, unless the file gives a frameIndex (26.3.4).
+            if let Some(i) = m.field::<i32>("frameIndex")? {
+                motion.offset = i64::from(i) - motion.start_frame as i64;
+                motion.index0 = i;
+            }
             if motion.frames == 0 {
                 self.scene.report.warn(format!("{}: no frames (values don't fill the channels)", m.label()));
             }
@@ -4611,25 +4641,41 @@ impl<'a, 'i> Loader<'a, 'i> {
 
     /// Load another X3D file and place its contents here.
     fn inline(&mut self, n: Node<'a, 'i>, world: Mat4) -> Result<()> {
-        if !n.field_or("load", true)? && !self.opts.load_all_inlines {
+        let load = n.field_or("load", true)? || self.opts.load_all_inlines;
+        let urls: Vec<String> = n.field_or("url", Vec::new())?;
+        // The child file is in metres at its root (its own UNIT applied there); this one's root
+        // scale is undone for it, so an Inline in millimetres under one in metres is not shrunk twice.
+        let unscale = Mat4::from_scale(Vec3::splat(1.0 / self.length_unit));
+        // A slot, loaded or not: `load` and `url` can change while the scene runs (crate::inline).
+        let slot = self.scene.inlines.len();
+        self.scene.inlines.push(crate::inline::Slot {
+            urls: urls.clone(),
+            dir: self.dir.map(Path::to_owned),
+            load,
+            state: crate::inline::LoadState::Idle,
+            copy: None,
+            parent: self.node(),
+            place: world * unscale,
+            scopes: self.scopes.clone(),
+            clips: self.clips.clone(),
+            anchor: self.anchors.last().copied(),
+            layer: self.layer,
+            sensors: self.nearest_sensors(),
+        });
+        self.inline_slots.entry(n.id()).or_default().push(slot as u32);
+        if !load {
             self.scene.report.ignored("Inline load='false' (--load-all-inlines loads it)");
             return Ok(());
         }
+        self.scene.inlines[slot].state = crate::inline::LoadState::Failed;
         if self.dir.is_none() {
             self.scene.report.unsupported("Inline (no folder: the scene was parsed from a string)");
             return Ok(());
         }
-        let urls: Vec<String> = n.field_or("url", Vec::new())?;
         let Some((child, name)) = self.load_child(n, &urls)? else { return Ok(()) };
-        let scopes = self.scopes.clone();
-        let clips = self.clips.clone();
-        let anchor = self.anchors.last().copied();
-        let sensors = self.nearest_sensors();
-        // The child file is in metres at its root (its own UNIT applied there); this one's root
-        // scale is undone for it, so an Inline in millimetres under one in metres is not shrunk twice.
-        let unscale = Mat4::from_scale(Vec3::splat(1.0 / self.length_unit));
         let first = self.scene.nodes.len();
-        self.scene.splice(&child, world * unscale, self.node(), (&scopes, &clips, anchor, self.layer), &sensors, &name);
+        self.scene.splice_slot(slot, &child, &name);
+        self.scene.inlines[slot].state = crate::inline::LoadState::Ok;
         if self.length_unit != 1.0 {
             if let Some(r) = self.scene.nodes.get_mut(first) {
                 r.local = crate::runtime::Local::Fixed(unscale * r.local_matrix());
@@ -4847,6 +4893,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             field_of_view: if ortho.is_some() { d.field_of_view } else { n.field_or("fieldOfView", d.field_of_view)? },
             ortho,
             center_of_rotation: world.transform_point3(n.field_or("centerOfRotation", Vec3::ZERO)?),
+            jump: n.field_or("jump", true)?,
         });
         Ok(())
     }
@@ -5236,6 +5283,44 @@ impl<'a, 'i> Loader<'a, 'i> {
         for def in scripts {
             self.anim_node(def);
         }
+        // So does every metadata value node, Inline and LoadSensor with a DEF: read and set without a ROUTE
+        // (19775-1 7.2.4.3, 9.4).
+        let metadata: Vec<&str> = doc
+            .descendants()
+            .filter(|n| {
+                matches!(
+                    n.tag_name().name(),
+                    "MetadataBoolean"
+                        | "MetadataInteger"
+                        | "MetadataFloat"
+                        | "MetadataDouble"
+                        | "MetadataString"
+                        // An Inline's load and url, and a LoadSensor's outcome, are there for SAI too (9.4).
+                        | "Inline"
+                        | "LoadSensor"
+                ) && !inside_proto(n)
+            })
+            .filter_map(|n| n.attribute("DEF"))
+            .collect();
+        for def in metadata {
+            self.anim_node(def);
+        }
+        // EXPORTed nodes (9.2.6) get their node too, so a file that Inlines this one can route to them.
+        let exports: Vec<(&str, &str)> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("EXPORT") && !inside_proto(n))
+            .filter_map(|n| {
+                let local = n.attribute("localDEF")?;
+                Some((n.attribute("AS").unwrap_or(local), local))
+            })
+            .collect();
+        for (alias, local) in exports {
+            if self.anim_node(local).is_some() {
+                self.scene.exports.push((alias.to_owned(), local.to_owned()));
+            } else {
+                self.scene.report.warn(format!("EXPORT {local}: not a node that takes or sends events"));
+            }
+        }
         // DEFs shared over the network (S8, `MetadataString name='sync'`) get their node too, routed or not.
         let synced: Vec<&str> = doc
             .descendants()
@@ -5258,7 +5343,8 @@ impl<'a, 'i> Loader<'a, 'i> {
             else {
                 continue;
             };
-            if let Some(missing) = [from, to].into_iter().find(|d| !self.defs.contains_key(d)) {
+            let known = |d: &&str| self.defs.contains_key(d) || self.import_node_exists(doc, d);
+            if let Some(missing) = [from, to].into_iter().find(|d| !known(d)) {
                 self.scene
                     .report
                     .warn(format!("ROUTE {from}.{from_field} → {to}.{to_field}: no DEF named '{missing}'"));
@@ -5355,6 +5441,16 @@ impl<'a, 'i> Loader<'a, 'i> {
                 (_, None) => self.scene.report.ignored(&format!("ROUTE to {to_kind}.{}", field_name(to_field))),
             }
         }
+        // IMPORTs reach the Inlines loaded now; later loads connect their own (crate::inline).
+        for i in 0..self.scene.inlines.len() {
+            self.scene.connect_imports(i);
+        }
+    }
+
+    /// Whether `def` is the name an IMPORT gives (its AS, or its importedDEF).
+    fn import_node_exists(&self, doc: &Document<'i>, def: &str) -> bool {
+        doc.descendants()
+            .any(|i| i.has_tag_name("IMPORT") && i.attribute("AS").or_else(|| i.attribute("importedDEF")) == Some(def))
     }
 
     /// The event-graph node for a DEF name, created on first use.
@@ -5438,8 +5534,29 @@ impl<'a, 'i> Loader<'a, 'i> {
     }
 
     fn anim_node(&mut self, def: &str) -> Option<u32> {
-        let n = *self.defs.get(def)?;
-        self.anim_node_of(n, def)
+        match self.defs.get(def) {
+            Some(&n) => self.anim_node_of(n, def),
+            None => self.import_node(def),
+        }
+    }
+
+    /// The node an `<IMPORT inlineDEF importedDEF AS>` names (9.2.5), created on first use.
+    fn import_node(&mut self, def: &str) -> Option<u32> {
+        let doc = self.defs.values().next()?.document();
+        let import = doc.descendants().find(|i| {
+            i.has_tag_name("IMPORT") && i.attribute("AS").or_else(|| i.attribute("importedDEF")) == Some(def)
+        })?;
+        if let Some(&id) = self.anim_ids.get(&import.id()) {
+            return Some(id);
+        }
+        let inline = *self.defs.get(import.attribute("inlineDEF")?)?;
+        let slot = *self.inline_slots.get(&inline.id())?.first()?;
+        let name = import.attribute("importedDEF")?.to_owned();
+        let id = self.scene.animation.nodes.len() as u32;
+        self.scene.animation.nodes.push(AnimNode::Behaviour(Behaviour::Import { slot, name }));
+        self.scene.animation.names.push(def.to_owned());
+        self.anim_ids.insert(import.id(), id);
+        Some(id)
     }
 
     /// The event-graph node for element `n` (named `def` in messages), created on first use.
@@ -5510,21 +5627,32 @@ impl<'a, 'i> Loader<'a, 'i> {
                     let (kind, damper) = crate::follow::kind_of(name)?;
                     AnimNode::Behaviour(Behaviour::Follower(Box::new(self.follower(n, kind, damper)?)))
                 }
-                // A NURBS curve sampled finely, keyed by its parameter: set_fraction is a knot value (27.4.5).
+                // Evaluated exactly at each fraction, a knot value (27.4.5, 27.4.7, 27.4.9).
                 "NurbsPositionInterpolator" | "NurbsOrientationInterpolator" => {
-                    let curve = self.nurbs_curve(n).ok()??;
-                    let (key, points) = curve.keyed(257);
-                    let values = if n.has_tag_name("NurbsPositionInterpolator") {
-                        KeyValues::Vec3(points)
-                    } else {
-                        // The tangent as a turn of +Z (as X_ITE does), from the first knot towards the last.
-                        let turn = |&t: &f32| Quat::from_rotation_arc(Vec3::Z, curve.tangent(t).normalize_or(Vec3::Z));
-                        KeyValues::Rotation(key.iter().map(turn).collect())
-                    };
-                    AnimNode::Behaviour(Behaviour::Interpolator { key, values })
+                    let points = self.points(n).ok()?.iter().map(|p| p.as_dvec3()).collect();
+                    AnimNode::Behaviour(Behaviour::NurbsCurve {
+                        eval: Box::new(crate::nurbs::CurveEval {
+                            points,
+                            weight: n.field_or("weight", Vec::new()).unwrap_or_default(),
+                            knot: n.field_or("knot", Vec::new()).unwrap_or_default(),
+                            order: n.field_or("order", 3).unwrap_or(3),
+                        }),
+                        orientation: n.has_tag_name("NurbsOrientationInterpolator"),
+                    })
                 }
                 "NurbsSurfaceInterpolator" => {
-                    AnimNode::Behaviour(Behaviour::NurbsSurface(Box::new(self.nurbs_surface(n).ok()??)))
+                    let points = self.points(n).ok()?.iter().map(|p| p.as_dvec3()).collect();
+                    let f = |name| n.field_or::<Vec<f64>>(name, Vec::new()).unwrap_or_default();
+                    AnimNode::Behaviour(Behaviour::NurbsSurface(Box::new(crate::nurbs::SurfaceEval {
+                        points,
+                        weight: f("weight"),
+                        nu: n.field_or("uDimension", 0).unwrap_or(0),
+                        nv: n.field_or("vDimension", 0).unwrap_or(0),
+                        u_knot: f("uKnot"),
+                        v_knot: f("vKnot"),
+                        u_order: n.field_or("uOrder", 3).unwrap_or(3),
+                        v_order: n.field_or("vOrder", 3).unwrap_or(3),
+                    })))
                 }
                 "SplinePositionInterpolator" | "SplinePositionInterpolator2D" | "SplineScalarInterpolator" => {
                     let (values, velocity, dims): (Vec<Vec4>, Vec<Vec4>, u8) = match n.name() {
@@ -5564,6 +5692,17 @@ impl<'a, 'i> Loader<'a, 'i> {
                     ease: n.field_or("easeInEaseOut", Vec::new()).unwrap_or_default(),
                 }),
                 "BooleanFilter" => AnimNode::Behaviour(Behaviour::BooleanFilter),
+                "MetadataBoolean" | "MetadataInteger" | "MetadataFloat" | "MetadataDouble" | "MetadataString" => {
+                    use crate::runtime::List;
+                    let list = match n.name() {
+                        "MetadataBoolean" => List::Bool(n.field_or("value", Vec::new()).unwrap_or_default()),
+                        "MetadataInteger" => List::Int(n.field_or("value", Vec::new()).unwrap_or_default()),
+                        "MetadataFloat" => List::Float(n.field_or("value", Vec::new()).unwrap_or_default()),
+                        "MetadataDouble" => List::Time(n.field_or("value", Vec::new()).unwrap_or_default()),
+                        _ => List::Str(n.field_or("value", Vec::new()).unwrap_or_default()),
+                    };
+                    AnimNode::Behaviour(Behaviour::Metadata(Box::new(list)))
+                }
                 "BooleanToggle" => AnimNode::Behaviour(Behaviour::BooleanToggle {
                     state: n.field_or("toggle", false).unwrap_or(false),
                 }),
@@ -5575,11 +5714,25 @@ impl<'a, 'i> Loader<'a, 'i> {
                 }
                 "BooleanTrigger" => AnimNode::Behaviour(Behaviour::BooleanTrigger),
                 "LoadSensor" => {
+                    use crate::inline::Watched;
                     let enabled = n.field_or("enabled", true).unwrap_or(true);
                     let watched: Vec<Node<'a, 'i>> = elements(n).filter_map(|c| self.resolve(c).ok()).collect();
-                    let loaded = !watched.is_empty() && watched.iter().all(|&c| self.url_loads(c));
-                    AnimNode::Behaviour(Behaviour::LoadSensor { loaded, pending: enabled })
+                    // An Inline is watched through its slots; other url objects were read at load.
+                    let watch = (watched.iter())
+                        .flat_map(|&c| match self.inline_slots.get(&c.id()) {
+                            Some(slots) if c.has_tag_name("Inline") => {
+                                slots.iter().map(|&s| Watched::Slot(s)).collect()
+                            }
+                            _ => vec![Watched::Fixed(self.url_loads(c))],
+                        })
+                        .collect();
+                    AnimNode::Behaviour(Behaviour::LoadSensor { watch, pending: enabled, enabled })
                 }
+                "Inline" => AnimNode::Behaviour(Behaviour::Inline {
+                    slots: self.inline_slots.get(&n.id()).cloned().unwrap_or_default(),
+                    load: n.field_or("load", true).unwrap_or(true),
+                    requests: Vec::new(),
+                }),
                 "IntegerTrigger" => {
                     AnimNode::Behaviour(Behaviour::IntegerTrigger { key: n.field_or("integerKey", -1).unwrap_or(-1) })
                 }
@@ -5750,6 +5903,11 @@ impl<'a, 'i> Loader<'a, 'i> {
                 "DirectionalLight" | "PointLight" | "SpotLight" => AnimNode::Target(Target::Light(users)),
                 "Switch" => AnimNode::Target(Target::Switch(users)),
                 // A Coordinate inside a polygon geometry: its points can be replaced (CoordinateInterpolator).
+                // A Coordinate in a pick sensor's pickingGeometry: new points move what it picks with.
+                "Coordinate" if pick_geometry_of(n).is_some() => {
+                    let g = n.parent_element()?;
+                    AnimNode::Target(Target::PickGeometry { sensors: Vec::new(), segments: pick_segments(g) })
+                }
                 "Coordinate" => AnimNode::Target(Target::Coordinate(self.morph_geometry(n.parent_element()?, def)?)),
                 // A Text whose `string` changes: drawn from a fixed-size vertex buffer, rewritten in place.
                 "Text" => {
@@ -5790,6 +5948,14 @@ impl<'a, 'i> Loader<'a, 'i> {
                 "TextureTransform3D" => {
                     let (materials, fields) = self.texture_transforms_3d.get(&n.id()).cloned()?;
                     AnimNode::Target(Target::TextureTransform3D { materials, fields })
+                }
+                "NavigationInfo" => AnimNode::Behaviour(Behaviour::NavigationInfo),
+                "PickableGroup" if self.pickable_ranges.contains_key(&n.id()) => {
+                    let ranges = &self.pickable_ranges[&n.id()];
+                    AnimNode::Target(Target::Pickable {
+                        draws: ranges.iter().map(|&(a, b, _)| (a, b)).collect(),
+                        on: ranges.first().is_none_or(|r| r.2),
+                    })
                 }
                 // Any other node drawn under a `visible` ROUTE (Group, Shape, …).
                 _ if self.visibility.contains_key(&n.id()) => {
@@ -5865,6 +6031,21 @@ impl<'a, 'i> Loader<'a, 'i> {
                 e.kind = EnvKind::Transform { target: node };
             }
         }
+        // Pick sensors: the Coordinate of their pickingGeometry (if it is an event-graph node) feeds them.
+        for &(id, sensor) in &self.pick_sensors {
+            let coord = elements(sensor)
+                .filter(|g| g.attribute("containerField") != Some("pickTarget"))
+                .flat_map(elements)
+                .find(|c| c.name() == "Coordinate");
+            let Some(c) = coord.and_then(|c| self.resolve(c).ok()) else { continue };
+            if let Some(&cid) = self.anim_ids.get(&c.id()) {
+                if let Some(AnimNode::Target(Target::PickGeometry { sensors, .. })) =
+                    self.scene.animation.nodes.get_mut(cid as usize)
+                {
+                    sensors.push(id);
+                }
+            }
+        }
         // Pick sensors: the pickable draws of their targets whose objectType matches.
         for (id, sensor) in std::mem::take(&mut self.pick_sensors) {
             let types: Vec<String> = sensor.field_or("objectType", vec!["ALL".to_owned()]).unwrap_or_default();
@@ -5874,8 +6055,9 @@ impl<'a, 'i> Loader<'a, 'i> {
             for t in elements(sensor).filter(|c| c.attribute("containerField") == Some("pickTarget")) {
                 let Ok(t) = self.resolve(t) else { continue };
                 for &d in self.pick_draws.get(&t.id()).into_iter().flatten() {
-                    let (pickable, theirs) = self.draw_pick.get(&d).map_or((true, &all), |(p, t)| (*p, t));
-                    if pickable && crate::picking::types_match(&types, theirs, criterion) && !targets.contains(&d) {
+                    // Unpickable draws stay targets: Draw::unpickable decides at each pick, as set_pickable may change it.
+                    let theirs = self.draw_pick.get(&d).map_or(&all, |(_, t)| t);
+                    if crate::picking::types_match(&types, theirs, criterion) && !targets.contains(&d) {
                         targets.push(d);
                     }
                 }
@@ -6124,6 +6306,11 @@ fn field_type(n: Node, field: &str, output: bool) -> Option<&'static str> {
         ("CoordinateInterpolator" | "NormalInterpolator", "value") => "MFVec3f",
         ("CoordinateInterpolator2D", "value") => "MFVec2f",
         ("BooleanToggle", "toggle") => "SFBool",
+        ("MetadataBoolean", "value") => "MFBool",
+        ("MetadataInteger", "value") => "MFInt32",
+        ("MetadataFloat", "value") => "MFFloat",
+        ("MetadataDouble", "value") => "MFDouble",
+        ("MetadataString", "value") => "MFString",
         ("BooleanSequencer", "value") | ("BooleanTrigger", "triggerTrue") => "SFBool",
         ("IntegerSequencer", "value") | ("IntegerTrigger", "triggerValue") => "SFInt32",
         ("TimeTrigger", "triggerTime") => "SFTime",
@@ -6156,4 +6343,42 @@ fn route_target_takes(node: &AnimNode, field: &str) -> bool {
         AnimNode::Behaviour(Behaviour::Viewpoint { .. }) => field == "bind",
         _ => true,
     }
+}
+
+/// The pick sensor whose `pickingGeometry` holds Coordinate `n` (a PointSet, LineSet or IndexedLineSet).
+fn pick_geometry_of<'a, 'i>(n: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    let g = n.parent_element()?;
+    let sensor = g.parent_element()?;
+    (matches!(sensor.name(), "LinePickSensor" | "PointPickSensor")
+        && matches!(g.name(), "PointSet" | "LineSet" | "IndexedLineSet")
+        && g.attribute("containerField") != Some("pickTarget"))
+    .then_some(sensor)
+}
+
+/// The point index pairs a LineSet (`vertexCount`) or IndexedLineSet (`coordIndex`, −1 ends a
+/// polyline) draws; `None` for a PointSet.
+fn pick_segments(g: Node) -> Option<Vec<[u32; 2]>> {
+    let ints = |f: &str| -> Vec<i32> {
+        g.attribute(f)
+            .map(|s| s.split(|c: char| c.is_whitespace() || c == ',').filter_map(|w| w.parse().ok()).collect())
+            .unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    match g.name() {
+        "LineSet" => {
+            let mut start = 0u32;
+            for c in ints("vertexCount") {
+                let c = c.max(0) as u32;
+                out.extend((1..c).map(|i| [start + i - 1, start + i]));
+                start += c;
+            }
+        }
+        "IndexedLineSet" => {
+            for run in ints("coordIndex").split(|&i| i < 0) {
+                out.extend(run.windows(2).map(|w| [w[0] as u32, w[1] as u32]));
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
 }

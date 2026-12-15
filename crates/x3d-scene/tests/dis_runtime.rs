@@ -265,3 +265,38 @@ fn fire_and_radio_writers() {
     assert_eq!(r.dis.espdus[0].munition.quantity, 2);
     let _ = Quat::IDENTITY;
 }
+
+#[test]
+fn a_mode_change_sends_the_flags_that_change_in_its_own_timestamp() {
+    use x3d_scene::runtime::Value;
+    // A ROUTE gives N its event-graph node.
+    let mut s = scene(
+        "<EspduTransform DEF='N' networkMode='networkWriter' address='127.0.0.1'/><BooleanFilter DEF='F'/>
+         <ROUTE fromNode='N' fromField='isNetworkReader' toNode='F' toField='set_boolean'/>",
+    );
+    // Before any event: only the initial mode's flag is up, and nothing is heard.
+    for (field, want) in
+        [("isNetworkWriter", true), ("isNetworkReader", false), ("isStandAlone", false), ("isActive", false)]
+    {
+        assert_eq!(s.initial_value("N", field), Some(Value::Bool(want)), "{field}");
+    }
+    let flags = |e: &[(String, String, Value)]| {
+        let mut v: Vec<(String, Value)> =
+            e.iter().filter(|x| x.0 == "N" && x.1.starts_with("is")).map(|x| (x.1.clone(), x.2)).collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    };
+    // Loading sends nothing by itself (a host's first frame announces the mode).
+    let first = s.inject("", "", Value::Bool(true), 0.5);
+    assert!(flags(&first).is_empty(), "{first:?}");
+    let reader = s.animation.pool.string("networkReader");
+    let e = s.inject("N", "set_networkMode", reader, 1.0);
+    // isStandAlone was false and stays false: not sent (28.2.3 publishes each flag that changes).
+    assert_eq!(
+        flags(&e),
+        vec![("isNetworkReader".into(), Value::Bool(true)), ("isNetworkWriter".into(), Value::Bool(false))]
+    );
+    // The same mode again changes no flag.
+    let reader = s.animation.pool.string("networkReader");
+    assert!(flags(&s.inject("N", "set_networkMode", reader, 2.0)).is_empty());
+}

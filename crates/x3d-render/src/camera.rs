@@ -100,6 +100,21 @@ impl OrbitCamera {
         cam
     }
 
+    /// A camera at `eye` looking along `orientation` (roll dropped), orbiting `distance` ahead, with the
+    /// lens and scene size of `like`: what a view rig's transition looks like.
+    pub fn posed(eye: Vec3, orientation: glam::Quat, distance: f32, like: &Self) -> Self {
+        let forward = (orientation * Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
+        let back = -forward;
+        let distance = distance.max(1e-3);
+        Self {
+            target: eye + forward * distance,
+            distance,
+            yaw: back.x.atan2(back.z),
+            pitch: back.y.clamp(-1.0, 1.0).asin(),
+            ..*like
+        }
+    }
+
     pub fn eye(&self) -> Vec3 {
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();

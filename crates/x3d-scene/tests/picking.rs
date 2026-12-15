@@ -2,7 +2,7 @@
 
 use glam::Vec3;
 use x3d_scene::picking::PickSensor;
-use x3d_scene::runtime::{AnimNode, Behaviour};
+use x3d_scene::runtime::{AnimNode, Behaviour, Value};
 use x3d_scene::{Scene, parse_str};
 
 fn scene(body: &str) -> Scene {
@@ -44,10 +44,13 @@ fn a_line_finds_the_closest_surface_and_skips_unpickable_groups() {
     s.advance(0.0);
     let p = sensor(&s, "Laser");
     assert!(p.active);
-    // The ghost at x = 0.5 is not pickable; the wall's near face is at x = 1.5.
-    assert_eq!(p.picked.len(), 1);
+    // The ghost at x = 0.5 is not pickable. CLOSEST picks the nearest *object* (38.4.1), the wall,
+    // with both its crossings: the near face at x = 1.5, then the far face at 2.5.
+    assert_eq!(p.picked.len(), 2, "{:?}", p.picked);
     assert!(p.picked[0].abs_diff_eq(Vec3::new(1.5, 0.0, 0.0), 1e-5), "{:?}", p.picked);
+    assert!(p.picked[1].abs_diff_eq(Vec3::new(2.5, 0.0, 0.0), 1e-5), "{:?}", p.picked);
     assert!(p.normals[0].abs_diff_eq(Vec3::NEG_X, 1e-5), "{:?}", p.normals);
+    assert!(p.normals[1].abs_diff_eq(Vec3::X, 1e-5), "{:?}", p.normals);
 }
 
 #[test]
@@ -135,4 +138,33 @@ fn an_unrouted_pick_sensor_is_counted() {
         "{TARGETS}<LinePickSensor><IndexedLineSet coordIndex='0 1'><Coordinate point='0 0 0, 1 0 0'/></IndexedLineSet></LinePickSensor>"
     ));
     assert!(s.report.ignored.keys().any(|k| k.starts_with("LinePickSensor")), "{:?}", s.report.ignored);
+}
+
+#[test]
+fn set_pickable_and_new_points_take_effect_at_the_next_frame() {
+    // 38.2.2: what a frame sets up is reported at the start of the next one.
+    let x3d = "
+        <PickableGroup DEF='PG'><Transform DEF='Box'><Shape><Box size='2 2 2'/></Shape></Transform></PickableGroup>
+        <PointPickSensor DEF='S' intersectionType='BOUNDS' sortOrder='ALL'>
+          <PointSet containerField='pickingGeometry'><Coordinate DEF='Pts' point='0 0 0'/></PointSet>
+          <PickableGroup USE='PG' containerField='pickTarget'/>
+        </PointPickSensor>
+        <WorldInfo><MetadataString name='sync' value='\"PG\" \"Pts\" \"S\"'/></WorldInfo>";
+    let mut s = scene(x3d);
+    let t0 = x3d_scene::runtime::LOAD_TIME;
+    let (_, ev) = s.step_traced(t0, &[], None);
+    assert!(ev.iter().any(|(d, f, v)| d == "S" && f == "isActive" && *v == Value::Bool(true)), "{ev:?}");
+    // Not pickable any more: inactive from the next frame, and pickedPoint cleared.
+    let (_, ev) = s.step_traced(t0 + 0.1, &[("PG".into(), "pickable".into(), Value::Bool(false))], None);
+    assert!(!ev.iter().any(|(d, f, _)| d == "S" && f == "isActive"), "same frame: {ev:?}");
+    let (_, ev) = s.step_traced(t0 + 0.2, &[], None);
+    assert!(ev.iter().any(|(d, f, v)| d == "S" && f == "isActive" && *v == Value::Bool(false)), "{ev:?}");
+    assert!(ev.iter().any(|(d, f, _)| d == "S" && f == "pickedPoint"), "cleared: {ev:?}");
+    // Pickable again, and the point moved out of the box: still nothing.
+    s.animation.pool.lists.clear();
+    let far = s.animation.pool.list(x3d_scene::runtime::List::Vec3(vec![Vec3::new(5.0, 0.0, 0.0)]));
+    let sends = [("PG".into(), "pickable".into(), Value::Bool(true)), ("Pts".into(), "point".into(), far)];
+    s.step_traced(t0 + 0.3, &sends, None);
+    let (_, ev) = s.step_traced(t0 + 0.4, &[], None);
+    assert!(!ev.iter().any(|(d, f, _)| d == "S" && f == "isActive"), "{ev:?}");
 }

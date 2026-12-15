@@ -145,6 +145,38 @@ pub fn camera_for(scene: &Scene, viewpoint: Option<usize>) -> OrbitCamera {
     }
 }
 
+/// A camera on its way to a newly bound Viewpoint: where it started, and where it lands.
+pub type Glide = Option<(OrbitCamera, OrbitCamera)>;
+
+/// After an advance: Viewpoint `bound` (from [`x3d_scene::runtime::Changes::viewpoint`]) moves `camera`.
+/// With the scene's view rig on ([`Scene::drive_viewer`]) the camera follows the rig through the
+/// NavigationInfo transition (23.4.4) and lands on [`camera_for`] that Viewpoint; without it, it jumps
+/// there. A Viewpoint with `jump` FALSE leaves it where it is. True when the camera moved.
+pub fn follow_viewpoint(scene: &Scene, bound: Option<usize>, camera: &mut OrbitCamera, glide: &mut Glide) -> bool {
+    if let Some(vp) = bound.filter(|&vp| scene.viewpoints.get(vp).is_some_and(|v| v.jump)) {
+        let to = camera_for(scene, Some(vp));
+        match scene.view_rig() {
+            Some(_) => *glide = Some((*camera, to)),
+            None => {
+                *camera = to;
+                return true;
+            }
+        }
+    }
+    let Some((from, to)) = *glide else { return false };
+    match scene.view_rig().and_then(|r| r.progress().map(|p| (r, p))) {
+        Some((rig, p)) => {
+            let distance = from.distance + (to.distance - from.distance) * p;
+            *camera = OrbitCamera::posed(rig.position, rig.orientation, distance, &to);
+        }
+        None => {
+            *camera = to;
+            *glide = None;
+        }
+    }
+    true
+}
+
 /// `scene` with its Billboards turned toward the shot's camera (a copy only when it has any).
 fn facing<'s>(scene: &'s Scene, shot: &Shot) -> std::borrow::Cow<'s, Scene> {
     if !scene.follows_viewer() {

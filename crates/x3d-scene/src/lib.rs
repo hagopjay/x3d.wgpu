@@ -44,6 +44,7 @@ pub mod geometry2d;
 #[cfg(feature = "gltf")]
 pub mod gltfmesh;
 pub mod hanim;
+pub mod inline;
 pub mod interp;
 pub mod layering;
 pub mod meshfile;
@@ -76,7 +77,7 @@ pub mod volume;
 
 // 🦀 Re-exports: users write `x3d_scene::Scene`, not `x3d_scene::scene::Scene`.
 pub use error::{Error, Result};
-pub use parse::{LoadOptions, load, load_with, parse_str, parse_str_with};
+pub use parse::{LoadOptions, load, load_with, parse_str, parse_str_in, parse_str_with};
 pub use report::{Report, Stats};
 pub use scene::{
     Aabb, AlphaMode, Anchor, Background, ClipPlane, CubeMap, CubeUpdate, Draw, EmitterShape, Environment, Fog,

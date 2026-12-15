@@ -327,8 +327,12 @@ function __x3d_parse(ty, text) {
 // What a value goes back to the host as.
 function __x3d_flat(ty, v) {
   if (v === null || v === undefined) return null;
+  // Nodes go back as their DEF names (a node without one cannot be named outside the Script).
+  const name = (x) => (x && typeof x.getNodeName === "function" ? x.getNodeName() : null);
+  if (ty === "MFNode") return Array.isArray(v) ? Array.from(v, name).filter((n) => n) : null;
+  if (ty === "SFNode") return name(v) ? [name(v)] : null;
   if (ty.startsWith("MF")) {
-    if (ty === "MFNode" || !Array.isArray(v)) return null;
+    if (!Array.isArray(v)) return null;
     const one = "SF" + ty.slice(2);
     return Array.from(v, (x) => __x3d_flat(one, x));
   }

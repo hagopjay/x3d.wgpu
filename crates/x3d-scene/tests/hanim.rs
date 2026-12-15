@@ -144,3 +144,44 @@ fn the_sample_scene_loads_without_loss() {
     assert!(s.advance(0.3).morphs);
     assert!(s.morphs.iter().zip(&before).all(|(m, b)| m.generation > *b), "both skins move");
 }
+
+/// 26.3.4: a motion played backwards (startFrame 3, endFrame 0), a disabled channel left alone, frameIndex and
+/// elapsedTime sent as frames show, and next / previous stepping towards endFrame and wrapping at the ends.
+#[test]
+fn a_motion_plays_backwards_steps_by_hand_and_sends_its_frames() {
+    let motion = |increment: i32| {
+        format!(
+            "<HAnimHumanoid name='M'><HAnimJoint DEF='Root' name='humanoid_root' containerField='skeleton'>\
+             <HAnimJoint DEF='Hip' name='l_hip'/></HAnimJoint>\
+             <HAnimJoint USE='Root' containerField='joints'/><HAnimJoint USE='Hip' containerField='joints'/>\
+             <HAnimMotion DEF='Mo' containerField='motions' joints='l_hip humanoid_root' \
+             channels='1 Yposition 1 Xposition' channelsEnabled='false true' frameDuration='0.25' \
+             frameIncrement='{increment}' startFrame='3' endFrame='0' loop='true' values='1 10 2 20 3 30 4 40'/>\
+             </HAnimHumanoid><BooleanFilter DEF='F'/>\
+             <ROUTE fromNode='Mo' fromField='frameIndex_changed' toNode='F' toField='set_boolean'/>\
+             <Transform DEF='Sink'/>\
+             <ROUTE fromNode='Root' fromField='translation_changed' toNode='Sink' toField='set_translation'/>\
+             <ROUTE fromNode='Hip' fromField='translation_changed' toNode='Sink' toField='set_translation'/>"
+        )
+    };
+    let sent = |e: &[(String, String, Value)], f: &str| e.iter().find(|x| x.0 == "Mo" && x.1 == f).map(|x| x.2);
+    let mut s = scene(&motion(-1));
+    assert_eq!(s.initial_value("Mo", "frameCount"), Some(Value::Int(4)));
+    // Load: startFrame 3 shows; the hip's disabled Y channel leaves it where it was. (The ROUTEs give the
+    // joints their event-graph nodes, so their state can be read.)
+    let e = s.inject("", "", Value::Bool(true), 0.0);
+    assert_eq!(sent(&e, "frameIndex"), Some(Value::Int(3)));
+    assert_eq!(s.initial_value("Root", "translation"), Some(Value::Vec3(Vec3::new(40.0, 0.0, 0.0))));
+    assert_eq!(s.initial_value("Hip", "translation"), Some(Value::Vec3(Vec3::ZERO)));
+    // A frame later it has stepped back one, and says how long it has run.
+    let e = s.inject("", "", Value::Bool(true), 0.25);
+    assert_eq!(sent(&e, "frameIndex"), Some(Value::Int(2)));
+    assert_eq!(sent(&e, "elapsedTime"), Some(Value::Time(0.25)));
+    // By hand (frameIncrement 0): next goes towards endFrame (down), previous back up, wrapping at the ends.
+    let mut s = scene(&motion(0));
+    s.inject("", "", Value::Bool(true), 0.0);
+    assert_eq!(sent(&s.inject("Mo", "next", Value::Bool(true), 0.1), "frameIndex"), Some(Value::Int(2)));
+    assert_eq!(sent(&s.inject("Mo", "previous", Value::Bool(true), 0.2), "frameIndex"), Some(Value::Int(3)));
+    assert_eq!(sent(&s.inject("Mo", "previous", Value::Bool(true), 0.3), "frameIndex"), Some(Value::Int(0)));
+    assert_eq!(sent(&s.inject("Mo", "next", Value::Bool(false), 0.4), "frameIndex"), None);
+}

@@ -1,0 +1,19 @@
+[package]
+name = "x3d-rc"
+description = "X3DRC 0.1: read, write and watch a running x3d.wgpu scene from another process (JSON-RPC over WebSocket or stdio)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+x3d-scene = { workspace = true, features = ["ecmascript"] }
+glam = { workspace = true }
+roxmltree = { workspace = true }
+serde_json = "1"
+libc = "0.2"
+
+[[bin]]
+name = "x3drc-serve"
+path = "src/main.rs"

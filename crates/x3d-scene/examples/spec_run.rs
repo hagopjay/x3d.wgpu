@@ -15,8 +15,9 @@
 //!
 //! What it does not do (each is reported as a runner error, never as silence):
 //! render-feed and mesh snapshots, pointer/key/viewer actions, navigation, audio, Scripts.
-//! Initial field values are not reported: x3d-scene keeps no general field reflection, so
-//! models that predict an initial value see none (a known gap, not a behaviour difference).
+//! Initial field values come from `Scene::initial_value`, the engine's own state at load. It
+//! answers for behaviours (interpolators, TimeSensor, triggers, sensors), not for every field:
+//! a watched field it cannot read is left out, and the oracle reports that as unread.
 //!
 //! Time: x3d-scene's clock starts at [`LOAD_TIME`] (1e9 s). A scenario's own time base
 //! `t0` is moved onto it by adding `LOAD_TIME - t0` to authored and sent SFTime instants,
@@ -226,8 +227,9 @@ fn input_value(ty: &str, field: &str, text: &str, shift: f64, pool: &mut Pool) -
         "MFInt32" => {
             pool.list(List::Int(words.iter().map(|w| w.parse().map_err(|_| bad())).collect::<Result<_, _>>()?))
         }
-        "MFFloat" | "MFDouble" => pool.list(List::Float(f32s()?)),
-        "MFTime" => pool.list(List::Time(nums()?)),
+        "MFFloat" => pool.list(List::Float(f32s()?)),
+        // MFDouble keeps f64 (MetadataDouble stores it as a time list).
+        "MFDouble" | "MFTime" => pool.list(List::Time(nums()?)),
         "MFVec2f" | "MFVec2d" => {
             pool.list(List::Vec2(groups(f32s()?, 2)?.chunks_exact(2).map(Vec2::from_slice).collect()))
         }
@@ -323,7 +325,12 @@ fn run(types: &Types, scene_path: &str, scenario_path: &str) -> Result<String, S
         }
     }
     let prepared = prepare_scene(types, &xml, &defs, shift);
-    let mut scene = x3d_scene::parse_str(&prepared).map_err(|e| format!("load: {e}"))?;
+    // The scene's folder holds the files it Inlines.
+    let dir = std::path::Path::new(scene_path).parent().unwrap_or(std::path::Path::new("."));
+    let mut scene = x3d_scene::parse_str_in(&prepared, dir, &x3d_scene::LoadOptions::default())
+        .map_err(|e| format!("load: {e}"))?;
+    // The viewer is the scene's own view rig: at the bound Viewpoint, moved by binds (23.4.4).
+    scene.drive_viewer();
 
     // Watched fields by (DEF, field in normal form) → the name the scenario watches.
     let mut watched: HashMap<(String, String), String> = HashMap::new();
@@ -331,11 +338,22 @@ fn run(types: &Types, scene_path: &str, scenario_path: &str) -> Result<String, S
         let (n, f) = w.split_once('.').unwrap();
         watched.insert((n.to_owned(), field_name(f).to_owned()), w.clone());
     }
+    // Initial values: what the engine itself says each watched field holds at load
+    // (`Scene::initial_value`); fields it keeps no state for are left out.
     let mut current: HashMap<String, String> = HashMap::new();
+    let mut initial = Vec::new();
+    for w in &sc.watch {
+        let (n, f) = w.split_once('.').unwrap();
+        if let Some(v) = scene.initial_value(n, f) {
+            let text = value_text(f, v, shift, &scene.animation.pool);
+            initial.push(format!("{}: {}", jstr(w), jstr(&text)));
+            current.insert(w.clone(), text);
+        }
+    }
 
     let mut out = String::from("{\"scriptEngine\": false, \"scripts\": 0, \"physics\": false, ");
     let _ = write!(out, "\"routes\": {{\"bound\": {}, \"rejected\": 0}}, ", scene.animation.routes.len());
-    out.push_str("\"initial\": {}, \"ticks\": [");
+    let _ = write!(out, "\"initial\": {{{}}}, \"ticks\": [", initial.join(", "));
     let mut next = 0;
     for k in 0..sc.ticks {
         let rel = k as f64 / sc.fps;
@@ -360,6 +378,21 @@ fn run(types: &Types, scene_path: &str, scenario_path: &str) -> Result<String, S
             if current.get(name) != Some(&text) {
                 current.insert(name.clone(), text.clone());
                 changes.push(format!("[{}, {}]", jstr(name), jstr(&text)));
+            }
+        }
+        // Fields no event touched may still have changed (a motion moving its joints): what an SAI
+        // getValue reads now, where the engine keeps the state.
+        for w in &sc.watch {
+            if events.iter().any(|e| e.starts_with(&format!("[{}, ", jstr(w)))) {
+                continue;
+            }
+            let (n, f) = w.split_once('.').unwrap();
+            if let Some(v) = scene.initial_value(n, f) {
+                let text = value_text(f, v, shift, &scene.animation.pool);
+                if current.get(w) != Some(&text) {
+                    current.insert(w.clone(), text.clone());
+                    changes.push(format!("[{}, {}]", jstr(w), jstr(&text)));
+                }
             }
         }
         let _ = write!(

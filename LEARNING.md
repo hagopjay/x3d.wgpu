@@ -37,7 +37,7 @@ kinds of signposts:
 
 ## Habits that make this fun
 
-- **Keep the viewer open while you work.** `cargo run --release -- view scenes/01_primitives.x3d --shader crates/x3d-render/src/shaders/scene.wgsl` reloads the scene *and* the shader on every save.
+- **Keep the viewer open while you work.** `cargo run --release --bin x3d-view -- view scenes/01_primitives.x3d --shader crates/x3d-render/src/shaders/scene.wgsl` reloads the scene *and* the shader on every save.
 - **Press 6** (facing view) whenever something looks wrong: red means you're seeing back faces, so the winding is reversed.
 - **Press 2** (normals) to check lighting inputs before blaming the lighting.
 - **`render --sheet`** shows all six views at once. Good for bug reports.
