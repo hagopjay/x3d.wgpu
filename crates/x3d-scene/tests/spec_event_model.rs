@@ -128,12 +128,15 @@ fn pause_and_resume() {
     s.inject("T", "set_resumeTime", Value::Time(T0 + 5.0), 4.5);
     let ev = s.inject("T", "nothing", Value::Bool(true), 6.0);
     assert_eq!(sent(&ev, "T", "isPaused"), [&Value::Bool(false)], "{ev:?}");
-    // Active for 6 s, paused from 2 to 5: 3 s elapsed.
-    assert_eq!(sent(&ev, "T", "elapsedTime"), [&Value::Time(3.0)], "{ev:?}");
-    assert_eq!(sent(&ev, "T", "fraction"), [&Value::Float(0.3)], "{ev:?}");
+    // 8.2.4.4: the clock stops at the tick that sees pauseTime (2.5) and starts again at the one
+    // that sees resumeTime (6): active for 6 s, paused for 3.5, so 2.5 s elapsed.
+    assert_eq!(sent(&ev, "T", "elapsedTime"), [&Value::Time(2.5)], "{ev:?}");
+    assert_eq!(sent(&ev, "T", "fraction"), [&Value::Float(0.25)], "{ev:?}");
+    assert_eq!(sent(&ev, "T", "resumeTime"), [&Value::Time(T0 + 6.0)], "{ev:?}");
 }
 
-/// 8.4.1: a one-shot cycle that stopTime cut short does not send fraction 1 later.
+/// 8.4.1: a one-shot cycle that stopTime cut short ends with the fraction at stopTime (0.5),
+/// not with fraction 1.
 #[test]
 fn a_cycle_cut_short_by_stop_time_does_not_finish() {
     const T0: f64 = x3d_scene::runtime::LOAD_TIME;
@@ -144,8 +147,11 @@ fn a_cycle_cut_short_by_stop_time_does_not_finish() {
     ));
     s.inject("T", "nothing", Value::Bool(true), 1.2);
     let ev = s.inject("T", "nothing", Value::Bool(true), 3.0);
-    assert!(sent(&ev, "T", "fraction").is_empty(), "{ev:?}");
+    assert_eq!(sent(&ev, "T", "fraction"), [&Value::Float(0.5)], "{ev:?}");
+    assert_eq!(sent(&ev, "T", "time"), [&Value::Time(T0 + 1.5)], "{ev:?}");
     assert_eq!(sent(&ev, "T", "isActive"), [&Value::Bool(false)], "{ev:?}");
+    let ev = s.inject("T", "nothing", Value::Bool(true), 4.0);
+    assert!(sent(&ev, "T", "fraction").is_empty(), "{ev:?}");
 }
 
 /// 19.3.1: key and keyValue are inputOutput; a new table takes effect at once.

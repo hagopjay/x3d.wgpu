@@ -5421,7 +5421,7 @@ impl<'a, 'i> Loader<'a, 'i> {
         } else {
             Follower::chaser(kind, f64::from(n.field_or("duration", 1.0f32).unwrap_or(1.0)), zero, zero, now)
         };
-        Some(crate::follow::MfFollower::new(template, &read("initialValue"), &read("initialDestination"), now))
+        Some(crate::follow::MfFollower::new(&template, &read("initialValue"), &read("initialDestination"), now))
     }
 
     fn anim_node(&mut self, def: &str) -> Option<u32> {
@@ -5454,7 +5454,12 @@ impl<'a, 'i> Loader<'a, 'i> {
         };
         let users = self.users.get(&n.id()).cloned().unwrap_or_default();
         let node = if let Some(v) = values(n) {
-            interp(v)
+            match v {
+                KeyValues::Int(_) | KeyValues::Bool(_) => {
+                    AnimNode::Behaviour(Behaviour::Sequencer { key: key.clone(), values: v, at: None })
+                }
+                v => interp(v),
+            }
         } else {
             match n.name() {
                 "TimeSensor" => AnimNode::Behaviour(Behaviour::TimeSensor {

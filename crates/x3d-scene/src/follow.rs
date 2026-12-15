@@ -3,24 +3,28 @@
 //! 🎨 A follower turns jumps into glides. Route a new position into a PositionDamper's
 //! `set_destination` and its `value_changed` slides there; no TimeSensor, no keys.
 //!
-//! - **Dampers** are a chain of `order` first-order filters with time constant `tau`: each frame,
-//!   stage *i* moves toward stage *i − 1* by `1 − e^(−Δt/τ)`, stage 0 being the destination.
-//!   Order 1 is a plain exponential approach; higher orders start more gently. A damper stops
-//!   (`isActive` FALSE, the value set exactly to the destination) once it is within `tolerance`.
-//! - **Chasers** reach the destination in exactly `duration` seconds. Each change of destination
-//!   adds a step that eases in over `duration` with S(x) = ½ − ½·cos(πx); the output is the sum of
-//!   those steps, so a destination that moves again mid-glide is followed smoothly.
+//! - **Dampers** (39.3.2) are a chain of `order` first-order filters with time constant `tau`.
+//!   Each frame filter *i* moves toward the new output of filter *i − 1* by Equation (5),
+//!   o = in + (o_prev − in)·e^(−Δt/τ), filter 0 toward the destination. Before each step the end
+//!   test runs on the previous outputs: when every filter is within `tolerance` of its input the
+//!   output becomes the destination and `isActive` goes FALSE.
+//! - **Chasers** (39.3.1) reach the destination in exactly `duration` seconds. Each change of
+//!   destination adds a transition that eases in over `duration` with R(x) = ½ − ½·cos(πx); the
+//!   output is the destination before them plus every transition, so a destination that moves
+//!   again mid-glide is followed smoothly.
 //!
-//! Colours move through HSV (the short way round the hue circle), like the colour interpolator;
-//! orientations along the shortest arc. `set_value` jumps: the output becomes the value at once,
-//! the destination too, and the transition stops.
+//! The clause's equations are arithmetic on the values: colours move in RGB, orientations along
+//! the shortest arc. The follower runs one step per timestamp (39.2): an input that starts a
+//! transition, and `set_value`, take that timestamp's place; a destination that arrives while a
+//! damper is moving applies from its next step. On the first frame the node reports its initial
+//! state (39.3.3): the value when initialValue = initialDestination, else `isActive` TRUE.
 //!
-//! The four MF followers (CoordinateChaser/Damper, TexCoordChaser2D/Damper2D) follow every point of an
-//! array at once ([`MfFollower`]): one follower per point, the array sent whole ([`crate::runtime::List`]).
+//! The four MF followers (CoordinateChaser/Damper, TexCoordChaser2D/Damper2D) carry arrays: the
+//! same machine over every point, with one end test over all of them (the largest distance).
 
 use glam::{Quat, Vec2, Vec3, Vec4};
 
-use crate::runtime::{Value, lerp_color};
+use crate::runtime::Value;
 
 /// The kind of value a follower carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,12 +71,13 @@ impl Fv {
     fn toward(self, to: Fv, t: f32) -> Fv {
         match (self, to) {
             (Fv::Lin(a), Fv::Lin(b)) => Fv::Lin(a.lerp(b, t)),
-            (Fv::Color(a), Fv::Color(b)) => Fv::Color(lerp_color(a, b, t)),
+            (Fv::Color(a), Fv::Color(b)) => Fv::Color(a.lerp(b, t)),
             (Fv::Rot(a), Fv::Rot(b)) => Fv::Rot(a.slerp(b, t).normalize()),
             _ => to,
         }
     }
 
+    /// The length of the difference (39.3.2), the angle between two orientations.
     fn distance(self, to: Fv) -> f32 {
         match (self, to) {
             (Fv::Lin(a), Fv::Lin(b)) => a.distance(b),
@@ -81,38 +86,29 @@ impl Fv {
             _ => f32::MAX,
         }
     }
+
+    /// The same value (orientations within a micro-radian: one rotation has two quaternions).
+    fn same(self, to: Fv) -> bool {
+        match (self, to) {
+            (Fv::Rot(_), Fv::Rot(_)) => self.distance(to) < 1e-6,
+            _ => self == to,
+        }
+    }
 }
 
-/// A chaser's step: what one change of destination adds, in the value's own space.
+/// A chaser's transition: what one change of destination adds, in the value's own space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Step {
-    /// Scalar/vector difference, or (h, s, v) for colours, hue the short way round.
+    /// Scalar, vector or RGB difference.
     Lin(Vec4),
     /// The rotation from the old destination to the new one.
     Rot(Quat),
 }
 
-fn hsv(c: Vec3) -> Vec4 {
-    crate::runtime::rgb_to_hsv(c).extend(0.0)
-}
-
 fn step_between(from: Fv, to: Fv) -> Step {
     match (from, to) {
         (Fv::Lin(a), Fv::Lin(b)) => Step::Lin(b - a),
-        (Fv::Color(a), Fv::Color(b)) => {
-            let (mut ha, hb) = (hsv(a), hsv(b));
-            // A grey end has no hue: take the other's, as the interpolator does.
-            if ha.y <= 0.0 || ha.z <= 0.0 {
-                ha.x = hb.x;
-            }
-            let mut d = hb - ha;
-            if hb.y > 0.0 && hb.z > 0.0 {
-                d.x -= d.x.round(); // shortest way round the hue circle
-            } else {
-                d.x = 0.0;
-            }
-            Step::Lin(d)
-        }
+        (Fv::Color(a), Fv::Color(b)) => Step::Lin((b - a).extend(0.0)),
         (Fv::Rot(a), Fv::Rot(b)) => {
             let mut d = a.inverse() * b;
             if d.w < 0.0 {
@@ -128,19 +124,28 @@ fn step_between(from: Fv, to: Fv) -> Step {
 fn apply(base: Fv, step: Step, s: f32) -> Fv {
     match (base, step) {
         (Fv::Lin(a), Step::Lin(d)) => Fv::Lin(a + d * s),
-        (Fv::Color(c), Step::Lin(d)) => {
-            let h = hsv(c) + d * s;
-            Fv::Color(crate::runtime::hsv_to_rgb(Vec3::new(h.x, h.y.clamp(0.0, 1.0), h.z.max(0.0))))
-        }
+        (Fv::Color(c), Step::Lin(d)) => Fv::Color(c + d.truncate() * s),
         (Fv::Rot(q), Step::Rot(d)) => Fv::Rot((q * Quat::IDENTITY.slerp(d, s)).normalize()),
         _ => base,
     }
 }
 
-/// The chaser's ease: 0 at the change, 1 after `duration`, smooth at both ends.
+/// The chaser's ease R(x): 0 at the change, 1 after `duration`, smooth at both ends.
 fn ease(x: f64) -> f32 {
     let x = x.clamp(0.0, 1.0);
     (0.5 - 0.5 * (std::f64::consts::PI * x).cos()) as f32
+}
+
+/// The largest distance between two arrays of points (unequal lengths are far apart).
+fn spread(a: &[Fv], b: &[Fv]) -> f32 {
+    if a.len() != b.len() {
+        return f32::MAX;
+    }
+    a.iter().zip(b).map(|(p, q)| p.distance(*q)).fold(0.0, f32::max)
+}
+
+fn same(a: &[Fv], b: &[Fv]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.same(*q))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -149,256 +154,431 @@ pub enum Motion {
         tau: f64,
         order: usize,
         tolerance: f32,
-        /// stages[0] is the destination; the output is stages[order].
-        stages: [Fv; 6],
+        /// Per point, the outputs of filters 1..=order (index 0 unused); the output is the last.
+        stages: Vec<[Fv; 6]>,
+        /// When it last stepped (Δt of Equation 5).
         last: f64,
+        /// A destination received while moving, applied after this timestamp's step.
+        pending: Option<Vec<Fv>>,
     },
     Chaser {
         duration: f64,
-        /// The value with every finished step folded in.
-        base: Fv,
-        /// Steps still easing in: (when, step).
-        steps: Vec<(f64, Step)>,
-        destination: Fv,
+        /// The destination before the transitions still easing in.
+        base: Vec<Fv>,
+        /// Transitions: (when, per point).
+        steps: Vec<(f64, Vec<Step>)>,
     },
 }
 
-/// A follower node's live state.
+/// What one input or frame sends: the value (if any), then `isActive` (if it changes).
+#[derive(Debug, Default)]
+struct Out {
+    value: Option<Vec<Fv>>,
+    active: Option<bool>,
+    echo: Option<(&'static str, Value)>,
+}
+
+/// A follower node's live state (an SF follower has one point).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Follower {
     pub kind: Kind,
     pub motion: Motion,
     pub active: bool,
-    /// The value last sent (so a stopping follower sends its exact end value once).
-    pub value: Fv,
+    /// The value last sent, per point.
+    pub values: Vec<Fv>,
+    pub destination: Vec<Fv>,
+    /// The first frame has not run yet: it reports the initial state.
+    fresh: bool,
+    /// The time of a set_value or a start: no step in that timestamp.
+    hold: f64,
+    /// The time of the last step (a second cascade in one timestamp does not step again).
+    stepped: f64,
+    /// A set_value stopped one transition and started the next: `isActive` TRUE at the next step.
+    restart: bool,
+    /// The `isActive` it last sent (what a set_value stops is what others were told).
+    shown: bool,
 }
 
 impl Follower {
     pub fn damper(kind: Kind, tau: f64, order: i32, tolerance: f32, value: Fv, destination: Fv, now: f64) -> Self {
-        let order = order.clamp(0, 5) as usize;
-        let mut stages = [value; 6];
-        stages[0] = destination;
-        let active = order > 0 && value.distance(destination) > tolerance_or_default(tolerance, kind);
-        let value = if order == 0 { destination } else { value };
-        Self { kind, motion: Motion::Damper { tau, order, tolerance, stages, last: now }, active, value }
+        Self::damper_points(kind, tau, order, tolerance, &[value], &[destination], now)
     }
 
-    pub fn chaser(kind: Kind, duration: f64, value: Fv, destination: Fv, now: f64) -> Self {
-        let step = step_between(value, destination);
-        let moving = value.distance(destination) > 1e-6;
+    pub fn chaser(kind: Kind, duration: f64, value: Fv, destination: Fv, _now: f64) -> Self {
+        Self::chaser_points(kind, duration, &[value], &[destination])
+    }
+
+    fn damper_points(
+        kind: Kind,
+        tau: f64,
+        order: i32,
+        tolerance: f32,
+        value: &[Fv],
+        destination: &[Fv],
+        now: f64,
+    ) -> Self {
+        let order = order.clamp(0, 5) as usize;
+        let stages = value.iter().map(|&v| [v; 6]).collect();
+        let motion = Motion::Damper { tau, order, tolerance, stages, last: now, pending: None };
+        Self::with(kind, motion, value, destination)
+    }
+
+    fn chaser_points(kind: Kind, duration: f64, value: &[Fv], destination: &[Fv]) -> Self {
+        let motion = Motion::Chaser { duration, base: value.to_vec(), steps: Vec::new() };
+        Self::with(kind, motion, value, destination)
+    }
+
+    fn with(kind: Kind, motion: Motion, value: &[Fv], destination: &[Fv]) -> Self {
         Self {
             kind,
-            motion: Motion::Chaser {
-                duration,
-                base: value,
-                steps: if moving { vec![(now, step)] } else { Vec::new() },
-                destination,
-            },
-            active: moving,
-            value,
+            motion,
+            active: false,
+            values: value.to_vec(),
+            destination: destination.to_vec(),
+            fresh: true,
+            hold: f64::NAN,
+            stepped: f64::NAN,
+            restart: false,
+            shown: false,
         }
+    }
+
+    /// The value last sent (an SF follower's one point).
+    pub fn value(&self) -> Fv {
+        self.values.first().copied().unwrap_or(Fv::Lin(Vec4::ZERO))
+    }
+
+    /// A damper with order 0 or tau 0 passes its destination straight through (39.3.2).
+    fn forwards(&self) -> bool {
+        matches!(self.motion, Motion::Damper { tau, order, .. } if order == 0 || tau <= 0.0)
+    }
+
+    /// Put every filter (or the chaser's base) at `x`, with no transition.
+    fn jump(&mut self, x: &[Fv]) {
+        match &mut self.motion {
+            Motion::Damper { stages, pending, .. } => {
+                *stages = x.iter().map(|&v| [v; 6]).collect();
+                *pending = None;
+            }
+            Motion::Chaser { base, steps, .. } => {
+                *base = x.to_vec();
+                steps.clear();
+            }
+        }
+        self.values = x.to_vec();
+    }
+
+    /// Start a transition from where the follower is toward `destination`, at `now`.
+    fn begin(&mut self, now: f64) {
+        let dest = self.destination.clone();
+        match &mut self.motion {
+            Motion::Damper { last, .. } => *last = now,
+            Motion::Chaser { base, steps, .. } => {
+                let from = base.clone();
+                *steps = vec![(now, from.iter().zip(&dest).map(|(&a, &b)| step_between(a, b)).collect())];
+            }
+        }
+        self.active = true;
+    }
+
+    /// The first frame (39.3.3): the value when it is already there, else the start of a transition.
+    fn start(&mut self, now: f64) -> Out {
+        let dest = self.destination.clone();
+        if same(&self.values, &dest) || self.forwards() || self.values.len() != dest.len() {
+            self.jump(&dest);
+            return Out { value: Some(dest), ..Out::default() };
+        }
+        if let Motion::Damper { tolerance, .. } = self.motion {
+            // 39.3.2 (reading): the end test runs at initialization too.
+            if tolerance >= 0.0 && spread(&self.values, &dest) <= tolerance {
+                self.jump(&dest);
+                return Out { value: Some(dest), ..Out::default() };
+            }
+        }
+        self.begin(now);
+        Out { active: Some(true), ..Out::default() }
+    }
+
+    fn receive_points(&mut self, field: &str, x: &[Fv], now: f64) -> Out {
+        match field {
+            // 39.3.3: set_value stops any transition and sends the value; a value away from the
+            // destination starts a transition back to it (its isActive TRUE waits for the next
+            // step when this one sends FALSE: one event per field per timestamp).
+            "value" => {
+                if self.destination.len() != x.len() {
+                    self.destination.resize(x.len(), x.last().copied().unwrap_or(Fv::Lin(Vec4::ZERO)));
+                }
+                self.jump(x);
+                if self.forwards() {
+                    self.destination = x.to_vec();
+                    return Out { value: Some(x.to_vec()), ..Out::default() };
+                }
+                let moves = !same(x, &self.destination);
+                let was = self.shown;
+                self.active = false;
+                self.hold = now;
+                let mut out = Out { value: Some(x.to_vec()), ..Out::default() };
+                if moves {
+                    self.begin(now);
+                }
+                if was {
+                    out.active = Some(false);
+                    self.restart = moves;
+                } else {
+                    self.restart = false;
+                    if moves {
+                        out.active = Some(true);
+                    }
+                }
+                out
+            }
+            "destination" => {
+                if self.forwards() || x.len() != self.values.len() {
+                    // Order 0, tau 0, or a different number of points: arrive at once.
+                    self.destination = x.to_vec();
+                    self.jump(x);
+                    let was = std::mem::replace(&mut self.active, false);
+                    return Out { value: Some(x.to_vec()), active: was.then_some(false), ..Out::default() };
+                }
+                match &mut self.motion {
+                    Motion::Damper { pending, .. } => {
+                        if self.active {
+                            // 39.2: the output follows events received at earlier times.
+                            if self.stepped == now {
+                                self.destination = x.to_vec();
+                            } else {
+                                *pending = Some(x.to_vec());
+                            }
+                            return Out::default();
+                        }
+                        if same(&self.values, x) {
+                            self.destination = x.to_vec();
+                            return Out::default();
+                        }
+                        self.destination = x.to_vec();
+                        self.begin(now);
+                        self.hold = now;
+                        Out { active: Some(true), ..Out::default() }
+                    }
+                    Motion::Chaser { duration, base, steps } => {
+                        if same(&self.destination, x) {
+                            return Out::default();
+                        }
+                        // Fold the transitions that are complete into the base, then add this one.
+                        let d = duration.max(1e-9);
+                        steps.retain(|(t, s)| {
+                            let done = now - t >= d;
+                            if done {
+                                for (b, st) in base.iter_mut().zip(s) {
+                                    *b = apply(*b, *st, 1.0);
+                                }
+                            }
+                            !done
+                        });
+                        steps.push((now, self.destination.iter().zip(x).map(|(&a, &b)| step_between(a, b)).collect()));
+                        self.destination = x.to_vec();
+                        if self.active {
+                            return Out::default();
+                        }
+                        self.active = true;
+                        self.hold = now;
+                        Out { active: Some(true), ..Out::default() }
+                    }
+                }
+            }
+            _ => Out::default(),
+        }
+    }
+
+    /// Fields that are not values: tau and tolerance (inputOutput, 39.3.2) take effect at once.
+    fn receive_param(&mut self, field: &str, v: Value) -> Out {
+        let num = match v {
+            Value::Time(t) => Some(t),
+            Value::Float(f) => Some(f64::from(f)),
+            _ => None,
+        };
+        let Some(n) = num else { return Out::default() };
+        match (&mut self.motion, field) {
+            (Motion::Damper { tau, .. }, "tau") => {
+                *tau = n.max(0.0);
+                Out { echo: Some(("tau", v)), ..Out::default() }
+            }
+            (Motion::Damper { tolerance, .. }, "tolerance") => {
+                *tolerance = n as f32;
+                Out { echo: Some(("tolerance", v)), ..Out::default() }
+            }
+            _ => Out::default(),
+        }
+    }
+
+    /// One frame at `now`.
+    fn tick_points(&mut self, now: f64) -> Out {
+        if self.fresh {
+            self.fresh = false;
+            self.stepped = now;
+            return self.start(now);
+        }
+        if !self.active || self.hold == now || self.stepped == now {
+            return Out::default();
+        }
+        self.stepped = now;
+        let restart = std::mem::take(&mut self.restart);
+        let dest = self.destination.clone();
+        let mut out = Out::default();
+        match &mut self.motion {
+            Motion::Damper { tau, order, tolerance, stages, last, pending } => {
+                let dt = (now - *last).max(0.0);
+                *last = now;
+                let tol = if *tolerance < 0.0 { 1e-3 } else { *tolerance };
+                let n = *order;
+                // 39.3.2: the end test, on the outputs before this step.
+                let done = stages
+                    .iter()
+                    .zip(&dest)
+                    .all(|(s, &d)| (1..=n).all(|i| s[i].distance(if i == 1 { d } else { s[i - 1] }) <= tol));
+                if done {
+                    *stages = dest.iter().map(|&v| [v; 6]).collect();
+                    self.values = dest.clone();
+                    out.value = Some(dest);
+                    match pending.take() {
+                        // Ends and restarts in one timestamp: still moving, isActive unchanged.
+                        Some(p) => self.destination = p,
+                        None => {
+                            self.active = false;
+                            out.active = (!restart).then_some(false);
+                        }
+                    }
+                    return out;
+                }
+                let keep = (-dt / *tau).exp() as f32;
+                for (s, &d) in stages.iter_mut().zip(&dest) {
+                    for i in 1..=n {
+                        let target = if i == 1 { d } else { s[i - 1] };
+                        s[i] = target.toward(s[i], keep);
+                    }
+                }
+                self.values = stages.iter().map(|s| s[n]).collect();
+                if let Some(p) = pending.take() {
+                    self.destination = p;
+                }
+            }
+            Motion::Chaser { duration, base, steps } => {
+                let d = duration.max(1e-9);
+                // 39.3.1: duration after the last change every transition is complete.
+                if steps.iter().all(|(t, _)| now - t >= d) {
+                    *base = dest.clone();
+                    steps.clear();
+                    self.values = dest.clone();
+                    self.active = false;
+                    out.value = Some(dest);
+                    out.active = (!restart).then_some(false);
+                    return out;
+                }
+                let mut v = base.clone();
+                for (t, s) in steps.iter() {
+                    let r = ease((now - t) / d);
+                    for (o, st) in v.iter_mut().zip(s) {
+                        *o = apply(*o, *st, r);
+                    }
+                }
+                self.values = v;
+            }
+        }
+        out.value = Some(self.values.clone());
+        if restart {
+            out.active = Some(true);
+        }
+        out
     }
 
     /// An event arrives; returns the events it sends at once.
     pub fn receive(&mut self, field: &str, v: Value, now: f64) -> Vec<(&'static str, Value)> {
-        let Some(x) = Fv::from_value(self.kind, v) else { return Vec::new() };
-        let kind = self.kind;
-        match field {
-            "destination" => {
-                let was = self.active;
-                match &mut self.motion {
-                    Motion::Damper { stages, last, order, tolerance, .. } => {
-                        stages[0] = x;
-                        if !was {
-                            *last = now;
-                        }
-                        let tol = tolerance_or_default(*tolerance, kind);
-                        self.active = *order > 0 && stages[1..=*order].iter().any(|s| s.distance(x) > tol);
-                        if *order == 0 {
-                            self.value = x;
-                            return vec![("value", x.to_value(kind))];
-                        }
-                    }
-                    Motion::Chaser { base, steps, destination, duration } => {
-                        if *duration <= 0.0 {
-                            (*base, *destination) = (x, x);
-                            steps.clear();
-                            self.value = x;
-                            return vec![("value", x.to_value(kind))];
-                        }
-                        // A destination routed in every frame (from an interpolator, say) only
-                        // starts a new step when it changes.
-                        if destination.distance(x) <= 1e-7 {
-                            return Vec::new();
-                        }
-                        steps.push((now, step_between(*destination, x)));
-                        *destination = x;
-                        self.active = true;
-                    }
-                }
-                if self.active && !was { vec![("isActive", Value::Bool(true))] } else { Vec::new() }
-            }
-            "value" => {
-                match &mut self.motion {
-                    Motion::Damper { stages, .. } => *stages = [x; 6],
-                    Motion::Chaser { base, steps, destination, .. } => {
-                        (*base, *destination) = (x, x);
-                        steps.clear();
-                    }
-                }
-                self.value = x;
-                let mut out = vec![("value", x.to_value(kind))];
-                if std::mem::replace(&mut self.active, false) {
-                    out.push(("isActive", Value::Bool(false)));
-                }
-                out
-            }
-            _ => Vec::new(),
-        }
+        let out = match Fv::from_value(self.kind, v) {
+            Some(x) if matches!(field, "value" | "destination") => self.receive_points(field, &[x], now),
+            _ => self.receive_param(field, v),
+        };
+        let out = self.note(out);
+        self.events(&out)
     }
 
-    /// One frame at `now`: the events an active follower sends.
+    /// One frame at `now`: the events it sends.
     pub fn tick(&mut self, now: f64) -> Vec<(&'static str, Value)> {
-        if !self.active {
-            return Vec::new();
+        let out = self.tick_points(now);
+        let out = self.note(out);
+        self.events(&out)
+    }
+
+    fn note(&mut self, out: Out) -> Out {
+        if let Some(a) = out.active {
+            self.shown = a;
         }
-        let kind = self.kind;
-        let (value, done) = match &mut self.motion {
-            Motion::Damper { tau, order, tolerance, stages, last } => {
-                let dt = (now - *last).max(0.0);
-                *last = now;
-                let keep = if *tau <= 0.0 { 0.0 } else { (-dt / *tau).exp() as f32 };
-                for i in 1..=*order {
-                    stages[i] = stages[i - 1].toward(stages[i], keep);
-                }
-                let tol = tolerance_or_default(*tolerance, kind);
-                let dest = stages[0];
-                let done = stages[1..=*order].iter().all(|s| s.distance(dest) <= tol);
-                if done {
-                    *stages = [dest; 6];
-                }
-                (stages[*order], done)
-            }
-            Motion::Chaser { duration, base, steps, destination } => {
-                // Fold the steps that have finished easing in into the base.
-                let d = duration.max(1e-9);
-                steps.retain(|&(t, step)| {
-                    let finished = now - t >= d;
-                    if finished {
-                        *base = apply(*base, step, 1.0);
-                    }
-                    !finished
-                });
-                let mut out = *base;
-                for &(t, step) in steps.iter() {
-                    out = apply(out, step, ease((now - t) / d));
-                }
-                let done = steps.is_empty();
-                if done {
-                    *base = *destination; // exact, whatever rounding the steps gathered
-                    out = *destination;
-                }
-                (out, done)
-            }
-        };
-        self.value = value;
-        let mut events = vec![("value", value.to_value(kind))];
-        if done {
-            self.active = false;
-            events.push(("isActive", Value::Bool(false)));
+        out
+    }
+
+    fn events(&self, out: &Out) -> Vec<(&'static str, Value)> {
+        let mut events = Vec::new();
+        if let Some(e) = out.echo {
+            events.push(e);
+        }
+        if let Some(v) = out.value.as_ref().and_then(|v| v.first()) {
+            events.push(("value", v.to_value(self.kind)));
+        }
+        if let Some(a) = out.active {
+            events.push(("isActive", Value::Bool(a)));
         }
         events
     }
 }
 
-/// An MF follower: one [`Follower`] per point. A destination with a different number of points starts
-/// the new points where they are going.
+/// An MF follower: the same machine over every point of an array.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MfFollower {
-    /// How a new point starts (value and destination are replaced at once).
-    pub template: Follower,
-    pub points: Vec<Follower>,
-    pub active: bool,
+    pub follower: Follower,
 }
 
+/// What an MF follower sends: the array, `isActive`, and a tau or tolerance it took.
+pub type MfOut = (Option<Vec<Fv>>, Option<bool>, Option<(&'static str, Value)>);
+
 impl MfFollower {
-    pub fn new(template: Follower, value: &[Fv], destination: &[Fv], now: f64) -> Self {
-        let mut points: Vec<Follower> = value.iter().map(|&v| template.jumped(v, now)).collect();
-        for (i, &d) in destination.iter().enumerate() {
-            match points.get_mut(i) {
-                Some(p) => {
-                    p.receive("destination", d.to_value(template.kind), now);
-                }
-                None => points.push(template.jumped(d, now)),
+    /// `template` gives the kind and the damper or chaser settings.
+    pub fn new(template: &Follower, value: &[Fv], destination: &[Fv], now: f64) -> Self {
+        let follower = match template.motion {
+            Motion::Damper { tau, order, tolerance, .. } => {
+                Follower::damper_points(template.kind, tau, order as i32, tolerance, value, destination, now)
             }
-        }
-        points.truncate(destination.len().max(value.len()));
-        let active = points.iter().any(|p| p.active);
-        Self { template, points, active }
+            Motion::Chaser { duration, .. } => Follower::chaser_points(template.kind, duration, value, destination),
+        };
+        Self { follower }
     }
 
     pub fn kind(&self) -> Kind {
-        self.template.kind
+        self.follower.kind
     }
 
-    /// An array arrives on `field`; returns (the array to send now, the new `isActive` if it changed).
-    pub fn receive(&mut self, field: &str, items: &[Fv], now: f64) -> (Option<Vec<Fv>>, Option<bool>) {
-        let kind = self.kind();
-        let mut send = false;
-        match field {
-            "destination" => {
-                self.points.truncate(items.len());
-                for (i, &x) in items.iter().enumerate() {
-                    match self.points.get_mut(i) {
-                        Some(p) => {
-                            send |= p.receive("destination", x.to_value(kind), now).iter().any(|e| e.0 == "value");
-                        }
-                        None => {
-                            self.points.push(self.template.jumped(x, now));
-                            send = true;
-                        }
-                    }
-                }
-            }
-            "value" => {
-                self.points = items.iter().map(|&x| self.template.jumped(x, now)).collect();
-                send = true;
-            }
-            _ => return (None, None),
-        }
-        let active = self.points.iter().any(|p| p.active);
-        let changed = (active != self.active).then_some(active);
-        self.active = active;
-        (send.then(|| self.values()), changed)
+    /// An array (or a tau or tolerance) arrives on `field`.
+    pub fn receive(&mut self, field: &str, items: &[Fv], v: Value, now: f64) -> MfOut {
+        let out = if matches!(field, "value" | "destination") {
+            self.follower.receive_points(field, items, now)
+        } else {
+            self.follower.receive_param(field, v)
+        };
+        let out = self.follower.note(out);
+        (out.value, out.active, out.echo)
     }
 
-    /// One frame: (the array, if any point moved; `isActive` FALSE when the last point arrived).
-    pub fn tick(&mut self, now: f64) -> (Option<Vec<Fv>>, Option<bool>) {
-        if !self.active {
-            return (None, None);
-        }
-        for p in &mut self.points {
-            p.tick(now);
-        }
-        let active = self.points.iter().any(|p| p.active);
-        self.active = active;
-        (Some(self.values()), (!active).then_some(false))
+    /// One frame.
+    pub fn tick(&mut self, now: f64) -> MfOut {
+        let out = self.follower.tick_points(now);
+        let out = self.follower.note(out);
+        (out.value, out.active, out.echo)
     }
 
     pub fn values(&self) -> Vec<Fv> {
-        self.points.iter().map(|p| p.value).collect()
+        self.follower.values.clone()
     }
-}
 
-impl Follower {
-    /// A copy of this follower standing still at `x`.
-    fn jumped(&self, x: Fv, now: f64) -> Follower {
-        let mut f = self.clone();
-        f.receive("value", x.to_value(self.kind), now);
-        if let Motion::Damper { last, .. } = &mut f.motion {
-            *last = now;
-        }
-        f
+    pub fn active(&self) -> bool {
+        self.follower.active
     }
 }
 
@@ -411,11 +591,6 @@ pub fn mf_kind_of(name: &str) -> Option<(Kind, bool)> {
         "TexCoordDamper2D" => (Kind::Vec2, true),
         _ => return None,
     })
-}
-
-/// X3D's `tolerance = -1` means "the browser picks": a thousandth, in the value's units (radians for rotations).
-fn tolerance_or_default(t: f32, _kind: Kind) -> f32 {
-    if t < 0.0 { 1e-3 } else { t }
 }
 
 /// The follower node names, with what they carry, and whether they are dampers.
@@ -457,6 +632,10 @@ pub const FOLLOWERS: &[&str] = &[
 mod tests {
     use super::*;
 
+    fn s(x: f32) -> Fv {
+        Fv::Lin(Vec4::new(x, 0.0, 0.0, 0.0))
+    }
+
     fn scalar(v: Value) -> f32 {
         match v {
             Value::Float(f) => f,
@@ -468,16 +647,27 @@ mod tests {
         events.iter().find(|(f, _)| *f == "value").map(|(_, v)| *v)
     }
 
+    const FPS: f64 = 60.0;
+
+    #[test]
+    fn the_first_frame_reports_the_initial_state() {
+        // 39.3.3: equal initial values send the value once; different ones start a transition.
+        let mut still = Follower::damper(Kind::Scalar, 0.5, 1, 0.01, s(2.0), s(2.0), 0.0);
+        assert_eq!(still.tick(0.0), [("value", Value::Float(2.0))]);
+        assert!(still.tick(1.0 / FPS).is_empty());
+        let mut moving = Follower::chaser(Kind::Scalar, 1.0, s(0.0), s(1.0), 0.0);
+        assert_eq!(moving.tick(0.0), [("isActive", Value::Bool(true))]);
+        assert!(moving.active);
+    }
+
     #[test]
     fn a_first_order_damper_is_an_exponential() {
-        let s = |x| Fv::Lin(Vec4::new(x, 0.0, 0.0, 0.0));
-        let mut d = Follower::damper(Kind::Scalar, 0.5, 1, -1.0, s(0.0), s(0.0), 0.0);
-        d.receive("destination", Value::Float(10.0), 0.0);
-        let mut t = 0.0;
+        let mut d = Follower::damper(Kind::Scalar, 0.5, 1, 1e-4, s(0.0), s(0.0), 0.0);
+        d.tick(0.0);
+        assert_eq!(d.receive("destination", Value::Float(10.0), 0.0), [("isActive", Value::Bool(true))]);
         let mut last = 0.0;
-        for _ in 0..30 {
-            t += 1.0 / 60.0;
-            last = scalar(value_of(&d.tick(t)).unwrap());
+        for k in 1..=30 {
+            last = scalar(value_of(&d.tick(f64::from(k) / FPS)).unwrap());
         }
         let expect = 10.0 * (1.0 - (-0.5f64 / 0.5).exp()) as f32;
         assert!((last - expect).abs() < 1e-3, "{last} vs {expect}");
@@ -485,11 +675,10 @@ mod tests {
 
     #[test]
     fn a_damper_stops_exactly_on_its_destination() {
-        let s = |x| Fv::Lin(Vec4::new(x, 0.0, 0.0, 0.0));
-        let mut d = Follower::damper(Kind::Scalar, 0.1, 3, -1.0, s(0.0), s(1.0), 0.0);
-        let mut events = Vec::new();
+        let mut d = Follower::damper(Kind::Scalar, 0.1, 3, 1e-3, s(0.0), s(1.0), 0.0);
+        let mut events = d.tick(0.0);
         for k in 1..600 {
-            events = d.tick(f64::from(k) / 60.0);
+            events = d.tick(f64::from(k) / FPS);
             if !d.active {
                 break;
             }
@@ -501,8 +690,8 @@ mod tests {
 
     #[test]
     fn a_chaser_arrives_in_its_duration_with_a_smooth_start() {
-        let s = |x| Fv::Lin(Vec4::new(x, 0.0, 0.0, 0.0));
         let mut c = Follower::chaser(Kind::Scalar, 2.0, s(0.0), s(0.0), 0.0);
+        c.tick(0.0);
         c.receive("destination", Value::Float(4.0), 0.0);
         let early = scalar(value_of(&c.tick(0.1)).unwrap());
         let mid = scalar(value_of(&c.tick(1.0)).unwrap());
@@ -515,11 +704,11 @@ mod tests {
 
     #[test]
     fn a_chaser_retargeted_mid_glide_ends_on_the_new_destination() {
-        let s = |x| Fv::Lin(Vec4::new(x, 0.0, 0.0, 0.0));
         let mut c = Follower::chaser(Kind::Scalar, 1.0, s(0.0), s(0.0), 0.0);
+        c.tick(0.0);
         c.receive("destination", Value::Float(1.0), 0.0);
         let a = scalar(value_of(&c.tick(0.5)).unwrap());
-        c.receive("destination", Value::Float(-1.0), 0.5);
+        c.receive("destination", Value::Float(-1.0), 0.55);
         let b = scalar(value_of(&c.tick(0.55)).unwrap());
         assert!((b - a).abs() < 0.1, "no jump when retargeted: {a} → {b}");
         let mut last = Vec::new();
@@ -528,7 +717,7 @@ mod tests {
             t += 0.05;
             last = c.tick(t);
         }
-        assert!(t <= 1.55, "done one duration after the last change");
+        assert!(t <= 1.6, "done one duration after the last change");
         assert_eq!(value_of(&last), Some(Value::Float(-1.0)));
     }
 
@@ -537,27 +726,43 @@ mod tests {
         let a = Quat::from_rotation_y(0.1);
         let b = Quat::from_rotation_y(-0.1);
         let mut c = Follower::chaser(Kind::Rotation, 1.0, Fv::Rot(a), Fv::Rot(a), 0.0);
+        c.tick(0.0);
         c.receive("destination", Value::Rotation(-b), 0.0); // same rotation, other hemisphere
         let Some(Value::Rotation(mid)) = value_of(&c.tick(0.5)) else { panic!() };
         assert!(mid.angle_between(Quat::IDENTITY) < 0.01, "passes through identity, not the long arc");
     }
 
     #[test]
-    fn colour_damper_goes_through_hsv() {
-        let mut d = Follower::damper(Kind::Color, 0.2, 1, -1.0, Fv::Color(Vec3::X), Fv::Color(Vec3::X), 0.0);
+    fn colour_damper_moves_in_rgb() {
+        // 39.3.2's equations act on the values: half way from red to blue is (½, 0, ½).
+        let mut d = Follower::damper(Kind::Color, 0.2, 1, 1e-4, Fv::Color(Vec3::X), Fv::Color(Vec3::X), 0.0);
+        d.tick(0.0);
         d.receive("destination", Value::Vec3(Vec3::Z), 0.0);
         let Some(Value::Vec3(c)) = value_of(&d.tick(0.2 * std::f64::consts::LN_2)) else { panic!() };
-        // Half way from red to blue in HSV is magenta, not RGB's dark purple.
-        assert!(c.x > 0.9 && c.z > 0.9 && c.y < 0.05, "{c}");
+        assert!((c - Vec3::new(0.5, 0.0, 0.5)).length() < 1e-4, "{c}");
     }
 
     #[test]
-    fn set_value_jumps_and_stops() {
-        let s = |x| Fv::Lin(Vec4::new(x, 0.0, 0.0, 0.0));
+    fn set_value_jumps_and_goes_back_to_the_destination() {
+        // 39.3.3: set_value stops the transition (isActive FALSE) and, away from the destination,
+        // starts a new one back to it, whose isActive TRUE goes out at the next step.
         let mut c = Follower::chaser(Kind::Scalar, 1.0, s(0.0), s(5.0), 0.0);
+        c.tick(0.0);
         assert!(c.active);
         let out = c.receive("value", Value::Float(2.0), 0.3);
-        assert_eq!(value_of(&out), Some(Value::Float(2.0)));
-        assert!(!c.active && c.tick(0.4).is_empty());
+        assert_eq!(out, [("value", Value::Float(2.0)), ("isActive", Value::Bool(false))]);
+        let next = c.tick(0.4);
+        assert!(next.contains(&("isActive", Value::Bool(true))), "{next:?}");
+        // A value at the destination stops it for good.
+        let out = c.receive("value", Value::Float(5.0), 0.5);
+        assert!(out.contains(&("isActive", Value::Bool(false))));
+        assert!(c.tick(0.6).is_empty());
+    }
+
+    #[test]
+    fn tau_and_tolerance_take_effect_at_once() {
+        let mut d = Follower::damper(Kind::Scalar, 0.5, 1, 0.01, s(0.0), s(0.0), 0.0);
+        assert_eq!(d.receive("tau", Value::Time(0.25), 0.0), [("tau", Value::Time(0.25))]);
+        assert!(matches!(d.motion, Motion::Damper { tau, .. } if tau == 0.25));
     }
 }

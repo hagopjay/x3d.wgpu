@@ -119,14 +119,14 @@ fn a_boolean_trigger_turns_a_touch_time_into_true() {
 
 #[test]
 fn press_and_release_are_separate_timestamps() {
-    // isActive goes TRUE then FALSE; a BooleanFilter passes only the FALSE
-    // (release) to an IntegerTrigger, which sets the Switch.
+    // isActive goes TRUE then FALSE; a BooleanFilter's inputNegate turns the release into
+    // the TRUE an IntegerTrigger honours (30.4.6: FALSE is not), which sets the Switch.
     let mut s = scene(
         "<Switch DEF='Sw' whichChoice='0'><Shape><Box/></Shape><Shape><Sphere/></Shape></Switch>
          <Transform DEF='Pad'><TouchSensor DEF='Touch'/><Shape><Box/></Shape></Transform>
          <BooleanFilter DEF='F'/><IntegerTrigger DEF='IT' integerKey='1'/>
          <ROUTE fromNode='Touch' fromField='isActive' toNode='F' toField='set_boolean'/>
-         <ROUTE fromNode='F' fromField='inputFalse' toNode='IT' toField='set_boolean'/>
+         <ROUTE fromNode='F' fromField='inputNegate' toNode='IT' toField='set_boolean'/>
          <ROUTE fromNode='IT' fromField='triggerValue' toNode='Sw' toField='whichChoice'/>",
     );
     let probe = [Probe::SwitchChild { def: "Sw".into(), child: 1, child_visible: true }];
