@@ -17,6 +17,7 @@
 //! [`camera`] → [`headless`] → `viewer`.
 
 pub mod abtest;
+pub mod aov;
 pub mod bench;
 pub mod budget;
 pub mod camera;

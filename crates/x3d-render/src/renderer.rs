@@ -70,9 +70,21 @@ pub enum DebugView {
     /// thing there, as 24-bit RGB; 0 = nothing. Splats count where at least half opaque. Needs MSAA 1
     /// and no post-processing (see `perception.rs`).
     ObjectId,
+    /// AOV: planar depth (metres along the view axis, not along the ray) as 24-bit fixed point of
+    /// `depth / far` in RGB; 0 = nothing. Same rules as `ObjectId` (MSAA 1, no post); see `aov.rs`.
+    DepthMetric,
+    /// AOV: the world-space shading normal, octahedral, 12 + 12 bits in RGB. Covered pixels are the
+    /// ones `DepthMetric` marks; under 0.07 degrees; see `aov.rs`.
+    NormalPacked,
 }
 
 impl DebugView {
+    /// Views whose pixels are data, not a picture: cleared to 0, no sky, glow, rendered textures,
+    /// OIT or post, so every covered pixel holds exactly what its front-most opaque surface wrote.
+    pub fn is_data(self) -> bool {
+        matches!(self, Self::ObjectId | Self::DepthMetric | Self::NormalPacked)
+    }
+
     pub const ALL: [Self; 7] =
         [Self::Lit, Self::Normals, Self::Depth, Self::BaseColor, Self::LightingOnly, Self::Facing, Self::Uv];
 
@@ -1643,7 +1655,7 @@ impl Renderer {
         // Weighted-blended OIT: the built-in transparent draws go to the accumulation pass instead.
         let oit_on = settings.oit
             && self.budget.hdr
-            && settings.view != DebugView::ObjectId
+            && !settings.view.is_data()
             && ordered.iter().any(|(d, k)| d.transparent && k.program.is_none());
         if settings.oit && !self.budget.hdr && !std::mem::replace(&mut self.warned_oit, true) {
             log::warn!("order-independent transparency needs float render targets: sorted blending instead");
@@ -1730,12 +1742,9 @@ impl Renderer {
         // while `self` is borrowed mutably for the cube faces.
         let targets = self.targets.take().expect("ensure_targets ran");
         // The ObjectId view clears to 0, "nothing there", whatever the Background says.
-        let clear = if settings.view == DebugView::ObjectId {
-            wgpu::Color::TRANSPARENT
-        } else {
-            clear_color(&self.background, srgb_out)
-        };
-        let sky_on = settings.view != DebugView::ObjectId && self.sky.is_some();
+        let clear =
+            if settings.view.is_data() { wgpu::Color::TRANSPARENT } else { clear_color(&self.background, srgb_out) };
+        let sky_on = !settings.view.is_data() && self.sky.is_some();
         if let Some(sky) = self.sky.as_mut().filter(|_| sky_on) {
             let format = if hdr { HDR_FORMAT } else { self.color_format };
             sky.prepare(
@@ -1778,10 +1787,10 @@ impl Renderer {
             stats.shadow_passes = plan.passes.len() as u32;
         }
         // Rendered textures, then live reflections (which may show them): the scene pass samples both.
-        if !self.rendered.is_empty() && settings.view != DebugView::ObjectId {
+        if !self.rendered.is_empty() && !settings.view.is_data() {
             self.render_rendered(&mut encoder, &frame, settings, &mut stats);
         }
-        if !self.generated.is_empty() && settings.view != DebugView::ObjectId {
+        if !self.generated.is_empty() && !settings.view.is_data() {
             self.render_generated(&mut encoder, &frame, settings, &mut stats);
         }
         if let Some(c) = &mut self.clusters {
@@ -1939,7 +1948,7 @@ impl Renderer {
                     &|d| !indirect_draw(d, meshes, fi),
                     &mut stats,
                 );
-                if let Some(p) = self.points.as_ref().filter(|_| settings.view != DebugView::ObjectId) {
+                if let Some(p) = self.points.as_ref().filter(|_| !settings.view.is_data()) {
                     stats.draw_calls += p.draw(&mut pass);
                 }
                 self.record_draws(
@@ -1954,13 +1963,13 @@ impl Renderer {
                 // Opaque draws, the point clouds (opaque too), then the transparent draws.
                 let (opaque, rest) = ordered.split_at(n_opaque);
                 self.record_draws(&mut pass, &self.frame_bind_group, opaque, indirect, &|_| false, &mut stats);
-                if let Some(p) = self.points.as_ref().filter(|_| settings.view != DebugView::ObjectId) {
+                if let Some(p) = self.points.as_ref().filter(|_| !settings.view.is_data()) {
                     stats.draw_calls += p.draw(&mut pass);
                 }
                 self.record_draws(&mut pass, &self.frame_bind_group, rest, indirect, &|_| false, &mut stats);
             }
             // Glow (particles, additive splats) is not a thing anyone sees as an object: left out of ObjectId.
-            let ids = settings.view == DebugView::ObjectId;
+            let ids = settings.view.is_data();
             if let Some(p) = self.particles.as_ref().filter(|_| !ids) {
                 stats.draw_calls += p.draw(&mut pass);
             }
@@ -1970,7 +1979,10 @@ impl Renderer {
             if let Some(s) = self.splats.as_ref().filter(|_| !ids) {
                 stats.draw_calls += s.draw(&mut pass);
             }
-            if let Some(g) = &self.gauss {
+            // Splats are labelled in ObjectId but have no single depth or normal: left out of the other AOVs.
+            if let Some(g) =
+                self.gauss.as_ref().filter(|_| !settings.view.is_data() || settings.view == DebugView::ObjectId)
+            {
                 stats.draw_calls += g.draw(&mut pass);
             }
             drop(pass);

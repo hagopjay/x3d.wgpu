@@ -104,6 +104,22 @@ enum Command {
         #[command(flatten)]
         common: Common,
     },
+    /// Vision-dataset AOVs from one camera: rgb.png, instance.png, depth.pfm (planar metres),
+    /// normal.pfm (world space), camera.json (K, OpenCV and OpenGL extrinsics), labels.json, manifest.json.
+    Aov {
+        file: PathBuf,
+        /// Folder to write the AOVs to.
+        #[arg(long, short)]
+        out: PathBuf,
+        /// Which <Viewpoint> (0-based). Default: the first, or frame the scene.
+        #[arg(long)]
+        viewpoint: Option<usize>,
+        /// Seconds after loading: TimeSensors and ROUTEs run up to this moment.
+        #[arg(long, default_value_t = 0.0)]
+        time: f64,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Render N frames off-screen and print per-pass GPU times (timestamp
     /// queries), CPU time, culling counts and pipeline-cache effect.
     Bench {
@@ -565,6 +581,25 @@ fn main() -> Result<()> {
                 shot.settings.cull
             );
             print!("{}", x3d_render::bench::bench(&gpu, &scene, &shot, frames));
+            Ok(())
+        }
+        Command::Aov { file, out, viewpoint, time, common } => {
+            let mut scene = x3d_scene::load_with(&file, &common.load_options())
+                .with_context(|| format!("loading {}", file.display()))?;
+            scene.advance(0.0);
+            if let Some(i) = viewpoint {
+                check_viewpoint(&scene, i)?;
+                scene.bind_viewpoint(i);
+                scene.advance(0.0);
+            }
+            scene.advance_to(time);
+            let gpu = Gpu::headless_with(common.backend, common.profile)?;
+            let mut r = x3d_render::Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+            r.set_scene(&scene);
+            let cam = x3d_render::headless::camera_for(&scene, viewpoint);
+            let aovs = x3d_render::aov::render(&gpu, &mut r, &scene, &cam, (common.size.0, common.size.1))?;
+            let manifest = x3d_render::aov::write(&out, &aovs, &scene, &file.display().to_string())?;
+            println!("{}", serde_json::to_string_pretty(&manifest)?);
             Ok(())
         }
         Command::Perceive { file, viewpoint, eye, target, fov, time, json, common } => {
