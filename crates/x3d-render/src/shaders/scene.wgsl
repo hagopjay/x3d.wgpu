@@ -895,6 +895,22 @@ const VIEW_LIGHTING_ONLY: u32 = 4u;
 const VIEW_FACING: u32 = 5u;
 const VIEW_UV: u32 = 6u;
 const VIEW_OBJECT_ID: u32 = 7u;
+const VIEW_DEPTH_METRIC: u32 = 8u;
+const VIEW_NORMAL_PACKED: u32 = 9u;
+
+// AOVs: a 24-bit value as opaque RGB bytes (untouched by blending at alpha 1, by sRGB or by post).
+fn rgb24(q: u32) -> vec4f {
+    return vec4f(f32(q & 255u), f32((q >> 8u) & 255u), f32((q >> 16u) & 255u), 255.0) / 255.0;
+}
+
+// Octahedral unit-vector encoding to [0, 1]^2 (Cigolle et al. 2014).
+fn oct_encode(n: vec3f) -> vec2f {
+    var p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    if n.z < 0.0 {
+        p = (vec2f(1.0) - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0));
+    }
+    return p * 0.5 + 0.5;
+}
 
 @fragment
 fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
@@ -1158,6 +1174,18 @@ fn shade(in: VsOut, front: bool) -> vec4f {
             if alpha < 0.5 { discard; }
             let id = u32(draw.line.y);
             return vec4f(f32(id & 255u), f32((id >> 8u) & 255u), f32((id >> 16u) & 255u), 255.0) / 255.0;
+        }
+        case VIEW_DEPTH_METRIC: {
+            // Planar view depth, the same value the depth test used, as depth / far in 24-bit fixed point.
+            if alpha < 0.5 { discard; }
+            let t = clamp(in.view_depth / frame.near_far.y, 0.0, 1.0);
+            return rgb24(max(u32(round(t * 16777215.0)), 1u));
+        }
+        case VIEW_NORMAL_PACKED: {
+            if alpha < 0.5 { discard; }
+            let e = oct_encode(normalize(n));
+            let q = vec2u(round(clamp(e, vec2f(0.0), vec2f(1.0)) * 4095.0));
+            return rgb24(q.x | (q.y << 12u));
         }
         default: {}
     }
