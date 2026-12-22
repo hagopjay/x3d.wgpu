@@ -209,6 +209,9 @@ fn split_stage(src: &str, vertex: bool) -> Result<Stage, GlslError> {
             ("uniform", _) => stage.uniforms.extend(list),
             ("in" | "attribute", true) | ("in" | "varying", false) => stage.inputs.extend(list),
             ("out" | "varying", true) | ("out", false) => stage.outputs.extend(list),
+            ("attribute", false) => {
+                return Err(GlslError::Unsupported("`attribute` in a fragment shader".into()));
+            }
             _ => unreachable!("storage keywords are matched above"),
         }
     }
@@ -345,6 +348,15 @@ void main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Found by the `glsl` fuzz target: this reached an `unreachable!`.
+    #[test]
+    fn an_attribute_in_a_fragment_shader_is_an_error() {
+        let fs = "attribute vec4 p;\nvoid main() {}";
+        assert!(matches!(translate("void main() {}", fs, false), Err(GlslError::Unsupported(_))));
+        let fs = "flat attribute float k;\nvoid main() {}";
+        assert!(matches!(translate("void main() {}", fs, false), Err(GlslError::Unsupported(_))));
+    }
 
     const VS: &str = "#version 300 es
 precision highp float;
