@@ -24,8 +24,8 @@ fn a_3d_texture_on_a_box_fills_its_bounding_box() {
     let m = &s.draws[0].material;
     let v = m.textures.volume.as_ref().expect("the 3D texture is on the material");
     assert_eq!(v.0.size, [2, 2, 2]);
-    // It replaces a classic Material's diffuse colour, as a 2D texture does.
-    assert_eq!(m.diffuse, Vec3::ONE);
+    // The material's diffuse colour multiplies it, as it does a 2D texture.
+    assert_eq!(m.diffuse, Vec3::X);
     // (0, 0, 0) at the minimum corner, (1, 1, 1) at the maximum, one axis each.
     for (v, tc) in s.draws[0].mesh.vertices.iter().zip(texcoords(&s, 0)) {
         let p = Vec3::from(v.position);

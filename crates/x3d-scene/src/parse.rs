@@ -3351,8 +3351,8 @@ impl<'a, 'i> Loader<'a, 'i> {
         }
         out.alpha_cutoff = app.field_or("alphaCutoff", 0.5f32)?.clamp(0.0, 1.0);
 
-        // Appearance.texture: X3D's original texture slot. It *replaces* a
-        // classic Material's diffuse colour, and tints an unlit one.
+        // Appearance.texture: X3D's original texture slot, the diffuse (or emissive) texture of a material
+        // that has none. Its colour is multiplied by the material's (19775-1 V4 17.2.2.3, 17.2.2.5).
         for c in elements(app) {
             let field = c.attribute("containerField").unwrap_or("texture");
             if is_texture(c.name())
@@ -3372,13 +3372,6 @@ impl<'a, 'i> Loader<'a, 'i> {
                     out.textures.multi = multi;
                 } else {
                     out.textures.base = self.texture(c)?;
-                }
-                // A MultiTexture's first stage reads the material's diffuse colour (Arg2), so it stays.
-                let replaces = out.textures.base.is_some()
-                    || out.textures.volume.is_some()
-                    || out.textures.reflection.is_some() && !out.textures.reflect_add;
-                if replaces && m.is_some_and(|m| m.has_tag_name("Material")) {
-                    out.diffuse = Vec3::ONE;
                 }
             }
         }
