@@ -146,6 +146,35 @@ pub fn parse_str_in(xml: &str, dir: &Path, opts: &LoadOptions) -> Result<Scene> 
     parse_inner(xml, opts, Some(dir), &mut InlineState::default())
 }
 
+/// One GLB mesh file as a scene: a Shape per material, with its images, whose InlineGeometry reads the
+/// handed-over bytes. This is how an `<Inline>` naming a `.glb` (a mesh file, not an X3D file) loads on every
+/// host: the desktop hands over the file next to the scene, the browser build whatever the page fetched
+/// first. `name` must be distinct per file: images are cached by it.
+#[cfg(feature = "gltf")]
+fn glb_child_scene(name: &str, bytes: &[u8], opts: &LoadOptions, state: &mut InlineState) -> Result<Scene> {
+    let shapes = crate::gltfmesh::shapes(name, bytes).map_err(|message| Error::Invalid {
+        node: name.to_owned(),
+        line: 1,
+        message,
+    })?;
+    crate::spz::provide(name, bytes.to_vec());
+    for (image, bytes) in shapes.images {
+        crate::spz::provide(&image, bytes);
+    }
+    parse_inner(&format!("<X3D version='4.0'><Scene>{}</Scene></X3D>", shapes.xml), opts, None, state)
+}
+
+#[cfg(not(feature = "gltf"))]
+fn glb_child_scene(name: &str, _: &[u8], _: &LoadOptions, _: &mut InlineState) -> Result<Scene> {
+    let message = "this build has no glTF reader (the `gltf` feature)".to_owned();
+    Err(Error::Invalid { node: name.to_owned(), line: 1, message })
+}
+
+/// [`glb_child_scene`] with default options and a fresh cache, for a runtime Inline reload (`crate::inline`).
+pub(crate) fn glb_scene(name: &str, bytes: &[u8]) -> Result<Scene> {
+    glb_child_scene(name, bytes, &LoadOptions::default(), &mut InlineState::default())
+}
+
 fn parse_inner(xml: &str, opts: &LoadOptions, dir: Option<&Path>, state: &mut InlineState) -> Result<Scene> {
     let head = xml.trim_start();
     if head.starts_with("#X3D") || head.starts_with("#VRML") {
@@ -1923,6 +1952,13 @@ impl<'a, 'i> Loader<'a, 'i> {
         let mut tried = Vec::new();
         for url in &urls {
             let shown = if url.starts_with("data:") { "a data: url" } else { url.as_str() };
+            // `file.glb#part=N`: only the triangles of material N (how an Inlined GLB names its Shapes).
+            #[cfg(feature = "gltf")]
+            let (url, part) = match url.rsplit_once("#part=") {
+                Some((u, "none")) => (u, Some(None)),
+                Some((u, n)) => n.parse().map_or((url.as_str(), None), |n| (u, Some(Some(n)))),
+                None => (url.as_str(), None),
+            };
             let bytes = if let Some(b) = data_url_bytes(url) {
                 b
             } else if url.contains("://") {
@@ -1943,7 +1979,14 @@ impl<'a, 'i> Loader<'a, 'i> {
                 tried.push(format!("{shown} (not STL, PLY, OBJ or GLB)"));
                 continue;
             };
-            match read(&bytes, format) {
+            #[cfg(feature = "gltf")]
+            let polys = match part {
+                Some(_) if format == Format::Glb => crate::gltfmesh::read_part(&bytes, part),
+                _ => read(&bytes, format),
+            };
+            #[cfg(not(feature = "gltf"))]
+            let polys = read(&bytes, format);
+            match polys {
                 Ok(mut polys) => {
                     if !g.field_or("smooth", true)? {
                         polys.crease_angle = 0.0;
@@ -4437,6 +4480,7 @@ impl<'a, 'i> Loader<'a, 'i> {
         }
         urls.iter().any(|u| {
             u.starts_with("data:")
+                || crate::spz::provided(u).is_some()
                 || self.dir.is_some_and(|d| !u.contains("://") && d.join(u.split('#').next().unwrap_or(u)).is_file())
         })
     }
@@ -4668,7 +4712,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             return Ok(());
         }
         self.scene.inlines[slot].state = crate::inline::LoadState::Failed;
-        if self.dir.is_none() {
+        if self.dir.is_none() && !urls.iter().any(|u| crate::spz::provided(u).is_some()) {
             self.scene.report.unsupported("Inline (no folder: the scene was parsed from a string)");
             return Ok(());
         }
@@ -4689,12 +4733,25 @@ impl<'a, 'i> Loader<'a, 'i> {
         let Some(dir) = self.dir else {
             return self.load_provided_child(n, urls);
         };
-        let found = urls.iter().filter(|u| !u.contains("://")).map(|u| dir.join(u)).find(|p| p.is_file());
-        let Some(path) = found else {
+        let found = urls.iter().filter(|u| !u.contains("://")).find_map(|u| {
+            let p = dir.join(u);
+            p.is_file().then(|| (u.clone(), p))
+        });
+        let Some((found_url, path)) = found else {
             self.scene.report.warn(format!("{}: no file among {urls:?}", n.label()));
             return Ok(None);
         };
         let path = path.canonicalize().unwrap_or(path);
+        // A binary glTF mesh file inlines as its triangles (see `glb_child`).
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) {
+            return match std::fs::read(&path) {
+                Ok(bytes) => self.glb_child(&found_url, &bytes, &path),
+                Err(e) => {
+                    self.scene.report.warn(format!("{}: {e}", path.display()));
+                    Ok(None)
+                }
+            };
+        }
         let name = path.file_name().map_or_else(|| path.display().to_string(), |f| f.to_string_lossy().into_owned());
         if self.inline.stack.contains(&path) {
             self.scene.report.warn(format!("{name}: Inline cycle; not loaded again"));
@@ -4732,6 +4789,11 @@ impl<'a, 'i> Loader<'a, 'i> {
             self.scene.report.unsupported(&format!("{} url (no folder: the scene was parsed from a string)", n.name()));
             return Ok(None);
         };
+        // A handed-over GLB mesh file inlines as its triangles, as one next to the scene does.
+        let named = url.split('#').next().unwrap_or(url);
+        if bytes.starts_with(b"glTF") || named.to_ascii_lowercase().ends_with(".glb") {
+            return self.glb_child(url, &bytes, &PathBuf::from(url));
+        }
         let key = PathBuf::from(url);
         if let Some(scene) = self.inline.cache.get(&key) {
             return Ok(Some((Arc::clone(scene), url.clone())));
@@ -4752,6 +4814,33 @@ impl<'a, 'i> Loader<'a, 'i> {
                 let scene = Arc::new(scene);
                 self.inline.cache.insert(key, Arc::clone(&scene));
                 Ok(Some((scene, url.clone())))
+            }
+            Err(e) if !self.opts.strict => {
+                self.scene.report.warn(format!("{url}: {e}"));
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// A `.glb` mesh file as a child scene (cached under `key`, like a text child): its triangles under the
+    /// Inline's placement, with its materials, embedded images and vertex colours.
+    fn glb_child(&mut self, url: &str, bytes: &[u8], key: &Path) -> Result<Option<(Arc<Scene>, String)>> {
+        if let Some(scene) = self.inline.cache.get(key) {
+            return Ok(Some((Arc::clone(scene), url.to_owned())));
+        }
+        if self.inline.stack.iter().any(|p| p.as_os_str() == key.as_os_str()) {
+            self.scene.report.warn(format!("{url}: Inline cycle; not loaded again"));
+            return Ok(None);
+        }
+        self.inline.stack.push(key.to_path_buf());
+        let loaded = glb_child_scene(&key.to_string_lossy(), bytes, self.opts, self.inline);
+        self.inline.stack.pop();
+        match loaded {
+            Ok(scene) => {
+                let scene = Arc::new(scene);
+                self.inline.cache.insert(key.to_path_buf(), Arc::clone(&scene));
+                Ok(Some((scene, url.to_owned())))
             }
             Err(e) if !self.opts.strict => {
                 self.scene.report.warn(format!("{url}: {e}"));

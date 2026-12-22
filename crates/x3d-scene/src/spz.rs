@@ -44,7 +44,21 @@ thread_local! {
 /// Make `bytes` loadable as `GaussianSplats url='"name"'` where there is no folder to read from
 /// (the browser build: the page fetches the file and hands it over before parsing the X3D).
 pub fn provide(name: &str, bytes: Vec<u8>) {
-    VIRTUAL.with(|v| v.borrow_mut().insert(name.to_owned(), std::sync::Arc::new(bytes)));
+    // Also answer to the `./` form (and its absence): pages hand files over as `assets/x.glb`
+    // while scenes name them `./assets/x.glb`, or the other way round.
+    let mut keys = vec![name.to_owned()];
+    if let Some(s) = name.strip_prefix("./") {
+        keys.push(s.to_owned());
+    } else if !name.starts_with('/') && !name.starts_with("data:") {
+        keys.push(format!("./{name}"));
+    }
+    let bytes = std::sync::Arc::new(bytes);
+    VIRTUAL.with(|v| {
+        let mut v = v.borrow_mut();
+        for k in keys {
+            v.insert(k, std::sync::Arc::clone(&bytes));
+        }
+    });
 }
 
 /// A file given to [`provide`], if any.
