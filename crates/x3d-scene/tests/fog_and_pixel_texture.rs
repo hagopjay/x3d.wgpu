@@ -51,3 +51,22 @@ fn a_pixel_texture_with_one_component_is_grey_and_a_short_image_warns() {
     .unwrap();
     assert!(short.draws[0].material.textures.base.is_none());
 }
+
+#[test]
+fn a_material_colour_multiplies_the_appearance_texture() {
+    // 19775-1 V4 17.2.2.3 (mixTexture is colour × sample) and 17.2.2.5; X_ITE, three.js and x3d-cpp agree.
+    for (material, want) in [
+        ("<Material/>", [0.8, 0.8, 0.8]),
+        ("<Material diffuseColor='1 0.5 0.25'/>", [1.0, 0.5, 0.25]),
+        ("<UnlitMaterial emissiveColor='1 0.5 0.25'/>", [1.0, 0.5, 0.25]),
+    ] {
+        let s = parse_str(&x3d(&format!(
+            "<Shape><Appearance>{material}<PixelTexture image='1 1 3 0xff8040'/></Appearance><Box/></Shape>"
+        )))
+        .unwrap();
+        let m = &s.draws[0].material;
+        let got = if material.starts_with("<Unlit") { m.emissive } else { m.diffuse };
+        assert!(m.textures.base.is_some());
+        assert_eq!(got.to_array(), want, "{material}");
+    }
+}
