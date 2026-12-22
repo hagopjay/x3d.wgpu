@@ -710,6 +710,19 @@ impl Viewer {
         }
     }
 
+    /// Put the camera at the Viewpoint `DEF`ed `name` (a page's viewpoint buttons). False when the scene
+    /// has no Viewpoint by that name.
+    pub fn goto_viewpoint(&mut self, name: &str) -> bool {
+        match self.scene.viewpoint_named(name) {
+            Some(i) => {
+                self.camera = camera_for(&self.scene, Some(i));
+                self.scene.bind_viewpoint(i);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// A key went down (`down`) or up; `key` is the browser's `KeyboardEvent.key`. KeySensors and StringSensors
     /// answer in the next frame. Returns true when the scene listens to the keyboard (the page should then not
     /// use the key itself).

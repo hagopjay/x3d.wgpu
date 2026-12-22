@@ -1,7 +1,7 @@
 //! Binary glTF 2.0 (`.glb`) as mesh data for InlineGeometry: the geometry of every triangle primitive in the
 //! default scene, with node transforms applied, merged into one [`Polygons`].
 //!
-//! Kept: POSITION, NORMAL and TEXCOORD_0 (float, or normalized unsigned byte/short texcoords), indices
+//! Kept: POSITION, NORMAL, COLOR_0 and TEXCOORD_0 (float, or normalized unsigned byte/short), indices
 //! (u8/u16/u32, or none), `byteStride`, node `matrix` or translation/rotation/scale. glTF is Y-up, right-handed,
 //! metres, like X3D, so positions are used as they are; texture `v` is flipped (`t = 1 - v`) because glTF's image
 //! origin is top-left and X3D's is bottom-left. A mirroring node transform flips the winding back.
@@ -13,7 +13,7 @@
 //! Every accessor is checked against its buffer view and the BIN chunk before it is read, and the merged corner
 //! count against [`crate::meshfile::MAX_CORNERS`], so a header cannot ask for more than the file holds.
 
-use glam::{Mat3, Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use serde_json::Value;
 
 use crate::geometry::{Binding, Polygons};
@@ -175,9 +175,15 @@ fn local_matrix(node: &Value) -> Mat4 {
     Mat4::from_scale_rotation_translation(s, r, t)
 }
 
-/// Read a GLB's triangle geometry into one [`Polygons`] (per-corner normals and texture coordinates when every
-/// primitive has them).
+/// Read a GLB's triangle geometry into one [`Polygons`] (per-corner normals, colours and texture coordinates
+/// when every primitive has them).
 pub fn read(glb: &[u8]) -> Result<Polygons, String> {
+    read_part(glb, None)
+}
+
+/// [`read`], or with `Some(material)` only the primitives that use that material (`Some(None)`: those with
+/// none). This is how each material of a GLB gets a Shape of its own (see [`shapes`]).
+pub fn read_part(glb: &[u8], only: Option<Option<usize>>) -> Result<Polygons, String> {
     let (gltf, bin) = chunks(glb)?;
     for ext in gltf["extensionsRequired"].as_array().into_iter().flatten() {
         let e = ext.as_str().unwrap_or("?");
@@ -192,6 +198,7 @@ pub fn read(glb: &[u8]) -> Result<Polygons, String> {
     };
     let (mut points, mut faces) = (Vec::<Vec3>::new(), Vec::<Vec<u32>>::new());
     let (mut normals, mut texcoords) = (Vec::<Vec<Vec3>>::new(), Vec::<Vec<Vec3>>::new());
+    let (mut colors, mut all_c) = (Vec::<Vec<Vec4>>::new(), true);
     let (mut all_n, mut all_t) = (true, true);
     let mut stack: Vec<(usize, Mat4, usize)> = roots.into_iter().map(|n| (n, Mat4::IDENTITY, 0)).collect();
     while let Some((ni, parent, depth)) = stack.pop() {
@@ -213,15 +220,27 @@ pub fn read(glb: &[u8]) -> Result<Polygons, String> {
             if prim["mode"].as_u64().unwrap_or(4) != 4 {
                 continue; // points, lines and strips are not InlineGeometry triangles
             }
+            if only.is_some_and(|m| m != idx(prim, "material")) {
+                continue;
+            }
             let attrs = &prim["attributes"];
             let pos_i = idx(attrs, "POSITION").ok_or("primitive without POSITION")?;
             let pos = read_floats(&gltf, bin, pos_i, 3)?;
             let nv = pos.len() / 3;
             let nor = idx(attrs, "NORMAL").map(|a| read_floats(&gltf, bin, a, 3)).transpose()?;
             let uv = idx(attrs, "TEXCOORD_0").map(|a| read_floats(&gltf, bin, a, 2)).transpose()?;
+            // COLOR_0: VEC3 or VEC4 vertex colours, which the Shape's material multiplies.
+            let (col, col_w) = match idx(attrs, "COLOR_0") {
+                Some(a) => {
+                    let w =
+                        if gltf["accessors"].get(a).and_then(|x| x["type"].as_str()) == Some("VEC4") { 4 } else { 3 };
+                    (Some(read_floats(&gltf, bin, a, w)?), w)
+                }
+                None => (None, 3),
+            };
             // glTF: every attribute of a primitive has the same count. One that is shorter would be read past
             // its end by the vertex indices below.
-            for (name, values, width) in [("NORMAL", &nor, 3), ("TEXCOORD_0", &uv, 2)] {
+            for (name, values, width) in [("NORMAL", &nor, 3), ("COLOR_0", &col, col_w), ("TEXCOORD_0", &uv, 2)] {
                 if let Some(v) = values {
                     if v.len() != nv * width {
                         return Err(format!("{name} has {} elements for {nv} vertices", v.len() / width));
@@ -238,6 +257,7 @@ pub fn read(glb: &[u8]) -> Result<Polygons, String> {
             let base = points.len() as u32;
             points.extend(pos.chunks_exact(3).map(|p| world.transform_point3(Vec3::new(p[0], p[1], p[2]))));
             all_n &= nor.is_some();
+            all_c &= col.is_some();
             all_t &= uv.is_some();
             for tri in ind.chunks_exact(3) {
                 let t = if flip { [tri[0], tri[2], tri[1]] } else { [tri[0], tri[1], tri[2]] };
@@ -256,6 +276,16 @@ pub fn read(glb: &[u8]) -> Result<Polygons, String> {
                         t.iter().map(|&i| Vec3::new(u[i as usize * 2], 1.0 - u[i as usize * 2 + 1], 0.0)).collect(),
                     );
                 }
+                if let Some(c) = &col {
+                    colors.push(
+                        t.iter()
+                            .map(|&i| {
+                                let at = i as usize * col_w;
+                                Vec4::new(c[at], c[at + 1], c[at + 2], if col_w == 4 { c[at + 3] } else { 1.0 })
+                            })
+                            .collect(),
+                    );
+                }
             }
         }
     }
@@ -265,12 +295,145 @@ pub fn read(glb: &[u8]) -> Result<Polygons, String> {
     Ok(Polygons {
         points,
         faces,
-        colors: Binding::None,
+        colors: if all_c { Binding::PerCorner(colors) } else { Binding::None },
         normals: if all_n { Binding::PerCorner(normals) } else { Binding::None },
         texcoords: if all_t { Binding::PerCorner(texcoords) } else { Binding::None },
         ccw: true,
         crease_angle: std::f32::consts::PI,
     })
+}
+
+/// More materials than this and the file loads as one untextured Shape: each material re-reads the geometry.
+const MAX_PARTS: usize = 256;
+
+/// A GLB as X3D Shapes, one per material, so that an `Inline`d model keeps its colours and images.
+#[derive(Debug)]
+pub struct Shapes {
+    /// The Shapes, as XML for a `<Scene>`.
+    pub xml: String,
+    /// The embedded images the XML names, to be handed over under these names before it is parsed.
+    pub images: Vec<(String, Vec<u8>)>,
+}
+
+/// Text for one string of an XML attribute in single quotes that holds an `MFString`.
+fn quoted(s: &str) -> String {
+    let s = s.replace('\\', "\\\\").replace('"', "\\\"");
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('\'', "&apos;")
+}
+
+/// `name` is what the GLB's bytes are handed over as; the Shapes' geometry and images are named after it.
+pub fn shapes(name: &str, glb: &[u8]) -> Result<Shapes, String> {
+    let (gltf, bin) = chunks(glb)?;
+    let mut used: Vec<Option<usize>> = Vec::new();
+    for node in gltf["nodes"].as_array().into_iter().flatten() {
+        let Some(mesh) = idx(node, "mesh").and_then(|m| gltf["meshes"].get(m)) else { continue };
+        for prim in mesh["primitives"].as_array().into_iter().flatten() {
+            let m = idx(prim, "material");
+            if prim["mode"].as_u64().unwrap_or(4) == 4 && !used.contains(&m) && used.len() <= MAX_PARTS {
+                used.push(m);
+            }
+        }
+    }
+    let mut out = Shapes { xml: String::new(), images: Vec::new() };
+    let geometry = |part: &str| format!("<InlineGeometry url='\"{}{part}\"'/>", quoted(name));
+    if used.is_empty() || used.len() > MAX_PARTS {
+        out.xml = format!("<Shape><Appearance>{DEFAULT_MATERIAL}</Appearance>{}</Shape>", geometry(""));
+        return Ok(out);
+    }
+    // Images may share or overlap BIN ranges; bound what a small file can make us copy.
+    let mut budget = bin.len().saturating_mul(2);
+    for m in used {
+        let part = match m {
+            Some(i) => format!("#part={i}"),
+            None => "#part=none".to_owned(),
+        };
+        let look = match m.and_then(|i| gltf["materials"].get(i)) {
+            Some(mat) => appearance(&gltf, bin, mat, name, &mut out.images, &mut budget),
+            None => format!("<Appearance>{DEFAULT_MATERIAL}</Appearance>"),
+        };
+        out.xml.push_str(&format!("<Shape>{look}{}</Shape>", geometry(&part)));
+    }
+    Ok(out)
+}
+
+const DEFAULT_MATERIAL: &str = "<Material diffuseColor='0.8 0.8 0.82'/>";
+
+/// A glTF material as an X3D 4 `Appearance` with a `PhysicalMaterial` (glTF's own model).
+fn appearance(
+    gltf: &Value,
+    bin: &[u8],
+    mat: &Value,
+    name: &str,
+    images: &mut Vec<(String, Vec<u8>)>,
+    budget: &mut usize,
+) -> String {
+    let unit = |v: f32, or: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { or };
+    let factor = |v: &Value, or: f32| v.as_f64().map_or(or, |f| unit(f as f32, or));
+    let pbr = &mat["pbrMetallicRoughness"];
+    let base = floats(&pbr["baseColorFactor"]).filter(|v| v.len() == 4).unwrap_or_else(|| vec![1.0; 4]);
+    let glow = floats(&mat["emissiveFactor"]).filter(|v| v.len() == 3).unwrap_or_else(|| vec![0.0; 3]);
+    let mode = match mat["alphaMode"].as_str() {
+        Some("MASK") => "MASK",
+        Some("BLEND") => "BLEND",
+        _ => "OPAQUE",
+    };
+    let transparency = if mode == "OPAQUE" { 0.0 } else { 1.0 - unit(base[3], 1.0) };
+    let mut textures = String::new();
+    for (field, info) in [
+        ("baseTexture", &pbr["baseColorTexture"]),
+        ("metallicRoughnessTexture", &pbr["metallicRoughnessTexture"]),
+        ("normalTexture", &mat["normalTexture"]),
+        ("occlusionTexture", &mat["occlusionTexture"]),
+        ("emissiveTexture", &mat["emissiveTexture"]),
+    ] {
+        // Only the first texture coordinate set is read.
+        if idx(info, "texCoord").unwrap_or(0) != 0 {
+            continue;
+        }
+        let Some(texture) = idx(info, "index").and_then(|i| gltf["textures"].get(i)) else { continue };
+        let Some(image) = idx(texture, "source") else { continue };
+        let url = format!("{name}#image={image}");
+        if !images.iter().any(|(n, _)| *n == url) {
+            let Some(bytes) = image_bytes(gltf, bin, image).filter(|b| b.len() <= *budget) else { continue };
+            *budget -= bytes.len();
+            images.push((url.clone(), bytes.to_vec()));
+        }
+        // 33071 is CLAMP_TO_EDGE; a mirrored repeat is drawn as a plain one.
+        let sampler = idx(texture, "sampler").and_then(|i| gltf["samplers"].get(i));
+        let repeats = |wrap: &str| sampler.and_then(|s| s[wrap].as_u64()) != Some(33071);
+        textures.push_str(&format!(
+            "<ImageTexture containerField='{field}' url='\"{}\"' repeatS='{}' repeatT='{}'/>",
+            quoted(&url),
+            repeats("wrapS"),
+            repeats("wrapT"),
+        ));
+    }
+    format!(
+        "<Appearance alphaMode='{mode}' alphaCutoff='{}'><PhysicalMaterial baseColor='{} {} {}' transparency='{transparency}' \
+         metallic='{}' roughness='{}' emissiveColor='{} {} {}' normalScale='{}' occlusionStrength='{}'>{textures}\
+         </PhysicalMaterial></Appearance>",
+        factor(&mat["alphaCutoff"], 0.5),
+        unit(base[0], 1.0),
+        unit(base[1], 1.0),
+        unit(base[2], 1.0),
+        factor(&pbr["metallicFactor"], 1.0),
+        factor(&pbr["roughnessFactor"], 1.0),
+        unit(glow[0], 0.0),
+        unit(glow[1], 0.0),
+        unit(glow[2], 0.0),
+        factor(&mat["normalTexture"]["scale"], 1.0),
+        factor(&mat["occlusionTexture"]["strength"], 1.0),
+    )
+}
+
+/// The bytes of an image kept in the BIN chunk (images given as a `uri` are not read).
+fn image_bytes<'a>(gltf: &Value, bin: &'a [u8], image: usize) -> Option<&'a [u8]> {
+    let view = gltf["bufferViews"].get(idx(gltf["images"].get(image)?, "bufferView")?)?;
+    if idx(view, "buffer").unwrap_or(0) != 0 {
+        return None;
+    }
+    let start = idx(view, "byteOffset").unwrap_or(0);
+    bin.get(start..start.checked_add(idx(view, "byteLength")?)?)
 }
 
 #[cfg(test)]
@@ -343,6 +506,68 @@ mod tests {
         assert_eq!(t[0][2], Vec3::new(1., 1., 0.));
         let Binding::PerCorner(n) = &p.normals else { panic!("normals") };
         assert_eq!(n[1][1], Vec3::Y);
+        p.validate().unwrap();
+    }
+
+    #[test]
+    fn each_material_is_a_shape_with_its_images() {
+        let (mut json, bin) = {
+            let g = quad(&serde_json::json!({"mesh": 0}));
+            let (j, b) = chunks(&g).unwrap();
+            (j, b.to_vec())
+        };
+        let first = json["meshes"][0]["primitives"][0].clone();
+        let mut second = first.clone();
+        second["material"] = serde_json::json!(1);
+        let mut textured = first;
+        textured["material"] = serde_json::json!(0);
+        json["meshes"][0]["primitives"] = serde_json::json!([textured, second]);
+        json["materials"] = serde_json::json!([
+            {"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}},
+            {"pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 1]}}]);
+        json["textures"] = serde_json::json!([{"source": 0}]);
+        json["images"] = serde_json::json!([{"bufferView": 3, "mimeType": "image/png"}]);
+        let g = glb(&json, &bin);
+        let s = shapes("a'b.glb", &g).unwrap();
+        assert_eq!(s.xml.matches("<Shape>").count(), 2);
+        assert!(s.xml.contains("a&apos;b.glb#part=0") && s.xml.contains("baseColor='1 0 0'"), "{}", s.xml);
+        assert_eq!(s.images, vec![("a'b.glb#image=0".to_owned(), bin[128..140].to_vec())]);
+        assert_eq!(read_part(&g, Some(Some(1))).unwrap().faces.len(), 2);
+        assert_eq!(read(&g).unwrap().faces.len(), 4);
+
+        // An image view outside the BIN chunk is left out, not read.
+        json["images"][0]["bufferView"] = serde_json::json!(0);
+        json["bufferViews"][0]["byteLength"] = serde_json::json!(u64::MAX);
+        assert!(shapes("x", &glb(&json, &bin)).unwrap().images.is_empty());
+    }
+
+    #[test]
+    fn reads_vertex_colours() {
+        let pos = f32s(&[0., 0., 0., 1., 0., 0., 1., 0., -1., 0., 0., -1.]);
+        let col = f32s(&[1., 0., 0., 0., 1., 0., 0., 0., 1., 1., 1., 1.]);
+        let ind: Vec<u8> = [0u16, 1, 2, 0, 2, 3].iter().flat_map(|x| x.to_le_bytes()).collect();
+        let mut bin = pos.clone();
+        bin.extend(&col);
+        bin.extend(&ind);
+        let json = serde_json::json!({
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "COLOR_0": 1}, "indices": 2}]}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 48},
+                {"buffer": 0, "byteOffset": 48, "byteLength": 48},
+                {"buffer": 0, "byteOffset": 96, "byteLength": 12}],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3"},
+                {"bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR"}]
+        });
+        let p = read(&glb(&json, &bin)).unwrap();
+        let Binding::PerCorner(c) = &p.colors else { panic!("colours") };
+        assert_eq!(c[0][0], Vec4::new(1., 0., 0., 1.));
+        assert_eq!(c[0][2], Vec4::new(0., 0., 1., 1.));
+        assert_eq!(c[1][2], Vec4::new(1., 1., 1., 1.));
+        assert!(matches!(p.normals, Binding::None));
         p.validate().unwrap();
     }
 

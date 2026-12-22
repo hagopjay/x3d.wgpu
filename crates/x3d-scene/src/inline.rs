@@ -112,7 +112,19 @@ impl Scene {
         let Some(dir) = slot.dir.clone() else { return false };
         let found = slot.urls.iter().filter(|u| !u.contains("://")).map(|u| dir.join(u)).find(|p| p.is_file());
         let Some(path) = found else { return false };
-        let child = match crate::load(&path) {
+        // A `.glb` reloads as its triangles, as at first load (`crate::parse::glb_scene`).
+        let loaded = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) {
+            match std::fs::read(&path) {
+                Ok(b) => crate::parse::glb_scene(&path.to_string_lossy(), &b),
+                Err(e) => {
+                    self.report.warn(format!("Inline {}: {e}", path.display()));
+                    return false;
+                }
+            }
+        } else {
+            crate::load(&path)
+        };
+        let child = match loaded {
             Ok(c) => c,
             Err(e) => {
                 self.report.warn(format!("Inline {}: {e}", path.display()));
