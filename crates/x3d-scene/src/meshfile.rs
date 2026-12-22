@@ -246,13 +246,9 @@ impl Values<'_> {
 fn ply(bytes: &[u8]) -> Result<Polygons, String> {
     let end = bytes.windows(10).position(|w| w == b"end_header").ok_or("PLY without end_header")?;
     let header = std::str::from_utf8(&bytes[..end]).map_err(|_| "PLY header is not text")?;
-    let mut body = end + 10;
-    // The header ends at the end of its line ("\n" or "\r\n").
-    while body < bytes.len() && bytes[body] != b'\n' {
-        body += 1;
-    }
-    body += 1;
-    let body_len = bytes.len().saturating_sub(body);
+    // The header ends at the end of its line ("\n" or "\r\n"); a file cut off there has an empty body.
+    let body = bytes[end + 10..].iter().position(|&b| b == b'\n').map_or(bytes.len(), |i| end + 10 + i + 1);
+    let body_len = bytes.len() - body;
 
     let mut enc = None;
     let mut elements: Vec<Element> = Vec::new();
@@ -454,6 +450,14 @@ fn obj(bytes: &[u8]) -> Result<Polygons, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Found by the `parse` fuzz target: a file that stops at `end_header` sliced one byte past its end.
+    #[test]
+    fn a_ply_that_ends_in_its_header_is_an_error() {
+        for header in ["ply\nformat ascii 1.0\nend_header", "ply\nformat binary_little_endian 1.0\nend_headerxx"] {
+            assert!(read(header.as_bytes(), Format::Ply).is_err(), "{header:?}");
+        }
+    }
 
     #[test]
     fn ascii_and_binary_stl() {
