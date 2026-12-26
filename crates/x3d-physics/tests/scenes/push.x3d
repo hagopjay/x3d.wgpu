@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <head><meta name="description" content="Bodies without collidables, under forces, torques, gravity, damping and an off-centre mass."/></head>
+  <Scene>
+    <RigidBodyCollection DEF="World" gravity="0 -9.8 0">
+      <RigidBody DEF="Pushed" mass="2" inertia="0.2 0 0 0 0.2 0 0 0 0.2" forces="4 0 0, 0 1 0" torques="0 0.1 0" useGlobalGravity="false"/>
+      <RigidBody DEF="Falling" mass="3" inertia="0.2 0 0 0 0.3 0 0 0 0.4" position="5 0 0" linearVelocity="1 6 0" angularVelocity="0 0 2" centerOfMass="0.25 0 0"/>
+      <RigidBody DEF="Damped" mass="1" inertia="0.1 0 0 0 0.1 0 0 0 0.1" position="-5 0 0" linearVelocity="0 0 3" angularVelocity="6 0 0" autoDamp="true" linearDampingFactor="0.8" angularDampingFactor="0.05"/>
+    </RigidBodyCollection>
+  </Scene>
+</X3D>

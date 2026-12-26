@@ -391,9 +391,15 @@ impl<'n, 'a, 'i> Expander<'n, 'a, 'i> {
             let ctx = self.ctx(inst, decl);
             if let (Some(def), Some(body)) = (inst.attribute("DEF"), body_of(decl)) {
                 for n in body.descendants() {
+                    // A prototype declared inside this body has IS elements of its own: they are its business.
+                    if n.ancestors().take_while(|a| *a != body).any(|a| a.has_tag_name("ProtoDeclare")) {
+                        continue;
+                    }
                     let Some(is) = n.children().find(|c| c.has_tag_name("IS")) else { continue };
-                    let target =
-                        n.attribute("DEF").map(|d| ctx.renames[d].clone()).or_else(|| ctx.synth.get(&n.id()).cloned());
+                    let target = n
+                        .attribute("DEF")
+                        .and_then(|d| ctx.renames.get(d).cloned())
+                        .or_else(|| ctx.synth.get(&n.id()).cloned());
                     let Some(target) = target else { continue };
                     for c in is.children().filter(|c| c.has_tag_name("connect")) {
                         let (Some(nf), Some(pf)) = (c.attribute("nodeField"), c.attribute("protoField")) else {

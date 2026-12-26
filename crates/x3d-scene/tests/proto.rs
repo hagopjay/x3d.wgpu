@@ -388,3 +388,21 @@ fn an_externproto_url_without_a_fragment_uses_the_first_proto() {
     assert_eq!(key(&mut given), Some(Value::Int(100)));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_prototype_declared_inside_a_prototype_keeps_its_own_is_routes() {
+    // The outer body is instanced; the inner declaration's DEF 'X' and its IS belong to the inner one.
+    let xml = r#"<X3D profile="Full" version="4.0"><Scene>
+      <ProtoDeclare name="Outer"><ProtoInterface>
+          <field name="k" type="SFInt32" accessType="inputOutput" value="1"/></ProtoInterface>
+        <ProtoBody>
+          <ProtoDeclare name="Inner"><ProtoInterface>
+              <field name="x" type="SFInt32" accessType="inputOutput" value="1"/></ProtoInterface>
+            <ProtoBody><IntegerTrigger DEF="X"><IS><connect nodeField="integerKey" protoField="x"/></IS></IntegerTrigger></ProtoBody>
+          </ProtoDeclare>
+          <Group/>
+        </ProtoBody>
+      </ProtoDeclare>
+      <ProtoInstance name="Outer" DEF="I"/></Scene></X3D>"#;
+    x3d_scene::parse_str(xml).unwrap();
+}

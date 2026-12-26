@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <head><meta name="description" content="A three-axis arm with an off-axis payload, swinging free."/></head>
+  <Scene>
+    <RigidBodyCollection DEF="World" gravity="0 -9.8 0">
+      <RigidBody DEF="Base" fixed="true" position="0 -0.5 0"/>
+      <RigidBody DEF="Turret" mass="3" inertia="0.05 0 0 0 0.08 0 0 0 0.05" position="0 0.2 0"/>
+      <RigidBody DEF="Boom" mass="2" inertia="0.01 0 0 0 0.2 0 0 0 0.2" position="0.5 0.4 0"/>
+      <RigidBody DEF="Jib" mass="1" inertia="0.1 0 0 0 0.1 0 0 0 0.01" position="1 0.4 0.4" centerOfMass="0 0.05 0.1"/>
+      <SingleAxisHingeJoint DEF="Yaw" axis="0 1 0" anchorPoint="0 0 0"><RigidBody USE="Base" containerField="body1"/><RigidBody USE="Turret" containerField="body2"/></SingleAxisHingeJoint>
+      <SingleAxisHingeJoint DEF="Lift" axis="0 0 1" anchorPoint="0 0.4 0"><RigidBody USE="Turret" containerField="body1"/><RigidBody USE="Boom" containerField="body2"/></SingleAxisHingeJoint>
+      <BallJoint DEF="Tip" anchorPoint="1 0.4 0"><RigidBody USE="Boom" containerField="body1"/><RigidBody USE="Jib" containerField="body2"/></BallJoint>
+    </RigidBodyCollection>
+  </Scene>
+</X3D>

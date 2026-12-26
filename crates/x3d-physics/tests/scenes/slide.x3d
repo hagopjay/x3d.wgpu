@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <head><meta name="description" content="Crates on a tilted slab, one that grips and one started down it, and a ball dropped on the floor."/></head>
+  <Scene>
+    <RigidBodyCollection DEF="World" gravity="0 -9.8 0">
+      <RigidBody DEF="Slab" fixed="true" orientation="0 0 1 0.4"><CollidableShape containerField="geometry"><Shape><Box size="8 0.2 2"/></Shape></CollidableShape></RigidBody>
+      <RigidBody DEF="Grips" mass="1" position="-0.2336 0.5526 0" orientation="0 0 1 0.4"><CollidableShape containerField="geometry"><Shape><Box size="0.8 1 0.8"/></Shape></CollidableShape></RigidBody>
+      <RigidBody DEF="Slides" mass="1" position="2.6 1.45 0" orientation="0 0 1 0.4" linearVelocity="-1.8421 -0.7788 0"><CollidableShape containerField="geometry"><Shape><Box size="0.6 0.4 0.6"/></Shape></CollidableShape></RigidBody>
+      <RigidBody DEF="Floor" fixed="true" position="0 -3 5"><CollidableShape containerField="geometry"><Shape><Box size="4 1 4"/></Shape></CollidableShape></RigidBody>
+      <RigidBody DEF="Ball" mass="1" position="0 0 5"><CollidableShape containerField="geometry"><Shape><Sphere radius="0.5"/></Shape></CollidableShape></RigidBody>
+    </RigidBodyCollection>
+  </Scene>
+</X3D>

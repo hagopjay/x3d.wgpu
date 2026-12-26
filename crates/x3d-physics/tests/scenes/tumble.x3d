@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <head><meta name="description" content="A body with three unequal moments, spun close to its middle axis: it flips over and over."/></head>
+  <Scene>
+    <RigidBodyCollection DEF="World" gravity="0 0 0">
+      <RigidBody DEF="Handle" mass="1" inertia="0.1 0 0 0 0.2 0 0 0 0.3" angularVelocity="0.05 4 0.05"/>
+    </RigidBodyCollection>
+  </Scene>
+</X3D>
