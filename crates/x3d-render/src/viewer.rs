@@ -285,7 +285,7 @@ struct Input {
 
 /// The orbit camera that shows what a walker sees.
 fn walk_camera(cam: &OrbitCamera, w: &Walker) -> OrbitCamera {
-    OrbitCamera { target: w.eye + w.forward(), distance: 1.0, yaw: w.yaw, pitch: -w.pitch, ..*cam }
+    OrbitCamera { target: w.eye + w.forward(), distance: 1.0, yaw: w.yaw, pitch: -w.pitch, roll: 0.0, ..*cam }
 }
 
 /// Held keys that steer a walker: (forward, turn, up) for the key.
