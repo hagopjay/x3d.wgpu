@@ -154,6 +154,38 @@ fn a_cycle_cut_short_by_stop_time_does_not_finish() {
     assert!(sent(&ev, "T", "fraction").is_empty(), "{ev:?}");
 }
 
+/// 8.2.4.3: the last fraction of a one-shot run is 1, also when the times round badly. An f64 near 1e9 s has
+/// steps of 1e-7 s, so the end of a .73 s cycle can read as a hair past it, which is a hair past 0.
+#[test]
+fn a_one_shot_run_ends_at_exactly_one() {
+    const T0: f64 = x3d_scene::runtime::LOAD_TIME;
+    for i in 0..40 {
+        let start = 0.35 + f64::from(i) * 0.0137;
+        let mut s = scene(&format!(
+            "<TimeSensor DEF='T' cycleInterval='.73' startTime='{}'/><TimeTrigger DEF='Sink'/><ROUTE fromNode='T' fromField='isActive' toNode='Sink' toField='set_boolean'/>",
+            T0 + start
+        ));
+        s.inject("T", "nothing", Value::Bool(true), start + 0.1);
+        let ev = s.inject("T", "nothing", Value::Bool(true), start + 0.9);
+        assert_eq!(sent(&ev, "T", "fraction"), [&Value::Float(1.0)], "start {start}: {ev:?}");
+    }
+}
+
+/// 8.4.1: a new cycleInterval changes the speed of a running clock and keeps its place in the cycle.
+#[test]
+fn a_new_cycle_interval_keeps_the_place() {
+    let mut s = scene(
+        "<TimeSensor DEF='T' cycleInterval='2' loop='true'/><TimeTrigger DEF='Sink'/><ROUTE fromNode='T' fromField='isActive' toNode='Sink' toField='set_boolean'/>",
+    );
+    s.inject("T", "nothing", Value::Bool(true), 0.0);
+    s.inject("T", "set_cycleInterval", Value::Time(4.0), 1.0);
+    for (t, want) in [(2.0, 0.75), (2.8, 0.95), (4.0, 0.25)] {
+        let ev = s.inject("T", "nothing", Value::Bool(true), t);
+        let [Value::Float(f)] = sent(&ev, "T", "fraction")[..] else { panic!("one fraction: {ev:?}") };
+        assert!((f - want).abs() < 1e-6, "t = {t}: {f}, not {want}");
+    }
+}
+
 /// 19.3.1: key and keyValue are inputOutput; a new table takes effect at once.
 #[test]
 fn set_key_value_replaces_the_table() {

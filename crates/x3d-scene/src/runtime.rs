@@ -383,6 +383,9 @@ pub struct Timing {
     pub cycle_n: i64,
     /// When it last became active (elapsedTime counts from here, 8.2.4.2).
     pub activated: f64,
+    /// How far the cycles have moved from startTime because cycleInterval changed during the run
+    /// (19775-1 8.4.1: the place in the cycle is kept).
+    pub shift: f64,
     /// The time of the previous frame, so a one-shot run that fell wholly between two frames
     /// still sends its end.
     pub last: f64,
@@ -398,6 +401,7 @@ impl Timing {
             paused_for: 0.0,
             cycle_n: -1,
             activated: 0.0,
+            shift: 0.0,
             last: f64::NEG_INFINITY,
         }
     }
@@ -1649,7 +1653,10 @@ impl Scene {
                 {
                     let i = i as u32;
                     let cycle = cycle.max(1e-6);
-                    let begun = phase_origin(*start);
+                    if !*active {
+                        timing.shift = 0.0;
+                    }
+                    let begun = phase_origin(*start) + timing.shift;
                     let last = std::mem::replace(&mut timing.last, now);
                     // 19775-1 8.2.4: active from startTime until stopTime (when stopTime > startTime) or,
                     // without loop, until one cycle of *active* time has passed (pauses do not count).
@@ -1682,21 +1689,19 @@ impl Scene {
                     let since_origin = now - begun - paused_total;
                     // 19775-1 8.2.4.3: a run ends at stopTime (when after startTime) or, with loop FALSE,
                     // at the end of the cycle in progress. The final events are those of that moment.
-                    let end = if *active {
-                        let by_stop = (*stop > *start && now >= *stop).then_some(*stop);
-                        let boundary = (timing.cycle_n.max(0) + 1) as f64 * cycle;
-                        let by_cycle =
-                            (!*looping && since_origin >= boundary).then_some(begun + paused_total + boundary);
-                        match (by_stop, by_cycle) {
-                            (Some(a), Some(b)) => Some(a.min(b)),
-                            (a, b) => a.or(b),
-                        }
-                    } else {
-                        None
+                    let boundary = (timing.cycle_n.max(0) + 1) as f64 * cycle;
+                    let by_cycle =
+                        (*active && !*looping && since_origin >= boundary).then_some(begun + paused_total + boundary);
+                    let by_stop = (*active && *stop > *start && now >= *stop).then_some(*stop);
+                    let end = match (by_stop, by_cycle) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
                     };
                     if let Some(t) = end {
                         queue.push_back((i, Cow::Borrowed("time"), Value::Time(t)));
-                        let f = cycle_fraction(t - begun - paused_total, cycle);
+                        // At the end of a cycle the fraction is 1 whatever the rounding of the times: at 1e9 s an
+                        // f64 has steps of 1e-7 s, and a hair past the end would read as a hair past 0.
+                        let f = if by_cycle == Some(t) { 1.0 } else { cycle_fraction(t - begun - paused_total, cycle) };
                         queue.push_back((i, Cow::Borrowed("fraction"), Value::Float(f as f32)));
                         queue.push_back((
                             i,
@@ -2500,7 +2505,7 @@ fn phase_origin(start: f64) -> f64 {
 /// The events of a TimeSensor that becomes active at `now` because of an input (8.2.4.3).
 fn activation(start: f64, cycle: f64, timing: &mut Timing, now: f64) -> Vec<(&'static str, Value)> {
     let cycle = cycle.max(1e-6);
-    (timing.paused, timing.paused_for) = (false, 0.0);
+    (timing.paused, timing.paused_for, timing.shift) = (false, 0.0, 0.0);
     let begun = phase_origin(start);
     let since_origin = now - begun;
     let n = (since_origin / cycle).floor() as i64;
@@ -2911,8 +2916,8 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
             _ => Vec::new(),
         },
         Behaviour::TimeSensor { start, stop, enabled, cycle, looping, active, timing, finished } => {
-            // 19775-1 8.4.1: an active TimeSensor ignores set_startTime and
-            // set_cycleInterval, and a set_stopTime at or before its startTime.
+            // 19775-1 8.4.1: an active TimeSensor ignores set_startTime, and a set_stopTime at or
+            // before its startTime. A new cycleInterval changes its speed and keeps its place.
             // A field that takes the event sends it on as its `_changed` (4.4.2.2).
             // 8.2.3: what time alone causes in this timestamp came first (the clocks tick before
             // events flow); an input then takes effect at once, in the same timestamp.
@@ -2966,7 +2971,7 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
                         timing.paused = false;
                         timing.paused_for += (now - timing.paused_since).max(0.0);
                         timing.resume = now;
-                        let run = now - phase_origin(*start) - timing.paused_for;
+                        let run = now - phase_origin(*start) - timing.shift - timing.paused_for;
                         out.retain(|(f, _)| *f != "resumeTime");
                         out.push(("isPaused", Value::Bool(false)));
                         out.push(("resumeTime", Value::Time(now)));
@@ -2989,13 +2994,17 @@ fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) 
                     }
                     out
                 }
-                "cycleInterval" if !*active => v
-                    .time()
-                    .filter(|&t| t > 0.0)
-                    .map(|t| *cycle = t)
-                    .map(|()| ("cycleInterval", v))
-                    .into_iter()
-                    .collect(),
+                "cycleInterval" => {
+                    let Some(t) = v.time().filter(|&t| t > 0.0) else { return Vec::new() };
+                    if *active {
+                        let run = now - phase_origin(*start) - timing.shift - timing.paused_total(now);
+                        let cycles = run / cycle.max(1e-6);
+                        timing.shift += run - cycles * t;
+                        timing.cycle_n = cycles.floor() as i64;
+                    }
+                    *cycle = t;
+                    vec![("cycleInterval", v)]
+                }
                 "loop" => v.boolean().map(|x| *looping = x).map(|()| ("loop", v)).into_iter().collect(),
                 _ => Vec::new(),
             }
