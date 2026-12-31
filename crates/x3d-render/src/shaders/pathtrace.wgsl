@@ -40,7 +40,7 @@ struct Params {
 //   MultiTexture block: factor | stage count | per stage: rgb mode, alpha mode, flags, texture; s row; t row
 //   light:    0 colour + kind (0 dir, 1 point, 2 spot) | 1 position + radius | 2 direction + beamWidth |
 //             3 attenuation + cutOffAngle | 4 scope bit, -, intensity
-//   texture:  offset, width, height, flags (1 repeat s, 2 repeat t, 4 nearest)
+//   texture:  offset, width, height, flags (1 repeat s, 2 repeat t, 4 nearest, 8 mirror s, 16 mirror t)
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> tris: array<Tri>;
@@ -90,7 +90,11 @@ fn texel(off: u32, w: u32, x: u32, y: u32) -> vec4f {
     return unpack4x8unorm(texels[off + y * w + x]);
 }
 
-fn wrap(i: i32, n: i32, repeat: bool) -> u32 {
+fn wrap(i: i32, n: i32, repeat: bool, mirror: bool) -> u32 {
+    if mirror {
+        let k = ((i % (2 * n)) + 2 * n) % (2 * n);
+        return u32(select(k, 2 * n - 1 - k, k >= n));
+    }
     if repeat { return u32(((i % n) + n) % n); }
     return u32(clamp(i, 0, n - 1));
 }
@@ -101,18 +105,20 @@ fn tex(id: u32, uv: vec2f) -> vec4f {
     let size = vec2i(i32(info.y), i32(info.z));
     let rs = (info.w & 1u) != 0u;
     let rt = (info.w & 2u) != 0u;
+    let ms = (info.w & 8u) != 0u;
+    let mt = (info.w & 16u) != 0u;
     let st = uv * vec2f(size);
     if (info.w & 4u) != 0u {
         let i = vec2i(floor(st));
-        return texel(info.x, info.y, wrap(i.x, size.x, rs), wrap(i.y, size.y, rt));
+        return texel(info.x, info.y, wrap(i.x, size.x, rs, ms), wrap(i.y, size.y, rt, mt));
     }
     let f = st - 0.5;
     let i = vec2i(floor(f));
     let fr = f - floor(f);
-    let x0 = wrap(i.x, size.x, rs);
-    let x1 = wrap(i.x + 1, size.x, rs);
-    let y0 = wrap(i.y, size.y, rt);
-    let y1 = wrap(i.y + 1, size.y, rt);
+    let x0 = wrap(i.x, size.x, rs, ms);
+    let x1 = wrap(i.x + 1, size.x, rs, ms);
+    let y0 = wrap(i.y, size.y, rt, mt);
+    let y1 = wrap(i.y + 1, size.y, rt, mt);
     let a = mix(texel(info.x, info.y, x0, y0), texel(info.x, info.y, x1, y0), fr.x);
     let b = mix(texel(info.x, info.y, x0, y1), texel(info.x, info.y, x1, y1), fr.x);
     return mix(a, b, fr.y);

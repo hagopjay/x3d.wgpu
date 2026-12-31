@@ -22,8 +22,8 @@ fn texture_properties_set_boundary_modes_and_filter() {
            <TextureProperties boundaryModeS='MIRRORED_REPEAT' borderWidth='1'/></PixelTexture></Appearance><Box/></Shape>",
     );
     let t = s.draws[0].material.textures.base.as_ref().unwrap();
-    assert!(t.repeat_s);
-    assert_eq!(s.report.approximated.len(), 2, "{}", s.report);
+    assert!(t.repeat_s && t.mirror == [true, false], "{t:?}");
+    assert_eq!(s.report.approximated.len(), 1, "{}", s.report);
 }
 
 #[test]

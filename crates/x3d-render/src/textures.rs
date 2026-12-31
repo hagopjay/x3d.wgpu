@@ -91,6 +91,9 @@ pub mod stage_flags {
     pub const REPEAT_T: u32 = 64;
     /// Sharp texels when magnified (a PixelTexture, or TextureProperties NEAREST_PIXEL).
     pub const NEAREST: u32 = 128;
+    /// Mirrored every other time (TextureProperties MIRRORED_REPEAT).
+    pub const MIRROR_S: u32 = 256;
+    pub const MIRROR_T: u32 = 512;
 }
 
 impl MultiUniform {
@@ -112,6 +115,8 @@ impl MultiUniform {
                 (s.texture.repeat_s, stage_flags::REPEAT_S),
                 (s.texture.repeat_t, stage_flags::REPEAT_T),
                 (s.texture.nearest, stage_flags::NEAREST),
+                (s.texture.mirror[0], stage_flags::MIRROR_S),
+                (s.texture.mirror[1], stage_flags::MIRROR_T),
             ] {
                 if on {
                     f |= bit;
@@ -148,8 +153,8 @@ pub struct TextureCache {
     white_3d: Arc<GpuTexture>,
     /// 3D textures on surfaces (`None`: past this GPU's limit, warned once).
     volumes: HashMap<x3d_scene::Volume3D, Option<Arc<GpuTexture>>>,
-    /// Samplers by (repeat s, t, r; nearest when magnified): a texture's own boundary modes and filter.
-    samplers: HashMap<([bool; 3], bool), wgpu::Sampler>,
+    /// Samplers by (how s, t, r go on; nearest when magnified): a texture's own boundary modes and filter.
+    samplers: HashMap<([wgpu::AddressMode; 3], bool), wgpu::Sampler>,
     /// Cube maps by their six faces.
     cubes: HashMap<x3d_scene::CubeMap, Option<Arc<GpuTexture>>>,
     /// The Background as a cube ([`TextureCache::set_background`]): what [`Reflection::Background`]
@@ -513,11 +518,14 @@ impl TextureCache {
             has_alpha |= t.has_alpha;
         }
         // The sampler follows the texture that sets the look: a 3D texture (the 2D slots are white then), or
-        // the base texture's repeatS / repeatT and sharp or smooth texels.
-        let key = match (volume, &textures.base) {
-            (Some((v, _)), _) => (v.0.repeat, v.0.nearest),
-            (None, Some(t)) => ([t.repeat_s, t.repeat_t, true], t.nearest),
-            (None, None) => ([true; 3], false),
+        // the boundary modes of the base texture (or of the first there is). Only the base has sharp texels.
+        let key = match (volume, textures.slots().into_iter().flatten().next()) {
+            (Some((v, _)), _) => (v.0.repeat.map(|r| address(r, false)), v.0.nearest),
+            (None, Some(t)) => (
+                [address(t.repeat_s, t.mirror[0]), address(t.repeat_t, t.mirror[1]), wgpu::AddressMode::Repeat],
+                textures.base.as_ref().is_some_and(|b| b.nearest),
+            ),
+            (None, None) => ([wgpu::AddressMode::Repeat; 3], false),
         };
         let sampler = self.sampler(key);
         let volume = textures
@@ -574,20 +582,19 @@ impl TextureCache {
         set
     }
 
-    /// The sampler for (repeat s, t, r; nearest), made once. Linear filtering everywhere gets 16× anisotropy
+    /// The sampler for (how s, t, r go on; nearest), made once. Linear filtering everywhere gets 16× anisotropy
     /// (Giza's terrain asks for it); a nearest magnification filter cannot have it.
-    fn sampler(&mut self, key: ([bool; 3], bool)) -> wgpu::Sampler {
+    fn sampler(&mut self, key: ([wgpu::AddressMode; 3], bool)) -> wgpu::Sampler {
         let device = &self.device;
         self.samplers
             .entry(key)
             .or_insert_with(|| {
-                let (repeat, nearest) = key;
-                let mode = |r: bool| if r { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
+                let (address, nearest) = key;
                 device.create_sampler(&wgpu::SamplerDescriptor {
                     label: Some("material sampler"),
-                    address_mode_u: mode(repeat[0]),
-                    address_mode_v: mode(repeat[1]),
-                    address_mode_w: mode(repeat[2]),
+                    address_mode_u: address[0],
+                    address_mode_v: address[1],
+                    address_mode_w: address[2],
                     mag_filter: if nearest { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear },
                     min_filter: wgpu::FilterMode::Linear,
                     mipmap_filter: wgpu::MipmapFilterMode::Linear,
@@ -686,6 +693,15 @@ fn decode(t: &x3d_scene::TextureRef) -> Option<image::RgbaImage> {
 /// 4096 on a side).
 /// The fewest layers an array texture gets, so that the WebGL2 backend keeps it an array.
 pub(crate) const ARRAY_MIN_LAYERS: u32 = 2;
+
+/// How a picture goes on past its edges.
+fn address(repeat: bool, mirror: bool) -> wgpu::AddressMode {
+    match (repeat, mirror) {
+        (true, true) => wgpu::AddressMode::MirrorRepeat,
+        (true, false) => wgpu::AddressMode::Repeat,
+        (false, _) => wgpu::AddressMode::ClampToEdge,
+    }
+}
 
 /// Repeat the last picture (or white) until there are `ARRAY_MIN_LAYERS`.
 fn pad_layers(images: &mut Vec<image::RgbaImage>) {

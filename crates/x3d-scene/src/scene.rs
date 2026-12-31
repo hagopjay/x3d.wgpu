@@ -278,6 +278,8 @@ pub struct TextureRef {
     pub path: PathBuf,
     pub repeat_s: bool,
     pub repeat_t: bool,
+    /// A repeated picture is mirrored every other time (TextureProperties MIRRORED_REPEAT), along s and t.
+    pub mirror: [bool; 2],
     /// Decoded `data:` url bytes (PNG/JPEG), when the image is inline.
     pub inline: Option<std::sync::Arc<[u8]>>,
     /// Sample with the nearest texel when magnified (a `PixelTexture`: X_ITE draws its pixels as sharp blocks).

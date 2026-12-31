@@ -29,7 +29,11 @@ pub enum Format {
 impl Format {
     pub fn sniff(bytes: &[u8], name: &str) -> Option<Format> {
         let lower = name.to_ascii_lowercase();
-        if bytes.starts_with(b"glTF") || lower.ends_with(".glb") || name.starts_with("data:model/gltf-binary") {
+        if bytes.starts_with(b"glTF")
+            || lower.ends_with(".glb")
+            || lower.ends_with(".gltf")
+            || name.starts_with("data:model/gltf")
+        {
             Some(Format::Glb)
         } else if bytes.starts_with(b"ply") {
             Some(Format::Ply)
