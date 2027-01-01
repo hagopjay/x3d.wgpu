@@ -288,11 +288,25 @@ mod tests {
     #[test]
     fn a_rolled_viewpoint_shows_a_rolled_picture() {
         // On its side, upside down, and turned about a slanted axis: the picture's up is the Viewpoint's.
-        for (axis, angle) in [(Vec3::Z, 1.2), (Vec3::Z, 3.1), (Vec3::new(0.6, 0.0, 0.8), 2.4), (Vec3::X, 2.9), (Vec3::new(0.6, 0.8, 0.0), -2.0)] {
-            let vp = Viewpoint { position: Vec3::new(1.0, 2.0, 3.0), orientation: glam::Quat::from_axis_angle(axis, angle), ..Default::default() };
+        for (axis, angle) in [
+            (Vec3::Z, 1.2),
+            (Vec3::Z, 3.1),
+            (Vec3::new(0.6, 0.0, 0.8), 2.4),
+            (Vec3::X, 2.9),
+            (Vec3::new(0.6, 0.8, 0.0), -2.0),
+        ] {
+            let vp = Viewpoint {
+                position: Vec3::new(1.0, 2.0, 3.0),
+                orientation: glam::Quat::from_axis_angle(axis, angle),
+                ..Default::default()
+            };
             let cam = OrbitCamera::from_viewpoint(&vp, Aabb { min: Vec3::splat(-1.0), max: Vec3::ONE });
             let screen_up = cam.view().inverse().y_axis.truncate();
-            assert!((screen_up - vp.up()).length() < 1e-3, "{axis} {angle}: screen up {screen_up}, viewpoint up {}", vp.up());
+            assert!(
+                (screen_up - vp.up()).length() < 1e-3,
+                "{axis} {angle}: screen up {screen_up}, viewpoint up {}",
+                vp.up()
+            );
         }
     }
 
