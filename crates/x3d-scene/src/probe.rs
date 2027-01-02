@@ -141,6 +141,21 @@ pub struct Recording {
 /// `0, dt, 2·dt, …` and delivering each click at its own exact time (before
 /// any sample at or after it). Panics if `dt` is not positive.
 pub fn record(scene: &mut Scene, probes: &[Probe], clicks: &[Click], duration: f64, dt: f64) -> Recording {
+    record_with(scene, probes, clicks, duration, dt, &mut |s, t| {
+        s.advance(t);
+    })
+}
+
+/// [`record`] where the caller advances the scene to each sample time: to run its Scripts, or to say where
+/// the viewer is.
+pub fn record_with(
+    scene: &mut Scene,
+    probes: &[Probe],
+    clicks: &[Click],
+    duration: f64,
+    dt: f64,
+    advance: &mut dyn FnMut(&mut Scene, f64),
+) -> Recording {
     assert!(dt > 0.0, "dt must be positive");
     let mut pending: Vec<&Click> = clicks.iter().collect();
     pending.sort_by(|a, b| a.at.total_cmp(&b.at));
@@ -155,7 +170,7 @@ pub fn record(scene: &mut Scene, probes: &[Probe], clicks: &[Click], duration: f
             scene.click(&sensors, c.at);
             out.clicks.push(Delivered { group: c.group.clone(), at: c.at, sensors });
         }
-        scene.advance(t);
+        advance(scene, t);
         out.times.push(t);
         out.rows.push(probes.iter().map(|p| p.read(scene)).collect());
     }

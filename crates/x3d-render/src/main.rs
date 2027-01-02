@@ -939,7 +939,11 @@ fn main() -> Result<()> {
             };
             let clicks = click.iter().map(|c| parse_click(c)).collect::<Result<Vec<_>>>()?;
             let targets: Vec<String> = targets.into_iter().filter(|t| !t.is_empty()).collect();
-            let out = behaviour(&mut scene, &targets, &ptr, &clicks, dur_ms, dt_ms)?;
+            let mut scripts = x3d_render::scripts::Scripts::new(&scene, file.parent());
+            let out = behaviour(&mut scene, &mut scripts, &targets, &ptr, &clicks, dur_ms, dt_ms)?;
+            for line in scripts.log() {
+                eprintln!("{line}");
+            }
             let text = serde_json::to_string(&out)?;
             match output {
                 Some(p) => std::fs::write(&p, text).with_context(|| format!("writing {}", p.display()))?,
@@ -1023,6 +1027,7 @@ fn ptr_probe(p: &serde_json::Value) -> Result<(String, x3d_scene::probe::Probe)>
 /// rotation: [x, y, z, angle], quat: [x, y, z, w], scale }, "ptr:ID": { value } }`.
 fn behaviour(
     scene: &mut x3d_scene::Scene,
+    scripts: &mut x3d_render::scripts::Scripts,
     targets: &[String],
     ptr: &serde_json::Value,
     clicks: &[x3d_scene::probe::Click],
@@ -1030,7 +1035,7 @@ fn behaviour(
     dt_ms: f64,
 ) -> Result<serde_json::Value> {
     use serde_json::json;
-    use x3d_scene::probe::{Probe, Reading, record};
+    use x3d_scene::probe::{Probe, Reading, record_with};
     let mut keys: Vec<String> = targets.to_vec();
     let mut probes: Vec<Probe> = targets.iter().map(|d| Probe::Transform { def: d.clone() }).collect();
     for p in ptr.as_array().context("--ptr must be a JSON array")? {
@@ -1038,7 +1043,11 @@ fn behaviour(
         keys.push(format!("ptr:{id}"));
         probes.push(probe);
     }
-    let rec = record(scene, &probes, clicks, dur_ms / 1e3, dt_ms / 1e3);
+    // The Scripts run, and the viewer stands at the bound Viewpoint, as in `render`.
+    let rec = record_with(scene, &probes, clicks, dur_ms / 1e3, dt_ms / 1e3, &mut |s, t| {
+        s.set_viewer(x3d_render::headless::camera_for(s, None).viewer(1.0));
+        scripts.advance(s, t);
+    });
     let samples: Vec<serde_json::Value> = (rec.times.iter().zip(&rec.rows))
         .map(|(t, row)| {
             let mut o = serde_json::Map::new();
@@ -1110,7 +1119,16 @@ mod tests {
         let ptr = serde_json::json!([{ "id": "M.baseColorFactor", "kind": "mat", "def": "M",
                                        "field": "baseColorFactor", "matType": "Material" }]);
         let clicks = [parse_click("Box@500").unwrap()];
-        let out = behaviour(&mut scene, &["Box".into(), "Nope".into()], &ptr, &clicks, 1000.0, 250.0).unwrap();
+        let out = behaviour(
+            &mut scene,
+            &mut Default::default(),
+            &["Box".into(), "Nope".into()],
+            &ptr,
+            &clicks,
+            1000.0,
+            250.0,
+        )
+        .unwrap();
         let rows = out["samples"].as_array().unwrap();
         assert_eq!(rows.len(), 5);
         assert_eq!(rows[3]["t"], 750.0);
