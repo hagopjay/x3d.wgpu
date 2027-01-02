@@ -23,6 +23,9 @@ pub struct OrbitCamera {
     pub yaw: f32,
     /// Radians up from the horizon.
     pub pitch: f32,
+    /// Radians the picture is turned about the line of sight, as a Viewpoint's orientation can ask.
+    /// Orbiting keeps it; walking and view rigs start upright.
+    pub roll: f32,
     /// X3D field of view: applies to the *smaller* screen dimension.
     pub field_of_view: f32,
     /// Size of the scene, for near/far planes and pan/zoom speed.
@@ -47,6 +50,7 @@ impl OrbitCamera {
             distance: radius / (fov * 0.5).sin() * 1.1,
             yaw: 0.0,
             pitch: 0.0,
+            roll: 0.0,
             field_of_view: fov,
             scene_radius: radius,
             ortho: None,
@@ -59,6 +63,10 @@ impl OrbitCamera {
     /// (Roll around the view axis is dropped: an orbit camera keeps +Y up.)
     pub fn from_viewpoint(vp: &Viewpoint, bounds: Aabb) -> Self {
         let mut cam = Self::aimed_at(vp, bounds);
+        // Yaw and pitch only aim the camera. What is left of the orientation is its roll: the angle about
+        // the line of sight from the level camera's up vector to the Viewpoint's.
+        let (level, asked, forward) = (cam.up(), vp.up(), cam.forward());
+        cam.roll = level.cross(asked).dot(forward).atan2(level.dot(asked));
         cam.ortho = vp.ortho;
         cam.ortho_distance = cam.distance.max(1e-6);
         cam
@@ -111,6 +119,7 @@ impl OrbitCamera {
             distance,
             yaw: back.x.atan2(back.z),
             pitch: back.y.clamp(-1.0, 1.0).asin(),
+            roll: 0.0,
             ..*like
         }
     }
@@ -125,8 +134,15 @@ impl OrbitCamera {
         (self.target - self.eye()).normalize_or(Vec3::NEG_Z)
     }
 
+    /// The direction that is up in the picture: level with the horizon, then turned by `roll`.
+    pub fn up(&self) -> Vec3 {
+        let forward = self.forward();
+        let level = forward.cross(Vec3::Y).normalize_or(Vec3::X).cross(forward);
+        glam::Quat::from_axis_angle(forward, self.roll) * level
+    }
+
     pub fn view(&self) -> Mat4 {
-        view::look_at_mat4(self.eye(), self.target, Vec3::Y)
+        view::look_at_mat4(self.eye(), self.target, self.up())
     }
 
     /// Vertical field of view for this aspect ratio (width / height).
@@ -267,6 +283,31 @@ mod tests {
         let cam = OrbitCamera::from_viewpoint(&vp, Aabb { min: Vec3::splat(-1.0), max: Vec3::ONE });
         let screen_up = cam.view().inverse().y_axis.truncate();
         assert!((screen_up - vp.up()).length() < 1e-2, "screen up {screen_up}, viewpoint up {}", vp.up());
+    }
+
+    #[test]
+    fn a_rolled_viewpoint_shows_a_rolled_picture() {
+        // On its side, upside down, and turned about a slanted axis: the picture's up is the Viewpoint's.
+        for (axis, angle) in [
+            (Vec3::Z, 1.2),
+            (Vec3::Z, 3.1),
+            (Vec3::new(0.6, 0.0, 0.8), 2.4),
+            (Vec3::X, 2.9),
+            (Vec3::new(0.6, 0.8, 0.0), -2.0),
+        ] {
+            let vp = Viewpoint {
+                position: Vec3::new(1.0, 2.0, 3.0),
+                orientation: glam::Quat::from_axis_angle(axis, angle),
+                ..Default::default()
+            };
+            let cam = OrbitCamera::from_viewpoint(&vp, Aabb { min: Vec3::splat(-1.0), max: Vec3::ONE });
+            let screen_up = cam.view().inverse().y_axis.truncate();
+            assert!(
+                (screen_up - vp.up()).length() < 1e-3,
+                "{axis} {angle}: screen up {screen_up}, viewpoint up {}",
+                vp.up()
+            );
+        }
     }
 
     #[test]
