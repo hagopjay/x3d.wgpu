@@ -525,6 +525,7 @@ fn inline_png(img: &image::RgbaImage, prefix: &str, repeat: bool) -> Option<Text
         path: PathBuf::from(format!("{prefix}:{:016x}", h.finish())),
         repeat_s: repeat,
         repeat_t: repeat,
+        mirror: [false; 2],
         inline: Some(bytes.into()),
         nearest: false,
     })
@@ -3749,17 +3750,17 @@ impl<'a, 'i> Loader<'a, 'i> {
     /// A 2D texture's TextureProperties (19775-1 18.4.9): `boundaryModeS/T` replace repeatS/T and
     /// `magnificationFilter` picks sharp or smooth texels. The renderer always mipmaps with 16× anisotropic
     /// filtering, so `minificationFilter`, `generateMipMaps`, `anisotropicDegree`, `textureCompression` and
-    /// `texturePriority` change nothing; a border (colour, width, CLAMP_TO_BOUNDARY) and MIRRORED_REPEAT are
-    /// approximated (the edge texel, and plain repeat).
+    /// `texturePriority` change nothing; a border (colour, width, CLAMP_TO_BOUNDARY) is approximated by the edge
+    /// texel.
     fn texture_properties(&mut self, el: Node<'a, 'i>, t: &mut TextureRef) -> Result<()> {
         let Some(p) = self.child(el, &["TextureProperties"])? else { return Ok(()) };
-        for (field, slot) in [("boundaryModeS", &mut t.repeat_s), ("boundaryModeT", &mut t.repeat_t)] {
+        let [mirror_s, mirror_t] = &mut t.mirror;
+        for (field, slot, mirror) in
+            [("boundaryModeS", &mut t.repeat_s, mirror_s), ("boundaryModeT", &mut t.repeat_t, mirror_t)]
+        {
+            *mirror = p.attribute(field) == Some("MIRRORED_REPEAT");
             match p.attribute(field) {
-                Some("REPEAT") => *slot = true,
-                Some("MIRRORED_REPEAT") => {
-                    *slot = true;
-                    self.scene.report.approximated("TextureProperties MIRRORED_REPEAT (drawn as REPEAT)");
-                }
+                Some("REPEAT" | "MIRRORED_REPEAT") => *slot = true,
                 Some("CLAMP" | "CLAMP_TO_EDGE") => *slot = false,
                 Some("CLAMP_TO_BOUNDARY") => {
                     *slot = false;
@@ -3831,6 +3832,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                 path: PathBuf::from(format!("data:{:016x}", h.finish())),
                 repeat_s: el.field_or("repeatS", true)?,
                 repeat_t: el.field_or("repeatT", true)?,
+                mirror: [false; 2],
                 inline: Some(bytes.into()),
                 nearest: false,
             }));
@@ -3843,6 +3845,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                     path: PathBuf::from(format!("provided:{u}")),
                     repeat_s: el.field_or("repeatS", true)?,
                     repeat_t: el.field_or("repeatT", true)?,
+                    mirror: [false; 2],
                     inline: Some((*b).clone().into()),
                     nearest: false,
                 }));
@@ -3863,6 +3866,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             path: path.canonicalize().unwrap_or(path),
             repeat_s: el.field_or("repeatS", true)?,
             repeat_t: el.field_or("repeatT", true)?,
+            mirror: [false; 2],
             inline: None,
             nearest: false,
         }))
@@ -3934,6 +3938,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             path: crate::scene::RenderedTexture::path(id),
             repeat_s: el.field_or("repeatS", true)?,
             repeat_t: el.field_or("repeatT", true)?,
+            mirror: [false; 2],
             inline: None,
             nearest: false,
         };
@@ -4045,6 +4050,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             path: PathBuf::from(format!("pixel:{:016x}", hs.finish())),
             repeat_s: el.field_or("repeatS", true)?,
             repeat_t: el.field_or("repeatT", true)?,
+            mirror: [false; 2],
             inline: Some(bytes.into()),
             nearest: true,
         }))
@@ -4736,7 +4742,7 @@ impl<'a, 'i> Loader<'a, 'i> {
         };
         let path = path.canonicalize().unwrap_or(path);
         // A binary glTF mesh file inlines as its triangles (see `glb_child`).
-        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) {
+        if is_gltf(&path) {
             return match std::fs::read(&path) {
                 Ok(bytes) => self.glb_child(&found_url, &bytes, &path),
                 Err(e) => {
@@ -4784,7 +4790,7 @@ impl<'a, 'i> Loader<'a, 'i> {
         };
         // A handed-over GLB mesh file inlines as its triangles, as one next to the scene does.
         let named = url.split('#').next().unwrap_or(url);
-        if bytes.starts_with(b"glTF") || named.to_ascii_lowercase().ends_with(".glb") {
+        if bytes.starts_with(b"glTF") || is_gltf(Path::new(named)) {
             return self.glb_child(url, &bytes, &PathBuf::from(url));
         }
         let key = PathBuf::from(url);
@@ -6315,6 +6321,11 @@ fn trs_of(n: Node<'_, '_>) -> Result<Trs> {
         scale_orientation: n.field_or("scaleOrientation", Quat::IDENTITY)?,
         center: n.field_or("center", Vec3::ZERO)?,
     })
+}
+
+/// A glTF file by its name: `.glb`, or `.gltf` (which must carry its buffers itself).
+fn is_gltf(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb") || e.eq_ignore_ascii_case("gltf"))
 }
 
 /// The bytes of a `data:[mime];base64,…` url, or `None`.

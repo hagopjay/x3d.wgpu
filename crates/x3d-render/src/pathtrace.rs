@@ -236,7 +236,7 @@ fn bits(u: u32) -> f32 {
 /// Decoded images, each once, packed into one texel array.
 #[derive(Default)]
 struct TextureSet {
-    images: Vec<(image::RgbaImage, u32)>, // picture, flags (1 repeat s, 2 repeat t, 4 nearest)
+    images: Vec<(image::RgbaImage, u32)>, // picture, flags (1 repeat s, 2 repeat t, 4 nearest, 8 mirror s, 16 mirror t)
     by_key: HashMap<(PathBuf, u32), u32>,
     alpha: Vec<bool>,
 }
@@ -247,7 +247,11 @@ impl TextureSet {
         if t.rendered_id().is_some() {
             return 0;
         }
-        let flags = u32::from(t.repeat_s) | u32::from(t.repeat_t) << 1 | u32::from(t.nearest) << 2;
+        let flags = u32::from(t.repeat_s)
+            | u32::from(t.repeat_t) << 1
+            | u32::from(t.nearest) << 2
+            | u32::from(t.repeat_s && t.mirror[0]) << 3
+            | u32::from(t.repeat_t && t.mirror[1]) << 4;
         let key = (t.path.clone(), flags);
         if let Some(&i) = self.by_key.get(&key) {
             return i;

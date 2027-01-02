@@ -1,25 +1,42 @@
-//! Binary glTF 2.0 (`.glb`) as mesh data for InlineGeometry: the geometry of every triangle primitive in the
-//! default scene, with node transforms applied, merged into one [`Polygons`].
+//! glTF 2.0 (`.glb`, or a `.gltf` that carries its buffers as `data:` urls) as mesh data for InlineGeometry: the
+//! geometry of every triangle primitive in the default scene, with node transforms applied, merged into one
+//! [`Polygons`].
 //!
-//! Kept: POSITION, NORMAL, COLOR_0 and TEXCOORD_0 (float, or normalized unsigned byte/short), indices
-//! (u8/u16/u32, or none), `byteStride`, node `matrix` or translation/rotation/scale. glTF is Y-up, right-handed,
-//! metres, like X3D, so positions are used as they are; texture `v` is flipped (`t = 1 - v`) because glTF's image
-//! origin is top-left and X3D's is bottom-left. A mirroring node transform flips the winding back.
+//! Kept: every attribute format of the specification and of KHR_mesh_quantization (float, and signed or unsigned
+//! bytes and shorts, normalized or not), `byteStride`, sparse accessors, indices (u8/u16/u32, or none), triangle
+//! lists, strips and fans, node `matrix` or translation/rotation/scale, EXT_mesh_gpu_instancing,
+//! KHR_node_visibility, morph targets at their default weights, skins at the pose the nodes give, both texture
+//! coordinate sets, KHR_texture_transform, and flat normals where a primitive has none. glTF is Y-up,
+//! right-handed, metres, like X3D, so positions are used as they are; texture `v` is flipped (`t = 1 - v`)
+//! because glTF's image origin is top-left and X3D's is bottom-left. A mirroring node transform flips the
+//! winding back.
 //!
-//! Not kept: materials and images (the X3D `Appearance` decides them), skins, morph targets, points and lines,
-//! KHR_mesh_quantization positions, Draco/meshopt compression (refused with a message), and external
-//! `buffers[].uri` (a `.glb` carries its own BIN chunk).
+//! [`shapes`] adds the materials: PhysicalMaterial or UnlitMaterial, the images, wrap modes, and the material
+//! extensions this engine draws (ior, specular, clearcoat, sheen, emissive strength).
 //!
-//! Every accessor is checked against its buffer view and the BIN chunk before it is read, and the merged corner
+//! Not kept: animations, cameras, lights, points and lines, Draco/meshopt compression (refused with a message)
+//! and buffers or images in files of their own. A Shape has one set of texture coordinates, so a material whose
+//! pictures are placed differently keeps those placed like its first one.
+//!
+//! Every accessor is checked against its buffer view and the buffer before it is read, and the merged corner
 //! count against [`crate::meshfile::MAX_CORNERS`], so a header cannot ask for more than the file holds.
 
-use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use serde_json::Value;
 
 use crate::geometry::{Binding, Polygons};
 use crate::meshfile::MAX_CORNERS;
 
 const MAGIC: &[u8; 4] = b"glTF";
+
+/// Deeper than this is a cycle, or as good as one.
+const MAX_DEPTH: usize = 64;
+
+/// More nodes than this in the scene are refused (a node reached twice counts twice).
+const MAX_VISITS: usize = 1 << 20;
 
 fn u32_at(b: &[u8], at: usize) -> Result<u32, String> {
     b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])).ok_or_else(|| "truncated GLB".to_owned())
@@ -55,236 +72,525 @@ fn idx(v: &Value, key: &str) -> Option<usize> {
     usize::try_from(v.get(key)?.as_u64()?).ok()
 }
 
-/// Where accessor `a` starts in the BIN chunk and where its bufferView ends, checked: offsets come from the file,
-/// so sums that overflow, and views that end past the chunk, are refused rather than wrapped.
-fn span(view: &Value, a: &Value, bin: &[u8], accessor: usize) -> Result<(usize, usize), String> {
-    let past = || format!("accessor {accessor} runs past its bufferView or the BIN chunk");
-    let view_start = idx(view, "byteOffset").unwrap_or(0);
-    let view_end = view_start
-        .checked_add(idx(view, "byteLength").ok_or("bufferView without byteLength")?)
-        .filter(|&e| e <= bin.len())
-        .ok_or_else(past)?;
-    let start = view_start.checked_add(idx(a, "byteOffset").unwrap_or(0)).ok_or_else(past)?;
-    Ok((start, view_end))
-}
-
-/// One accessor, read as f32 rows of `width` components (normalized integers scaled to 0..1).
-fn read_floats(gltf: &Value, bin: &[u8], accessor: usize, width: usize) -> Result<Vec<f32>, String> {
-    let a = gltf["accessors"].get(accessor).ok_or(format!("accessor {accessor} does not exist"))?;
-    let count = idx(a, "count").ok_or("accessor without count")?;
-    let comps = match a["type"].as_str() {
-        Some("SCALAR") => 1,
-        Some("VEC2") => 2,
-        Some("VEC3") => 3,
-        Some("VEC4") => 4,
-        t => return Err(format!("accessor {accessor}: type {t:?} is not read here")),
-    };
-    if comps != width {
-        return Err(format!("accessor {accessor}: {comps} components, {width} wanted"));
-    }
-    let ctype = a["componentType"].as_u64().unwrap_or(0);
-    let normalized = a["normalized"].as_bool().unwrap_or(false);
-    let size = match (ctype, normalized) {
-        (5126, _) => 4,
-        (5121, true) => 1,
-        (5123, true) => 2,
-        _ => {
-            return Err(format!(
-                "accessor {accessor}: componentType {ctype} (normalized {normalized}) is not read here"
-            ));
-        }
-    };
-    if count.saturating_mul(width) > MAX_CORNERS * 4 {
-        return Err(format!("accessor {accessor}: {count} elements is over the limit"));
-    }
-    let Some(view_i) = idx(a, "bufferView") else {
-        return Ok(vec![0.0; count * width]); // all zeros, as the spec says (sparse is not applied)
-    };
-    let view = gltf["bufferViews"].get(view_i).ok_or(format!("bufferView {view_i} does not exist"))?;
-    if idx(view, "buffer").unwrap_or(0) != 0 {
-        return Err("only buffer 0 (the GLB BIN chunk) is read".into());
-    }
-    let (start, view_end) = span(view, a, bin, accessor)?;
-    let elem = size * width;
-    let stride = idx(view, "byteStride").filter(|&s| s > 0).unwrap_or(elem);
-    if count > 0 {
-        let last = stride.checked_mul(count - 1).and_then(|r| r.checked_add(start)).and_then(|r| r.checked_add(elem));
-        if last.is_none_or(|l| l > view_end) {
-            return Err(format!("accessor {accessor} runs past its bufferView or the BIN chunk"));
-        }
-    }
-    let mut out = Vec::with_capacity(count * width);
-    for i in 0..count {
-        let row = start + i * stride;
-        for c in 0..width {
-            let at = row + c * size;
-            out.push(match size {
-                4 => f32::from_le_bytes([bin[at], bin[at + 1], bin[at + 2], bin[at + 3]]),
-                2 => f32::from(u16::from_le_bytes([bin[at], bin[at + 1]])) / 65535.0,
-                _ => f32::from(bin[at]) / 255.0,
-            });
-        }
-    }
-    Ok(out)
-}
-
-fn read_indices(gltf: &Value, bin: &[u8], accessor: usize, vertices: usize) -> Result<Vec<u32>, String> {
-    let a = gltf["accessors"].get(accessor).ok_or(format!("accessor {accessor} does not exist"))?;
-    let count = idx(a, "count").ok_or("accessor without count")?;
-    let size = match a["componentType"].as_u64() {
-        Some(5121) => 1,
-        Some(5123) => 2,
-        Some(5125) => 4,
-        t => return Err(format!("index accessor componentType {t:?}")),
-    };
-    if count > MAX_CORNERS {
-        return Err(format!("{count} indices is over the limit"));
-    }
-    let view_i = idx(a, "bufferView").ok_or("index accessor without bufferView")?;
-    let view = gltf["bufferViews"].get(view_i).ok_or(format!("bufferView {view_i} does not exist"))?;
-    let (start, view_end) = span(view, a, bin, accessor)?;
-    let end = start.checked_add(count * size).filter(|&e| e <= view_end);
-    let Some(end) = end else {
-        return Err("index accessor runs past its bufferView or the BIN chunk".into());
-    };
-    let b = &bin[start..end];
-    let out: Vec<u32> = match size {
-        1 => b.iter().map(|&x| u32::from(x)).collect(),
-        2 => b.chunks_exact(2).map(|c| u32::from(u16::from_le_bytes([c[0], c[1]]))).collect(),
-        _ => b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
-    };
-    if let Some(&bad) = out.iter().find(|&&i| i as usize >= vertices) {
-        return Err(format!("index {bad} is out of range (only {vertices} vertices)"));
-    }
-    Ok(out)
+fn list(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
 }
 
 fn floats(v: &Value) -> Option<Vec<f32>> {
     v.as_array()?.iter().map(|x| x.as_f64().map(|f| f as f32)).collect()
 }
 
+/// `n` numbers, or nothing.
+fn numbers<const N: usize>(v: &Value) -> Option<[f32; N]> {
+    floats(v)?.try_into().ok()
+}
+
 fn local_matrix(node: &Value) -> Mat4 {
-    if let Some(m) = floats(&node["matrix"]).filter(|m| m.len() == 16) {
-        return Mat4::from_cols_slice(&m);
+    if let Some(m) = numbers::<16>(&node["matrix"]) {
+        return Mat4::from_cols_array(&m);
     }
-    let t = floats(&node["translation"]).filter(|v| v.len() == 3).map_or(Vec3::ZERO, |v| Vec3::new(v[0], v[1], v[2]));
-    let r = floats(&node["rotation"])
-        .filter(|v| v.len() == 4)
-        .map_or(Quat::IDENTITY, |v| Quat::from_xyzw(v[0], v[1], v[2], v[3]).normalize());
-    let s = floats(&node["scale"]).filter(|v| v.len() == 3).map_or(Vec3::ONE, |v| Vec3::new(v[0], v[1], v[2]));
+    let t = numbers(&node["translation"]).map_or(Vec3::ZERO, Vec3::from_array);
+    let r = numbers(&node["rotation"]).map_or(Quat::IDENTITY, |q| Quat::from_array(q).normalize());
+    let s = numbers(&node["scale"]).map_or(Vec3::ONE, Vec3::from_array);
     Mat4::from_scale_rotation_translation(s, r, t)
 }
 
-/// Read a GLB's triangle geometry into one [`Polygons`] (per-corner normals, colours and texture coordinates
-/// when every primitive has them).
+/// How `m` carries normals: its cofactors, the inverse transpose without dividing by the determinant (so a
+/// flattened part still has normals), with the determinant's sign so that a mirror keeps them outward.
+fn normal_matrix(m: &Mat4) -> Mat3 {
+    let m = Mat3::from_mat4(*m);
+    let (a, b, c) = (m.x_axis, m.y_axis, m.z_axis);
+    let cofactors = Mat3::from_cols(b.cross(c), c.cross(a), a.cross(b));
+    if m.determinant() < 0.0 { cofactors * -1.0 } else { cofactors }
+}
+
+/// The bytes of a base64 `data:` url.
+fn data_url(uri: &str) -> Option<Vec<u8>> {
+    let (meta, payload) = uri.strip_prefix("data:")?.split_once(',')?;
+    if !meta.ends_with(";base64") {
+        return None;
+    }
+    crate::fields::base64_decode(payload)
+}
+
+/// Where a material's pictures lie on the surface: which TEXCOORD set, and KHR_texture_transform.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Placing {
+    set: usize,
+    offset: Vec2,
+    rotation: f32,
+    scale: Vec2,
+}
+
+impl Placing {
+    const PLAIN: Placing = Placing { set: 0, offset: Vec2::ZERO, rotation: 0.0, scale: Vec2::ONE };
+
+    fn of(info: &Value) -> Placing {
+        let t = &info["extensions"]["KHR_texture_transform"];
+        Placing {
+            set: idx(t, "texCoord").or(idx(info, "texCoord")).unwrap_or(0),
+            offset: numbers(&t["offset"]).map_or(Vec2::ZERO, Vec2::from_array),
+            rotation: t["rotation"].as_f64().unwrap_or(0.0) as f32,
+            scale: numbers(&t["scale"]).map_or(Vec2::ONE, Vec2::from_array),
+        }
+    }
+
+    /// Translation × rotation × scale. The turn is counter-clockwise as seen on the image, whose `v` runs down
+    /// (as the extension says in words, and as Khronos' viewer, three.js and Babylon.js do it).
+    fn apply(&self, uv: Vec2) -> Vec2 {
+        let (sin, cos) = self.rotation.sin_cos();
+        let p = uv * self.scale;
+        Vec2::new(cos * p.x + sin * p.y, cos * p.y - sin * p.x) + self.offset
+    }
+}
+
+/// The pictures of a material, with the field of the X3D material each goes into.
+fn pictures(mat: &Value) -> [(&'static str, &Value); 5] {
+    let pbr = &mat["pbrMetallicRoughness"];
+    [
+        ("baseTexture", &pbr["baseColorTexture"]),
+        ("metallicRoughnessTexture", &pbr["metallicRoughnessTexture"]),
+        ("normalTexture", &mat["normalTexture"]),
+        ("occlusionTexture", &mat["occlusionTexture"]),
+        ("emissiveTexture", &mat["emissiveTexture"]),
+    ]
+}
+
+/// The placing of a material's first picture; the Shape's texture coordinates follow it.
+fn placing(mat: &Value) -> Option<Placing> {
+    pictures(mat).iter().find(|(_, info)| idx(info, "index").is_some()).map(|(_, info)| Placing::of(info))
+}
+
+/// A glTF file with its buffers at hand.
+struct File<'a> {
+    gltf: Value,
+    /// Every buffer's bytes; `None` for one in a file of its own.
+    buffers: Vec<Option<Cow<'a, [u8]>>>,
+}
+
+/// A node of the scene, and where it is.
+struct Placed {
+    node: usize,
+    world: Mat4,
+}
+
+/// One primitive's corners, in the mesh's own space.
+struct Corners {
+    points: Vec<Vec3>,
+    normals: Option<Vec<Vec3>>,
+    uvs: Option<Vec<Vec2>>,
+    colors: Option<Vec<Vec4>>,
+    triangles: Vec<[u32; 3]>,
+}
+
+impl<'a> File<'a> {
+    fn open(bytes: &'a [u8]) -> Result<File<'a>, String> {
+        let text = bytes.trim_ascii_start();
+        let (gltf, bin) = if text.starts_with(b"{") {
+            (serde_json::from_slice(text).map_err(|e| format!("glTF JSON: {e}"))?, None)
+        } else {
+            let (json, bin) = chunks(bytes)?;
+            (json, Some(bin))
+        };
+        let buffers = list(&gltf["buffers"])
+            .enumerate()
+            .map(|(i, b)| match b["uri"].as_str() {
+                Some(uri) => data_url(uri).map(Cow::Owned),
+                None if i == 0 => bin.map(Cow::Borrowed),
+                None => None,
+            })
+            .collect();
+        Ok(File { gltf, buffers })
+    }
+
+    /// The bytes of a buffer view: checked, because offsets come from the file.
+    fn view(&self, i: usize) -> Result<(&[u8], &Value), String> {
+        let view = self.gltf["bufferViews"].get(i).ok_or(format!("bufferView {i} does not exist"))?;
+        let b = idx(view, "buffer").unwrap_or(0);
+        let buffer = self
+            .buffers
+            .get(b)
+            .ok_or(format!("buffer {b} does not exist"))?
+            .as_deref()
+            .ok_or(format!("buffer {b} is in a file of its own, which is not read here"))?;
+        let start = idx(view, "byteOffset").unwrap_or(0);
+        let len = idx(view, "byteLength").ok_or("bufferView without byteLength")?;
+        let bytes = start.checked_add(len).and_then(|end| buffer.get(start..end));
+        Ok((bytes.ok_or(format!("bufferView {i} runs past its buffer"))?, view))
+    }
+
+    /// `count` rows of `width` numbers from a buffer view, `size` bytes each, turned into `T` by `number`.
+    #[allow(clippy::too_many_arguments)]
+    fn rows<T>(
+        &self,
+        view: usize,
+        offset: usize,
+        count: usize,
+        width: usize,
+        size: usize,
+        number: impl Fn(&[u8]) -> T,
+        what: &str,
+    ) -> Result<Vec<T>, String> {
+        let past = || format!("{what} runs past its bufferView or the BIN chunk");
+        let (bytes, view) = self.view(view).map_err(|e| if e.contains("past") { past() } else { e })?;
+        let row = size * width;
+        let stride = idx(view, "byteStride").filter(|&s| s > 0).unwrap_or(row);
+        let mut out = Vec::new();
+        if count > 0 {
+            let last = stride.checked_mul(count - 1).and_then(|r| r.checked_add(offset)?.checked_add(row));
+            if last.is_none_or(|end| end > bytes.len()) {
+                return Err(past());
+            }
+            out.reserve_exact(count * width);
+            for i in 0..count {
+                let at = offset + i * stride;
+                out.extend(bytes[at..at + row].chunks_exact(size).map(&number));
+            }
+        }
+        Ok(out)
+    }
+
+    /// One accessor as rows of `width` numbers, the sparse part applied.
+    fn accessor<T: Clone + Default>(
+        &self,
+        i: usize,
+        width: usize,
+        number: impl Fn(u64, bool, &[u8]) -> T,
+    ) -> Result<Vec<T>, String> {
+        let a = self.gltf["accessors"].get(i).ok_or(format!("accessor {i} does not exist"))?;
+        let count = idx(a, "count").ok_or("accessor without count")?;
+        let comps = match a["type"].as_str() {
+            Some("SCALAR") => 1,
+            Some("VEC2") => 2,
+            Some("VEC3") => 3,
+            Some("VEC4") => 4,
+            Some("MAT4") => 16,
+            t => return Err(format!("accessor {i}: type {t:?} is not read here")),
+        };
+        if comps != width {
+            return Err(format!("accessor {i}: {comps} components, {width} wanted"));
+        }
+        let kind = a["componentType"].as_u64().unwrap_or(0);
+        let size = component_size(kind).ok_or(format!("accessor {i}: componentType {kind} is not read here"))?;
+        if count.saturating_mul(width) > MAX_CORNERS * 4 {
+            return Err(format!("accessor {i}: {count} elements is over the limit"));
+        }
+        let normalized = a["normalized"].as_bool().unwrap_or(false);
+        let number = |b: &[u8]| number(kind, normalized, b);
+        let what = format!("accessor {i}");
+        let mut out = match idx(a, "bufferView") {
+            Some(view) => self.rows(view, idx(a, "byteOffset").unwrap_or(0), count, width, size, number, &what)?,
+            None => vec![T::default(); count * width], // all zeros, as the specification says
+        };
+        if let Some(sparse) = a.get("sparse") {
+            let n = idx(sparse, "count").ok_or("sparse accessor without count")?;
+            if n > count {
+                return Err(format!("accessor {i}: {n} sparse values for {count} elements"));
+            }
+            let (at, values) = (&sparse["indices"], &sparse["values"]);
+            let view = |v: &Value| idx(v, "bufferView").ok_or("sparse accessor without bufferView");
+            let offset = |v: &Value| idx(v, "byteOffset").unwrap_or(0);
+            let at_kind = at["componentType"].as_u64().unwrap_or(0);
+            let at_size =
+                component_size(at_kind).ok_or(format!("accessor {i}: sparse indices of componentType {at_kind}"))?;
+            let places = self.rows(view(at)?, offset(at), n, 1, at_size, |b| whole(at_kind, b), &what)?;
+            let values = self.rows(view(values)?, offset(values), n, width, size, number, &what)?;
+            for (place, row) in places.iter().zip(values.chunks_exact(width)) {
+                let k = *place as usize;
+                if k >= count {
+                    return Err(format!("accessor {i}: sparse index {k} is out of range (only {count} elements)"));
+                }
+                out[k * width..(k + 1) * width].clone_from_slice(row);
+            }
+        }
+        Ok(out)
+    }
+
+    fn floats(&self, i: usize, width: usize) -> Result<Vec<f32>, String> {
+        self.accessor(i, width, number)
+    }
+
+    fn vec3s(&self, i: usize) -> Result<Vec<Vec3>, String> {
+        Ok(self.floats(i, 3)?.chunks_exact(3).map(Vec3::from_slice).collect())
+    }
+
+    fn indices(&self, i: usize, vertices: usize) -> Result<Vec<u32>, String> {
+        let out = self.accessor(i, 1, |kind, _, b| whole(kind, b))?;
+        if let Some(&bad) = out.iter().find(|&&k| k as usize >= vertices) {
+            return Err(format!("index {bad} is out of range (only {vertices} vertices)"));
+        }
+        Ok(out)
+    }
+
+    /// The nodes of the scene that are shown, each with its place in it. A node that KHR_node_visibility hides
+    /// hides what is under it, but goes on carrying a skin, so every node's place is in the map.
+    fn placed(&self) -> Result<(Vec<Placed>, HashMap<usize, Mat4>), String> {
+        let gltf = &self.gltf;
+        let child = |v: &Value| v.as_u64().and_then(|n| usize::try_from(n).ok());
+        let roots: Vec<usize> = match gltf["scenes"].get(idx(gltf, "scene").unwrap_or(0)) {
+            Some(s) => list(&s["nodes"]).filter_map(child).collect(),
+            None => (0..gltf["nodes"].as_array().map_or(0, Vec::len)).collect(),
+        };
+        let (mut shown, mut places) = (Vec::new(), HashMap::new());
+        let mut stack: Vec<_> = roots.into_iter().rev().map(|n| (n, Mat4::IDENTITY, 0, true)).collect();
+        let mut visits = 0;
+        while let Some((node, parent, depth, visible)) = stack.pop() {
+            visits += 1;
+            if depth > MAX_DEPTH || visits > MAX_VISITS {
+                return Err(format!("node hierarchy deeper than {MAX_DEPTH} (or a cycle)"));
+            }
+            let n = gltf["nodes"].get(node).ok_or(format!("node {node} does not exist"))?;
+            let world = parent * local_matrix(n);
+            let visible = visible && n["extensions"]["KHR_node_visibility"]["visible"].as_bool() != Some(false);
+            places.insert(node, world);
+            if visible {
+                shown.push(Placed { node, world });
+            }
+            stack.extend(list(&n["children"]).filter_map(child).map(|c| (c, world, depth + 1, visible)));
+        }
+        Ok((shown, places))
+    }
+
+    /// Where the mesh of a node is drawn: once, or once per instance (EXT_mesh_gpu_instancing).
+    fn instances(&self, node: &Value, world: Mat4) -> Result<Vec<Mat4>, String> {
+        let attributes = &node["extensions"]["EXT_mesh_gpu_instancing"]["attributes"];
+        let read = |name: &str, width| idx(attributes, name).map(|a| self.floats(a, width)).transpose();
+        let (t, r, s) = (read("TRANSLATION", 3)?, read("ROTATION", 4)?, read("SCALE", 3)?);
+        let lengths =
+            [t.as_ref().map(|v| v.len() / 3), r.as_ref().map(|v| v.len() / 4), s.as_ref().map(|v| v.len() / 3)];
+        let Some(count) = lengths.into_iter().flatten().min() else { return Ok(vec![world]) };
+        let vec3 = |v: &Option<Vec<f32>>, i: usize, or| v.as_ref().map_or(or, |v| Vec3::from_slice(&v[i * 3..]));
+        Ok((0..count)
+            .map(|i| {
+                let turn = r.as_ref().map_or(Quat::IDENTITY, |v| Quat::from_slice(&v[i * 4..]).normalize());
+                world * Mat4::from_scale_rotation_translation(vec3(&s, i, Vec3::ONE), turn, vec3(&t, i, Vec3::ZERO))
+            })
+            .collect())
+    }
+
+    /// For each vertex of a skinned primitive, the blend of its joints' matrices. The node's own transform
+    /// plays no part in it.
+    fn skinning(
+        &self,
+        skin: usize,
+        attributes: &Value,
+        vertices: usize,
+        places: &HashMap<usize, Mat4>,
+    ) -> Result<Vec<Mat4>, String> {
+        let skin = self.gltf["skins"].get(skin).ok_or(format!("skin {skin} does not exist"))?;
+        let binds = idx(skin, "inverseBindMatrices").map(|a| self.floats(a, 16)).transpose()?;
+        let mut joints = Vec::new();
+        for (i, joint) in list(&skin["joints"]).enumerate() {
+            let place = joint.as_u64().and_then(|n| places.get(&usize::try_from(n).ok()?));
+            let place = place.ok_or(format!("joint {i} of the skin is not in the scene"))?;
+            let bind = match &binds {
+                Some(b) => Mat4::from_cols_slice(b.get(i * 16..i * 16 + 16).ok_or("a joint has no bind matrix")?),
+                None => Mat4::IDENTITY,
+            };
+            joints.push(*place * bind);
+        }
+        let mut out = vec![Mat4::ZERO; vertices];
+        for set in 0.. {
+            let named = |name: &str| idx(attributes, &format!("{name}_{set}"));
+            let (Some(j), Some(w)) = (named("JOINTS"), named("WEIGHTS")) else { break };
+            let (j, w) = (self.accessor(j, 4, |kind, _, b| whole(kind, b))?, self.floats(w, 4)?);
+            if j.len() != vertices * 4 || w.len() != vertices * 4 {
+                return Err(format!("JOINTS_{set} or WEIGHTS_{set} is shorter than POSITION"));
+            }
+            for (k, (&joint, &weight)) in j.iter().zip(&w).enumerate() {
+                if weight != 0.0 {
+                    out[k / 4] += *joints.get(joint as usize).ok_or(format!("joint {joint} does not exist"))? * weight;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// A triangle primitive's corners with its morph targets applied, or `None` for points and lines.
+    fn corners(&self, prim: &Value, weights: &[f32]) -> Result<Option<Corners>, String> {
+        let mode = prim["mode"].as_u64().unwrap_or(4);
+        if !(4..=6).contains(&mode) {
+            return Ok(None);
+        }
+        let attrs = &prim["attributes"];
+        let mut points = self.vec3s(idx(attrs, "POSITION").ok_or("primitive without POSITION")?)?;
+        let n = points.len();
+        // glTF: every attribute of a primitive has the same count. One that is shorter would be read past its
+        // end by the vertex indices below.
+        let same = |name: &str, len: usize| {
+            if len == n { Ok(()) } else { Err(format!("{name} has {len} elements for {n} vertices")) }
+        };
+        let mut normals = idx(attrs, "NORMAL").map(|a| self.vec3s(a)).transpose()?;
+        if let Some(v) = &normals {
+            same("NORMAL", v.len())?;
+        }
+        let place =
+            idx(prim, "material").and_then(|m| placing(self.gltf["materials"].get(m)?)).unwrap_or(Placing::PLAIN);
+        let uv_name = format!("TEXCOORD_{}", place.set);
+        let mut uvs: Option<Vec<Vec2>> = match idx(attrs, &uv_name) {
+            Some(a) => Some(self.floats(a, 2)?.chunks_exact(2).map(Vec2::from_slice).collect()),
+            None => None,
+        };
+        if let Some(v) = &uvs {
+            same(&uv_name, v.len())?;
+        }
+        // COLOR_0: VEC3 or VEC4 vertex colours, which the Shape's material multiplies.
+        let width = |a: usize| if self.gltf["accessors"][a]["type"].as_str() == Some("VEC4") { 4 } else { 3 };
+        let colours = |a: usize, alpha: f32| -> Result<Vec<Vec4>, String> {
+            let w = width(a);
+            let row = |c: &[f32]| Vec4::new(c[0], c[1], c[2], if w == 4 { c[3] } else { alpha });
+            Ok(self.floats(a, w)?.chunks_exact(w).map(row).collect())
+        };
+        let mut colors = idx(attrs, "COLOR_0").map(|a| colours(a, 1.0)).transpose()?;
+        if let Some(v) = &colors {
+            same("COLOR_0", v.len())?;
+        }
+
+        for (target, &w) in list(&prim["targets"]).zip(weights).filter(|(_, w)| **w != 0.0) {
+            if let Some(a) = idx(target, "POSITION") {
+                points.iter_mut().zip(self.vec3s(a)?).for_each(|(p, d)| *p += d * w);
+            }
+            if let (Some(a), Some(v)) = (idx(target, "NORMAL"), &mut normals) {
+                v.iter_mut().zip(self.vec3s(a)?).for_each(|(p, d)| *p += d * w);
+            }
+            if let (Some(a), Some(v)) = (idx(target, &uv_name), &mut uvs) {
+                v.iter_mut().zip(self.floats(a, 2)?.chunks_exact(2)).for_each(|(p, d)| *p += Vec2::from_slice(d) * w);
+            }
+            if let (Some(a), Some(v)) = (idx(target, "COLOR_0"), &mut colors) {
+                v.iter_mut().zip(colours(a, 0.0)?).for_each(|(p, d)| *p = (*p + d * w).clamp(Vec4::ZERO, Vec4::ONE));
+            }
+        }
+        if let Some(v) = &mut uvs {
+            // The image's origin is top-left in glTF, bottom-left in X3D.
+            v.iter_mut().for_each(|p| {
+                let q = place.apply(*p);
+                *p = Vec2::new(q.x, 1.0 - q.y);
+            });
+        }
+
+        let order = match idx(prim, "indices") {
+            Some(a) => self.indices(a, n)?,
+            None => (0..n as u32).collect(),
+        };
+        let triangles = match mode {
+            4 => order.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
+            // Every other triangle of a strip turns the other way.
+            5 => order
+                .windows(3)
+                .enumerate()
+                .map(|(i, t)| if i % 2 == 0 { [t[0], t[1], t[2]] } else { [t[0], t[2], t[1]] })
+                .collect(),
+            _ => order.get(1..).unwrap_or(&[]).windows(2).map(|t| [t[0], t[1], order[0]]).collect(),
+        };
+        Ok(Some(Corners { points, normals, uvs, colors, triangles }))
+    }
+}
+
+fn component_size(kind: u64) -> Option<usize> {
+    match kind {
+        5120 | 5121 => Some(1),
+        5122 | 5123 => Some(2),
+        5125 | 5126 => Some(4),
+        _ => None,
+    }
+}
+
+/// An attribute's number: a float, or an integer as it stands or scaled to 0..1 (signed: -1..1).
+fn number(kind: u64, normalized: bool, b: &[u8]) -> f32 {
+    let (value, most) = match kind {
+        5120 => (f32::from(i8::from_le_bytes([b[0]])), 127.0),
+        5121 => (f32::from(b[0]), 255.0),
+        5122 => (f32::from(i16::from_le_bytes([b[0], b[1]])), 32767.0),
+        5123 => (f32::from(u16::from_le_bytes([b[0], b[1]])), 65535.0),
+        5125 => return u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32,
+        _ => return f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+    };
+    if normalized { (value / most).max(-1.0) } else { value }
+}
+
+/// An index or a joint number: unsigned, 1, 2 or 4 bytes. Anything else is no index at all.
+fn whole(kind: u64, b: &[u8]) -> u32 {
+    match kind {
+        5121 => u32::from(b[0]),
+        5123 => u32::from(u16::from_le_bytes([b[0], b[1]])),
+        5125 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        _ => u32::MAX,
+    }
+}
+
+/// Read a file's triangle geometry into one [`Polygons`] (per-corner normals, colours and texture coordinates
+/// where the primitives have them).
 pub fn read(glb: &[u8]) -> Result<Polygons, String> {
     read_part(glb, None)
 }
 
 /// [`read`], or with `Some(material)` only the primitives that use that material (`Some(None)`: those with
-/// none). This is how each material of a GLB gets a Shape of its own (see [`shapes`]).
+/// none). This is how each material of a file gets a Shape of its own (see [`shapes`]).
 pub fn read_part(glb: &[u8], only: Option<Option<usize>>) -> Result<Polygons, String> {
-    let (gltf, bin) = chunks(glb)?;
-    for ext in gltf["extensionsRequired"].as_array().into_iter().flatten() {
+    let file = File::open(glb)?;
+    let gltf = &file.gltf;
+    for ext in list(&gltf["extensionsRequired"]) {
         let e = ext.as_str().unwrap_or("?");
-        if matches!(e, "KHR_draco_mesh_compression" | "EXT_meshopt_compression" | "KHR_mesh_quantization") {
+        if matches!(e, "KHR_draco_mesh_compression" | "EXT_meshopt_compression" | "KHR_meshopt_compression") {
             return Err(format!("{e} is required and not supported"));
         }
     }
-    let scene_i = idx(&gltf, "scene").unwrap_or(0);
-    let roots: Vec<usize> = match gltf["scenes"].get(scene_i) {
-        Some(s) => s["nodes"].as_array().into_iter().flatten().filter_map(|n| n.as_u64().map(|x| x as usize)).collect(),
-        None => (0..gltf["nodes"].as_array().map_or(0, Vec::len)).collect(),
-    };
+    let (shown, places) = file.placed()?;
     let (mut points, mut faces) = (Vec::<Vec3>::new(), Vec::<Vec<u32>>::new());
     let (mut normals, mut texcoords) = (Vec::<Vec<Vec3>>::new(), Vec::<Vec<Vec3>>::new());
-    let (mut colors, mut all_c) = (Vec::<Vec<Vec4>>::new(), true);
-    let (mut all_n, mut all_t) = (true, true);
-    let mut stack: Vec<(usize, Mat4, usize)> = roots.into_iter().map(|n| (n, Mat4::IDENTITY, 0)).collect();
-    while let Some((ni, parent, depth)) = stack.pop() {
-        if depth > 64 {
-            return Err("node hierarchy deeper than 64 (or a cycle)".into());
-        }
-        let node = gltf["nodes"].get(ni).ok_or(format!("node {ni} does not exist"))?;
-        let world = parent * local_matrix(node);
-        for c in node["children"].as_array().into_iter().flatten() {
-            if let Some(c) = c.as_u64() {
-                stack.push((c as usize, world, depth + 1));
-            }
-        }
+    let mut colors = Vec::<Vec<Vec4>>::new();
+    let (mut any_n, mut any_t, mut any_c) = (false, false, false);
+    for Placed { node, world } in shown {
+        let node = &gltf["nodes"][node];
         let Some(mi) = idx(node, "mesh") else { continue };
         let mesh = gltf["meshes"].get(mi).ok_or(format!("mesh {mi} does not exist"))?;
-        let nmat = Mat3::from_mat4(world).inverse().transpose();
-        let flip = Mat3::from_mat4(world).determinant() < 0.0;
-        for prim in mesh["primitives"].as_array().into_iter().flatten() {
-            if prim["mode"].as_u64().unwrap_or(4) != 4 {
-                continue; // points, lines and strips are not InlineGeometry triangles
-            }
+        let weights = floats(&node["weights"]).or_else(|| floats(&mesh["weights"])).unwrap_or_default();
+        let skin = idx(node, "skin");
+        let spots = if skin.is_some() { vec![Mat4::IDENTITY] } else { file.instances(node, world)? };
+        for prim in list(&mesh["primitives"]) {
             if only.is_some_and(|m| m != idx(prim, "material")) {
                 continue;
             }
-            let attrs = &prim["attributes"];
-            let pos_i = idx(attrs, "POSITION").ok_or("primitive without POSITION")?;
-            let pos = read_floats(&gltf, bin, pos_i, 3)?;
-            let nv = pos.len() / 3;
-            let nor = idx(attrs, "NORMAL").map(|a| read_floats(&gltf, bin, a, 3)).transpose()?;
-            let uv = idx(attrs, "TEXCOORD_0").map(|a| read_floats(&gltf, bin, a, 2)).transpose()?;
-            // COLOR_0: VEC3 or VEC4 vertex colours, which the Shape's material multiplies.
-            let (col, col_w) = match idx(attrs, "COLOR_0") {
-                Some(a) => {
-                    let w =
-                        if gltf["accessors"].get(a).and_then(|x| x["type"].as_str()) == Some("VEC4") { 4 } else { 3 };
-                    (Some(read_floats(&gltf, bin, a, w)?), w)
-                }
-                None => (None, 3),
-            };
-            // glTF: every attribute of a primitive has the same count. One that is shorter would be read past
-            // its end by the vertex indices below.
-            for (name, values, width) in [("NORMAL", &nor, 3), ("COLOR_0", &col, col_w), ("TEXCOORD_0", &uv, 2)] {
-                if let Some(v) = values {
-                    if v.len() != nv * width {
-                        return Err(format!("{name} has {} elements for {nv} vertices", v.len() / width));
-                    }
-                }
-            }
-            let ind = match idx(prim, "indices") {
-                Some(a) => read_indices(&gltf, bin, a, nv)?,
-                None => (0..nv as u32).collect(),
-            };
-            if points.len() + nv > MAX_CORNERS || faces.len() * 3 + ind.len() > MAX_CORNERS {
+            let Some(c) = file.corners(prim, &weights)? else { continue };
+            let nv = c.points.len();
+            let more = spots.len().saturating_mul(nv.max(c.triangles.len() * 3));
+            if more > MAX_CORNERS || points.len() + more > MAX_CORNERS || faces.len() * 3 + more > MAX_CORNERS {
                 return Err(format!("more than {MAX_CORNERS} corners"));
             }
-            let base = points.len() as u32;
-            points.extend(pos.chunks_exact(3).map(|p| world.transform_point3(Vec3::new(p[0], p[1], p[2]))));
-            all_n &= nor.is_some();
-            all_c &= col.is_some();
-            all_t &= uv.is_some();
-            for tri in ind.chunks_exact(3) {
-                let t = if flip { [tri[0], tri[2], tri[1]] } else { [tri[0], tri[1], tri[2]] };
-                faces.push(t.iter().map(|&i| base + i).collect());
-                if let Some(n) = &nor {
-                    normals.push(
-                        t.iter()
-                            .map(|&i| {
-                                (nmat * Vec3::from_slice(&n[i as usize * 3..i as usize * 3 + 3])).normalize_or_zero()
-                            })
-                            .collect(),
-                    );
+            let bones = match skin {
+                Some(s) if attribute(prim, "JOINTS_0") && attribute(prim, "WEIGHTS_0") => {
+                    Some(file.skinning(s, &prim["attributes"], nv, &places)?)
                 }
-                if let Some(u) = &uv {
-                    texcoords.push(
-                        t.iter().map(|&i| Vec3::new(u[i as usize * 2], 1.0 - u[i as usize * 2 + 1], 0.0)).collect(),
-                    );
-                }
-                if let Some(c) = &col {
-                    colors.push(
-                        t.iter()
-                            .map(|&i| {
-                                let at = i as usize * col_w;
-                                Vec4::new(c[at], c[at + 1], c[at + 2], if col_w == 4 { c[at + 3] } else { 1.0 })
-                            })
+                _ => None,
+            };
+            any_n |= c.normals.is_some();
+            any_t |= c.uvs.is_some();
+            any_c |= c.colors.is_some();
+            for spot in &spots {
+                let base = points.len() as u32;
+                let (nmat, mirrored) = (normal_matrix(spot), Mat3::from_mat4(*spot).determinant() < 0.0);
+                let at = |i: u32| bones.as_ref().map(|b| &b[i as usize]);
+                points.extend(
+                    c.points.iter().enumerate().map(|(i, &p)| at(i as u32).unwrap_or(spot).transform_point3(p)),
+                );
+                for t in &c.triangles {
+                    let flip = at(t[0]).map_or(mirrored, |m| Mat3::from_mat4(*m).determinant() < 0.0);
+                    let t = if flip { [t[0], t[2], t[1]] } else { *t };
+                    let corner = t.map(|i| points[base as usize + i as usize]);
+                    faces.push(t.iter().map(|&i| base + i).collect());
+                    // No normals: flat ones, as the specification asks.
+                    let flat = (corner[1] - corner[0]).cross(corner[2] - corner[0]).normalize_or_zero();
+                    normals.push(match &c.normals {
+                        Some(n) => t
+                            .iter()
+                            .map(|&i| (at(i).map_or(nmat, normal_matrix) * n[i as usize]).normalize_or_zero())
                             .collect(),
-                    );
+                        None => vec![flat; 3],
+                    });
+                    let uv = |i: u32| c.uvs.as_ref().map_or(Vec2::ZERO, |v| v[i as usize]).extend(0.0);
+                    texcoords.push(t.iter().map(|&i| uv(i)).collect());
+                    let color = |i: u32| c.colors.as_ref().map_or(Vec4::ONE, |v| v[i as usize]);
+                    colors.push(t.iter().map(|&i| color(i)).collect());
                 }
             }
         }
@@ -292,21 +598,28 @@ pub fn read_part(glb: &[u8], only: Option<Option<usize>>) -> Result<Polygons, St
     if faces.is_empty() {
         return Err("no triangle primitives in the default scene".into());
     }
+    // An InlineGeometry whose file says nothing about normals or texture coordinates has X3D's own: smooth
+    // or faceted by its `smooth` field, and mapped over its box. A Shape made of a file's material has glTF's.
+    let part = only.is_some();
     Ok(Polygons {
         points,
         faces,
-        colors: if all_c { Binding::PerCorner(colors) } else { Binding::None },
-        normals: if all_n { Binding::PerCorner(normals) } else { Binding::None },
-        texcoords: if all_t { Binding::PerCorner(texcoords) } else { Binding::None },
+        colors: if any_c { Binding::PerCorner(colors) } else { Binding::None },
+        normals: if any_n || part { Binding::PerCorner(normals) } else { Binding::None },
+        texcoords: if any_t || part { Binding::PerCorner(texcoords) } else { Binding::None },
         ccw: true,
         crease_angle: std::f32::consts::PI,
     })
 }
 
+fn attribute(prim: &Value, name: &str) -> bool {
+    idx(&prim["attributes"], name).is_some()
+}
+
 /// More materials than this and the file loads as one untextured Shape: each material re-reads the geometry.
 const MAX_PARTS: usize = 256;
 
-/// A GLB as X3D Shapes, one per material, so that an `Inline`d model keeps its colours and images.
+/// A glTF file as X3D Shapes, one per material, so that an `Inline`d model keeps its colours and images.
 #[derive(Debug)]
 pub struct Shapes {
     /// The Shapes, as XML for a `<Scene>`.
@@ -321,119 +634,151 @@ fn quoted(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('\'', "&apos;")
 }
 
-/// `name` is what the GLB's bytes are handed over as; the Shapes' geometry and images are named after it.
+/// `name` is what the file's bytes are handed over as; the Shapes' geometry and images are named after it.
 pub fn shapes(name: &str, glb: &[u8]) -> Result<Shapes, String> {
-    let (gltf, bin) = chunks(glb)?;
+    let file = File::open(glb)?;
+    let gltf = &file.gltf;
     let mut used: Vec<Option<usize>> = Vec::new();
-    for node in gltf["nodes"].as_array().into_iter().flatten() {
-        let Some(mesh) = idx(node, "mesh").and_then(|m| gltf["meshes"].get(m)) else { continue };
-        for prim in mesh["primitives"].as_array().into_iter().flatten() {
+    for Placed { node, .. } in file.placed()?.0 {
+        let Some(mesh) = idx(&gltf["nodes"][node], "mesh").and_then(|m| gltf["meshes"].get(m)) else { continue };
+        for prim in list(&mesh["primitives"]) {
             let m = idx(prim, "material");
-            if prim["mode"].as_u64().unwrap_or(4) == 4 && !used.contains(&m) && used.len() <= MAX_PARTS {
+            let triangles = (4..=6).contains(&prim["mode"].as_u64().unwrap_or(4));
+            if triangles && !used.contains(&m) && used.len() <= MAX_PARTS {
                 used.push(m);
             }
         }
     }
     let mut out = Shapes { xml: String::new(), images: Vec::new() };
-    let geometry = |part: &str| format!("<InlineGeometry url='\"{}{part}\"'/>", quoted(name));
+    let shape = |look: &str, part: &str, solid: bool| {
+        format!("<Shape>{look}<InlineGeometry solid='{solid}' url='\"{}{part}\"'/></Shape>", quoted(name))
+    };
     if used.is_empty() || used.len() > MAX_PARTS {
-        out.xml = format!("<Shape><Appearance>{DEFAULT_MATERIAL}</Appearance>{}</Shape>", geometry(""));
+        out.xml = shape("<Appearance><Material diffuseColor='0.8 0.8 0.82'/></Appearance>", "", false);
         return Ok(out);
     }
-    // Images may share or overlap BIN ranges; bound what a small file can make us copy.
-    let mut budget = bin.len().saturating_mul(2);
+    // Images may share or overlap ranges of a buffer; bound what a small file can make us copy.
+    let mut budget = glb.len().saturating_mul(2);
     for m in used {
         let part = match m {
             Some(i) => format!("#part={i}"),
             None => "#part=none".to_owned(),
         };
-        let look = match m.and_then(|i| gltf["materials"].get(i)) {
-            Some(mat) => appearance(&gltf, bin, mat, name, &mut out.images, &mut budget),
-            None => format!("<Appearance>{DEFAULT_MATERIAL}</Appearance>"),
-        };
-        out.xml.push_str(&format!("<Shape>{look}{}</Shape>", geometry(&part)));
+        // No material is the default one: white, metallic and rough.
+        let mat = m.and_then(|i| gltf["materials"].get(i)).unwrap_or(&Value::Null);
+        let look = appearance(&file, mat, name, &mut out.images, &mut budget);
+        out.xml.push_str(&shape(&look, &part, mat["doubleSided"].as_bool() != Some(true)));
     }
     Ok(out)
 }
 
-const DEFAULT_MATERIAL: &str = "<Material diffuseColor='0.8 0.8 0.82'/>";
+/// The material extensions the engine draws, as the metadata it reads them from (`khr_materials` in the
+/// parser). One whose factor is multiplied by a picture is left out, because the picture would be.
+fn extensions(mat: &Value) -> String {
+    let mut out = String::new();
+    for (ext, fields) in [
+        ("KHR_materials_ior", &["ior"][..]),
+        ("KHR_materials_specular", &["specularFactor", "specularColorFactor"]),
+        ("KHR_materials_clearcoat", &["clearcoatFactor", "clearcoatRoughnessFactor"]),
+        ("KHR_materials_sheen", &["sheenColorFactor", "sheenRoughnessFactor"]),
+        ("KHR_materials_emissive_strength", &["emissiveStrength"]),
+    ] {
+        let Some(set) = mat["extensions"][ext].as_object() else { continue };
+        if set.keys().any(|k| k.ends_with("Texture")) {
+            continue;
+        }
+        out.push_str(&format!("<MetadataSet containerField='metadata' name='{ext}'>"));
+        for field in fields {
+            let v = &mat["extensions"][ext][field];
+            let Some(v) = v.as_f64().map(|x| vec![x as f32]).or_else(|| floats(v)) else { continue };
+            let v: Vec<String> = v.iter().map(f32::to_string).collect();
+            out.push_str(&format!("<MetadataFloat containerField='value' name='{field}' value='{}'/>", v.join(" ")));
+        }
+        out.push_str("</MetadataSet>");
+    }
+    out
+}
 
-/// A glTF material as an X3D 4 `Appearance` with a `PhysicalMaterial` (glTF's own model).
-fn appearance(
-    gltf: &Value,
-    bin: &[u8],
-    mat: &Value,
-    name: &str,
-    images: &mut Vec<(String, Vec<u8>)>,
-    budget: &mut usize,
-) -> String {
+/// A glTF material as an X3D 4 `Appearance` with a `PhysicalMaterial` (glTF's own model), or an
+/// `UnlitMaterial` for KHR_materials_unlit.
+fn appearance(file: &File, mat: &Value, name: &str, images: &mut Vec<(String, Vec<u8>)>, budget: &mut usize) -> String {
+    let gltf = &file.gltf;
     let unit = |v: f32, or: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { or };
     let factor = |v: &Value, or: f32| v.as_f64().map_or(or, |f| unit(f as f32, or));
     let pbr = &mat["pbrMetallicRoughness"];
-    let base = floats(&pbr["baseColorFactor"]).filter(|v| v.len() == 4).unwrap_or_else(|| vec![1.0; 4]);
-    let glow = floats(&mat["emissiveFactor"]).filter(|v| v.len() == 3).unwrap_or_else(|| vec![0.0; 3]);
+    let base = numbers(&pbr["baseColorFactor"]).unwrap_or([1.0; 4]).map(|v| unit(v, 1.0));
+    let glow = numbers(&mat["emissiveFactor"]).unwrap_or([0.0; 3]).map(|v| unit(v, 0.0));
+    let unlit = !mat["extensions"]["KHR_materials_unlit"].is_null();
     let mode = match mat["alphaMode"].as_str() {
         Some("MASK") => "MASK",
         Some("BLEND") => "BLEND",
         _ => "OPAQUE",
     };
-    let transparency = if mode == "OPAQUE" { 0.0 } else { 1.0 - unit(base[3], 1.0) };
+    let transparency = if mode == "OPAQUE" { 0.0 } else { 1.0 - base[3] };
+    let place = placing(mat);
     let mut textures = String::new();
-    for (field, info) in [
-        ("baseTexture", &pbr["baseColorTexture"]),
-        ("metallicRoughnessTexture", &pbr["metallicRoughnessTexture"]),
-        ("normalTexture", &mat["normalTexture"]),
-        ("occlusionTexture", &mat["occlusionTexture"]),
-        ("emissiveTexture", &mat["emissiveTexture"]),
-    ] {
-        // Only the first texture coordinate set is read.
-        if idx(info, "texCoord").unwrap_or(0) != 0 {
+    for (field, info) in pictures(mat) {
+        // An unlit surface shows its base picture as it is, and no other.
+        let field = match (unlit, field) {
+            (true, "baseTexture") => "emissiveTexture",
+            (true, _) => continue,
+            _ => field,
+        };
+        if Some(Placing::of(info)) != place {
             continue;
         }
         let Some(texture) = idx(info, "index").and_then(|i| gltf["textures"].get(i)) else { continue };
         let Some(image) = idx(texture, "source") else { continue };
         let url = format!("{name}#image={image}");
         if !images.iter().any(|(n, _)| *n == url) {
-            let Some(bytes) = image_bytes(gltf, bin, image).filter(|b| b.len() <= *budget) else { continue };
+            let Some(bytes) = image_bytes(file, image).filter(|b| b.len() <= *budget) else { continue };
             *budget -= bytes.len();
-            images.push((url.clone(), bytes.to_vec()));
+            images.push((url.clone(), bytes.into_owned()));
         }
-        // 33071 is CLAMP_TO_EDGE; a mirrored repeat is drawn as a plain one.
         let sampler = idx(texture, "sampler").and_then(|i| gltf["samplers"].get(i));
-        let repeats = |wrap: &str| sampler.and_then(|s| s[wrap].as_u64()) != Some(33071);
+        let wrap = |field: &str| match sampler.and_then(|s| s[field].as_u64()) {
+            Some(33071) => "CLAMP_TO_EDGE",
+            Some(33648) => "MIRRORED_REPEAT",
+            _ => "REPEAT",
+        };
+        let sharp = sampler.and_then(|s| s["magFilter"].as_u64()) == Some(9728);
+        let filter = if sharp { "NEAREST_PIXEL" } else { "AVG_PIXEL" };
         textures.push_str(&format!(
-            "<ImageTexture containerField='{field}' url='\"{}\"' repeatS='{}' repeatT='{}'/>",
+            "<ImageTexture containerField='{field}' url='\"{}\"'><TextureProperties boundaryModeS='{}' \
+             boundaryModeT='{}' magnificationFilter='{filter}'/></ImageTexture>",
             quoted(&url),
-            repeats("wrapS"),
-            repeats("wrapT"),
+            wrap("wrapS"),
+            wrap("wrapT"),
         ));
     }
+    let look = format!("<Appearance alphaMode='{mode}' alphaCutoff='{}'>", factor(&mat["alphaCutoff"], 0.5));
+    let rgb = |c: &[f32]| format!("{} {} {}", c[0], c[1], c[2]);
+    if unlit {
+        return format!(
+            "{look}<UnlitMaterial emissiveColor='{}' transparency='{transparency}'>{textures}</UnlitMaterial></Appearance>",
+            rgb(&base)
+        );
+    }
+    let scale = mat["normalTexture"]["scale"].as_f64().map_or(1.0, |s| s as f32);
     format!(
-        "<Appearance alphaMode='{mode}' alphaCutoff='{}'><PhysicalMaterial baseColor='{} {} {}' transparency='{transparency}' \
-         metallic='{}' roughness='{}' emissiveColor='{} {} {}' normalScale='{}' occlusionStrength='{}'>{textures}\
-         </PhysicalMaterial></Appearance>",
-        factor(&mat["alphaCutoff"], 0.5),
-        unit(base[0], 1.0),
-        unit(base[1], 1.0),
-        unit(base[2], 1.0),
+        "{look}<PhysicalMaterial baseColor='{}' transparency='{transparency}' metallic='{}' roughness='{}' \
+         emissiveColor='{}' normalScale='{scale}' occlusionStrength='{}'>{}{textures}</PhysicalMaterial></Appearance>",
+        rgb(&base),
         factor(&pbr["metallicFactor"], 1.0),
         factor(&pbr["roughnessFactor"], 1.0),
-        unit(glow[0], 0.0),
-        unit(glow[1], 0.0),
-        unit(glow[2], 0.0),
-        factor(&mat["normalTexture"]["scale"], 1.0),
+        rgb(&glow),
         factor(&mat["occlusionTexture"]["strength"], 1.0),
+        extensions(mat),
     )
 }
 
-/// The bytes of an image kept in the BIN chunk (images given as a `uri` are not read).
-fn image_bytes<'a>(gltf: &Value, bin: &'a [u8], image: usize) -> Option<&'a [u8]> {
-    let view = gltf["bufferViews"].get(idx(gltf["images"].get(image)?, "bufferView")?)?;
-    if idx(view, "buffer").unwrap_or(0) != 0 {
-        return None;
+/// The bytes of an image kept in a buffer or in a `data:` url (one in a file of its own is not read).
+fn image_bytes<'f>(file: &'f File, image: usize) -> Option<Cow<'f, [u8]>> {
+    let image = file.gltf["images"].get(image)?;
+    match image["uri"].as_str() {
+        Some(uri) => data_url(uri).map(Cow::Owned),
+        None => file.view(idx(image, "bufferView")?).ok().map(|(bytes, _)| Cow::Borrowed(bytes)),
     }
-    let start = idx(view, "byteOffset").unwrap_or(0);
-    bin.get(start..start.checked_add(idx(view, "byteLength")?)?)
 }
 
 #[cfg(test)]
@@ -592,6 +937,224 @@ mod tests {
         g = glb(&json, &bin);
         let p = read(&g).unwrap();
         assert_eq!(p.points[0], Vec3::new(1., 5., 0.));
+    }
+
+    /// The quad with its JSON changed; `more` is added to its BIN chunk (which holds 140 bytes before it).
+    fn changed(more: &[u8], change: impl FnOnce(&mut Value)) -> Vec<u8> {
+        let g = quad(&serde_json::json!({"mesh": 0}));
+        let (mut json, bin) = chunks(&g).unwrap();
+        change(&mut json);
+        glb(&json, &[bin, more].concat())
+    }
+
+    /// Adds a tightly packed accessor over `at..at + len` of the BIN chunk, and gives its number.
+    fn added(json: &mut Value, at: usize, len: usize, kind: u64, count: usize, ty: &str) -> usize {
+        let view = json["bufferViews"].as_array().unwrap().len();
+        let list = json["bufferViews"].as_array_mut().unwrap();
+        list.push(serde_json::json!({"buffer": 0, "byteOffset": at, "byteLength": len}));
+        let accessor = json["accessors"].as_array().unwrap().len();
+        let list = json["accessors"].as_array_mut().unwrap();
+        list.push(serde_json::json!({"bufferView": view, "componentType": kind, "count": count, "type": ty}));
+        accessor
+    }
+
+    /// Where the corners of every triangle are.
+    fn corners(p: &Polygons) -> Vec<Vec<Vec3>> {
+        p.faces.iter().map(|f| f.iter().map(|&i| p.points[i as usize]).collect()).collect()
+    }
+
+    #[test]
+    fn strips_and_fans_are_the_same_triangles() {
+        let list = read(&changed(&[], |_| ())).unwrap();
+        let points = [Vec3::ZERO, Vec3::X, Vec3::new(1., 0., -1.), Vec3::new(0., 0., -1.)];
+        for (mode, order, want) in
+            [(5, [1u16, 2, 0, 3], [[1, 2, 0], [2, 3, 0]]), (6, [0, 1, 2, 3], [[1, 2, 0], [2, 3, 0]])]
+        {
+            let order: Vec<u8> = order.iter().flat_map(|x| x.to_le_bytes()).collect();
+            let p = read(&changed(&order, |j| {
+                let a = added(j, 140, 8, 5123, 4, "SCALAR");
+                j["meshes"][0]["primitives"][0]["indices"] = serde_json::json!(a);
+                j["meshes"][0]["primitives"][0]["mode"] = serde_json::json!(mode);
+            }))
+            .unwrap();
+            assert_eq!(corners(&p), want.map(|t| t.map(|i| points[i]).to_vec()), "mode {mode}");
+            // Every triangle faces the way it does in the list.
+            for t in corners(&p).iter().chain(&corners(&list)) {
+                assert!((t[1] - t[0]).cross(t[2] - t[0]).y > 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_values_replace_the_points_they_name() {
+        // Point 2 goes to (5, 6, 7): over the buffer view, over an interleaved one, and over nothing.
+        let more = [2u16.to_le_bytes().to_vec(), vec![0, 0], f32s(&[5., 6., 7.])].concat();
+        let sparse = |j: &mut Value| {
+            let (at, to) = (added(j, 140, 2, 5123, 1, "SCALAR"), added(j, 144, 12, 5126, 1, "VEC3"));
+            j["accessors"][0]["sparse"] = serde_json::json!({"count": 1,
+                "indices": {"bufferView": j["accessors"][at]["bufferView"], "componentType": 5123},
+                "values": {"bufferView": j["accessors"][to]["bufferView"]}});
+        };
+        let p = read(&changed(&more, sparse)).unwrap();
+        assert_eq!(p.points, [Vec3::ZERO, Vec3::X, Vec3::new(5., 6., 7.), Vec3::new(0., 0., -1.)]);
+        let p = read(&changed(&more, |j| {
+            sparse(j);
+            j["bufferViews"][0]["byteStride"] = serde_json::json!(24);
+            j["bufferViews"][0]["byteLength"] = serde_json::json!(96);
+        }))
+        .unwrap();
+        assert_eq!(p.points[..3], [Vec3::ZERO, Vec3::new(1., 0., -1.), Vec3::new(5., 6., 7.)]);
+        let nothing = |j: &mut Value| {
+            sparse(j);
+            j["accessors"][0].as_object_mut().unwrap().remove("bufferView");
+        };
+        let p = read(&changed(&more, nothing)).unwrap();
+        assert_eq!(p.points, [Vec3::ZERO, Vec3::ZERO, Vec3::new(5., 6., 7.), Vec3::ZERO]);
+
+        let past = [9u16.to_le_bytes().to_vec(), vec![0; 14]].concat();
+        assert!(read(&changed(&past, sparse)).unwrap_err().contains("sparse index 9 is out of range"));
+        let many = |j: &mut Value| {
+            sparse(j);
+            j["accessors"][0]["sparse"]["count"] = serde_json::json!(5);
+        };
+        assert!(read(&changed(&more, many)).unwrap_err().contains("5 sparse values for 4 elements"));
+    }
+
+    #[test]
+    fn whole_numbers_are_scaled_when_the_file_says_so() {
+        let points: Vec<u8> =
+            [0i16, 0, 0, 32767, 0, 0, 32767, 0, -32768, 0, 0, -32767].iter().flat_map(|x| x.to_le_bytes()).collect();
+        for (normalized, one) in [(true, 1.0), (false, 32767.0)] {
+            let p = read(&changed(&points, |j| {
+                let a = added(j, 140, 24, 5122, 4, "VEC3");
+                j["accessors"][a]["normalized"] = serde_json::json!(normalized);
+                j["meshes"][0]["primitives"][0]["attributes"]["POSITION"] = serde_json::json!(a);
+                j["extensionsRequired"] = serde_json::json!(["KHR_mesh_quantization"]);
+            }))
+            .unwrap();
+            assert_eq!(p.points[1], Vec3::X * one);
+            // -32768 of 32767 is no less than -1.
+            assert_eq!(p.points[2].z, if normalized { -1.0 } else { -32768.0 });
+        }
+    }
+
+    #[test]
+    fn morph_targets_move_the_points_by_their_weights() {
+        let up = f32s(&[0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1., 0.]);
+        let morph = |j: &mut Value| {
+            let a = added(j, 140, 48, 5126, 4, "VEC3");
+            j["meshes"][0]["primitives"][0]["targets"] = serde_json::json!([{"POSITION": a}]);
+            j["meshes"][0]["weights"] = serde_json::json!([0.5]);
+        };
+        assert_eq!(read(&changed(&up, morph)).unwrap().points[1], Vec3::new(1., 0.5, 0.));
+        // The node's weights go before the mesh's.
+        let node = |j: &mut Value| {
+            morph(j);
+            j["nodes"][0]["weights"] = serde_json::json!([2]);
+        };
+        assert_eq!(read(&changed(&up, node)).unwrap().points[1], Vec3::new(1., 2., 0.));
+    }
+
+    #[test]
+    fn a_skin_follows_its_joints_and_not_its_node() {
+        // Points 0 and 1 hang on joint 0 (moved to x = 10), points 2 and 3 half on each (joint 1 at x = 20);
+        // both joints were bound at x = 1.
+        let joints: Vec<u8> = [[0u8, 0, 0, 0], [0; 4], [0, 1, 0, 0], [0, 1, 0, 0]].concat();
+        let weights = f32s(&[1., 0., 0., 0., 1., 0., 0., 0., 0.5, 0.5, 0., 0., 0.5, 0.5, 0., 0.]);
+        let bind = Mat4::from_translation(-Vec3::X).to_cols_array();
+        let more = [joints, weights, f32s(&bind), f32s(&bind)].concat();
+        let skin = |j: &mut Value| {
+            let (a, w) = (added(j, 140, 16, 5121, 4, "VEC4"), added(j, 156, 64, 5126, 4, "VEC4"));
+            let b = added(j, 220, 128, 5126, 2, "MAT4");
+            let attributes = &mut j["meshes"][0]["primitives"][0]["attributes"];
+            attributes["JOINTS_0"] = serde_json::json!(a);
+            attributes["WEIGHTS_0"] = serde_json::json!(w);
+            j["skins"] = serde_json::json!([{"joints": [1, 2], "inverseBindMatrices": b}]);
+            j["nodes"] = serde_json::json!([{"mesh": 0, "skin": 0, "translation": [0, 99, 0]},
+                {"translation": [10, 0, 0]}, {"translation": [20, 0, 0]}]);
+            j["scenes"][0]["nodes"] = serde_json::json!([0, 1, 2]);
+        };
+        let p = read(&changed(&more, skin)).unwrap();
+        assert_eq!(p.points[1], Vec3::new(10., 0., 0.));
+        assert_eq!(p.points[2], Vec3::new(15., 0., -1.));
+        let lost = |j: &mut Value| {
+            skin(j);
+            j["scenes"][0]["nodes"] = serde_json::json!([0, 1]);
+        };
+        assert!(read(&changed(&more, lost)).unwrap_err().contains("not in the scene"));
+        let none = [vec![7; 16], more[16..].to_vec()].concat();
+        assert!(read(&changed(&none, skin)).unwrap_err().contains("joint 7 does not exist"));
+    }
+
+    #[test]
+    fn instances_and_hidden_nodes() {
+        let places = f32s(&[0., 0., 0., 0., 3., 0.]);
+        let instances = |j: &mut Value| {
+            let a = added(j, 140, 24, 5126, 2, "VEC3");
+            j["nodes"][0]["extensions"]["EXT_mesh_gpu_instancing"]["attributes"]["TRANSLATION"] = serde_json::json!(a);
+            j["nodes"][0]["translation"] = serde_json::json!([1, 0, 0]);
+        };
+        let p = read(&changed(&places, instances)).unwrap();
+        assert_eq!((p.faces.len(), p.points[0], p.points[4]), (4, Vec3::X, Vec3::new(1., 3., 0.)));
+        let hidden = |j: &mut Value| {
+            j["nodes"] = serde_json::json!([{"mesh": 0, "children": [1]}, {"mesh": 0, "translation": [0, 1, 0]}]);
+            j["nodes"][1]["extensions"]["KHR_node_visibility"]["visible"] = serde_json::json!(false);
+        };
+        assert_eq!(read(&changed(&[], hidden)).unwrap().faces.len(), 2);
+    }
+
+    #[test]
+    fn a_part_has_flat_normals_when_the_file_has_none() {
+        let bare = changed(&[], |j| {
+            j["meshes"][0]["primitives"][0]["attributes"] = serde_json::json!({"POSITION": 0});
+        });
+        let Binding::PerCorner(n) = read_part(&bare, Some(None)).unwrap().normals else { panic!("normals") };
+        assert_eq!(n, vec![vec![Vec3::Y; 3]; 2]);
+        // An InlineGeometry of the whole file leaves them to its `smooth` field.
+        assert!(matches!(read(&bare).unwrap().normals, Binding::None));
+    }
+
+    #[test]
+    fn pictures_are_placed_by_the_material() {
+        let g = changed(&[], |j| {
+            j["meshes"][0]["primitives"][0]["material"] = serde_json::json!(0);
+            j["materials"] = serde_json::json!([{"doubleSided": true, "pbrMetallicRoughness": {"baseColorTexture":
+                {"index": 0, "texCoord": 1, "extensions": {"KHR_texture_transform":
+                    {"texCoord": 0, "offset": [0.5, 0], "rotation": std::f32::consts::FRAC_PI_2, "scale": [2, 1]}}}},
+                "emissiveTexture": {"index": 0},
+                "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 3}}}]);
+            j["textures"] = serde_json::json!([{"source": 0, "sampler": 0}]);
+            j["samplers"] = serde_json::json!([{"wrapS": 33648, "wrapT": 33071, "magFilter": 9728}]);
+            j["images"] = serde_json::json!([{"uri": "data:image/png;base64,AQID"}]);
+        });
+        // Corner 1 has uv (1, 1): scaled (2, 1), turned counter-clockwise on the image (1, -2), moved (1.5, -2).
+        let Binding::PerCorner(t) = read(&g).unwrap().texcoords else { panic!("texcoords") };
+        assert!((t[0][1] - Vec3::new(1.5, 3.0, 0.0)).length() < 1e-5, "{:?}", t[0][1]);
+        let s = shapes("a.glb", &g).unwrap();
+        assert_eq!(s.images, [("a.glb#image=0".to_owned(), vec![1, 2, 3])]);
+        for want in [
+            "boundaryModeS='MIRRORED_REPEAT' boundaryModeT='CLAMP_TO_EDGE' magnificationFilter='NEAREST_PIXEL'",
+            "name='emissiveStrength' value='3'",
+            "solid='false'",
+        ] {
+            assert!(s.xml.contains(want), "{want} is not in {}", s.xml);
+        }
+        // The emissive picture is placed otherwise, and a Shape has one set of texture coordinates.
+        assert!(!s.xml.contains("emissiveTexture"), "{}", s.xml);
+    }
+
+    #[test]
+    fn reads_the_text_form_with_its_buffer_inside() {
+        let g = quad(&serde_json::json!({"mesh": 0}));
+        let (mut json, _) = chunks(&g).unwrap();
+        json["buffers"][0]["uri"] = serde_json::json!("model.bin");
+        let err = read(&serde_json::to_vec(&json).unwrap()).unwrap_err();
+        assert!(err.contains("a file of its own"), "{err}");
+        // Three zero points and an index list 0, 0, 0 (18 bytes with the padding).
+        json["buffers"][0] = serde_json::json!({"byteLength": 48, "uri": format!("data:application/octet-stream;base64,{}", "A".repeat(64))});
+        json["meshes"][0]["primitives"][0] = serde_json::json!({"attributes": {"POSITION": 0}});
+        json["accessors"][0]["count"] = serde_json::json!(3);
+        assert_eq!(read(&serde_json::to_vec(&json).unwrap()).unwrap().points, [Vec3::ZERO; 3]);
     }
 
     /// Offsets from the file that would overflow the bounds arithmetic, and attributes shorter than POSITION,

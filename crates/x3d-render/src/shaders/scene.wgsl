@@ -852,6 +852,9 @@ fn multi_texture(sets: array<vec3f, 4>, dsx: array<vec3f, 4>, dsy: array<vec3f, 
         let gy = (m * vec4f(dsy[k], 0.0)).xy;
         if (info.z & 32u) == 0u { st.x = clamp(st.x, 0.0, 1.0); }
         if (info.z & 64u) == 0u { st.y = clamp(st.y, 0.0, 1.0); }
+        // Mirrored every other time: 0..2 runs up the picture and down again.
+        if (info.z & 256u) != 0u { st.x = 1.0 - abs(st.x - 2.0 * floor(st.x * 0.5) - 1.0); }
+        if (info.z & 512u) != 0u { st.y = 1.0 - abs(st.y - 2.0 * floor(st.y * 0.5) - 1.0); }
         if (info.z & 128u) != 0u {
             // Sharp texels: sample each texel's centre (the stages share one smooth sampler).
             let size = vec2f(textureDimensions(t_multi));

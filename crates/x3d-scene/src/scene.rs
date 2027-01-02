@@ -278,6 +278,8 @@ pub struct TextureRef {
     pub path: PathBuf,
     pub repeat_s: bool,
     pub repeat_t: bool,
+    /// A repeated picture is mirrored every other time (TextureProperties MIRRORED_REPEAT), along s and t.
+    pub mirror: [bool; 2],
     /// Decoded `data:` url bytes (PNG/JPEG), when the image is inline.
     pub inline: Option<std::sync::Arc<[u8]>>,
     /// Sample with the nearest texel when magnified (a `PixelTexture`: X_ITE draws its pixels as sharp blocks).
@@ -1607,29 +1609,6 @@ impl Scene {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn aabb_from_points_and_transform() {
-        let b: Aabb = [Vec3::ZERO, Vec3::ONE].into_iter().collect();
-        assert_eq!(b.center(), Vec3::splat(0.5));
-        let moved = b.transformed(&Mat4::from_translation(Vec3::X * 10.0));
-        assert_eq!(moved.min, Vec3::new(10.0, 0.0, 0.0));
-        assert!(Aabb::EMPTY.is_empty());
-    }
-
-    #[test]
-    fn weld_merges_duplicates() {
-        let v = Vertex { position: [0.0; 3], normal: [0.0, 0.0, 1.0], color: [1.0; 4], texcoord: [0.0; 3] };
-        let mut m = Mesh::new(Topology::Triangles, vec![v, v, v], vec![0, 1, 2]);
-        m.weld();
-        assert_eq!(m.vertices.len(), 1);
-        assert_eq!(m.indices, [0, 0, 0]);
-    }
-}
-
 /// One `<field>` of a Script, as written.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ScriptField {
@@ -1714,5 +1693,28 @@ impl ScriptDecl {
             let u = u.trim();
             u.ends_with(".wgsl") || u.starts_with("data:text/wgsl")
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aabb_from_points_and_transform() {
+        let b: Aabb = [Vec3::ZERO, Vec3::ONE].into_iter().collect();
+        assert_eq!(b.center(), Vec3::splat(0.5));
+        let moved = b.transformed(&Mat4::from_translation(Vec3::X * 10.0));
+        assert_eq!(moved.min, Vec3::new(10.0, 0.0, 0.0));
+        assert!(Aabb::EMPTY.is_empty());
+    }
+
+    #[test]
+    fn weld_merges_duplicates() {
+        let v = Vertex { position: [0.0; 3], normal: [0.0, 0.0, 1.0], color: [1.0; 4], texcoord: [0.0; 3] };
+        let mut m = Mesh::new(Topology::Triangles, vec![v, v, v], vec![0, 1, 2]);
+        m.weld();
+        assert_eq!(m.vertices.len(), 1);
+        assert_eq!(m.indices, [0, 0, 0]);
     }
 }
