@@ -494,6 +494,24 @@ const GROUPS: &[&str] =
     &["Group", "StaticGroup", "Collision", "Anchor", "CADAssembly", "CADLayer", "CADPart", "CADFace"];
 
 /// Nodes that only matter for animation or interaction.
+/// The solid a Box, Sphere, Cylinder or Cone describes (a RigidBody's `massDensityModel`), also inside a Shape.
+fn solid(n: Node) -> Result<Option<crate::physics::ColliderShape>> {
+    use crate::physics::ColliderShape;
+    Ok(Some(match n.name() {
+        "Box" => ColliderShape::Box { size: n.field_or("size", Vec3::splat(2.0))? },
+        "Sphere" => ColliderShape::Sphere { radius: n.field_or("radius", 1.0)? },
+        "Cylinder" => {
+            ColliderShape::Cylinder { radius: n.field_or("radius", 1.0)?, height: n.field_or("height", 2.0)? }
+        }
+        "Cone" => ColliderShape::Cone { radius: n.field_or("bottomRadius", 1.0)?, height: n.field_or("height", 2.0)? },
+        "Shape" => match elements(n).find(|g| !g.has_tag_name("Appearance")) {
+            Some(g) => return solid(g),
+            None => return Ok(None),
+        },
+        _ => return Ok(None),
+    }))
+}
+
 fn is_behaviour(name: &str) -> bool {
     const SUFFIXES: &[&str] =
         &["Sensor", "Interpolator", "Sequencer", "Trigger", "Filter", "Toggle", "Chaser", "Damper"];
@@ -658,8 +676,8 @@ struct Loader<'a, 'i> {
     inline_slots: HashMap<NodeId, Vec<u32>>,
     /// ComposedShader node → index into `Scene::shaders`.
     shader_ids: HashMap<NodeId, u32>,
-    /// RigidBody node → (collection, body) in `Scene::physics`, for ROUTEs.
-    body_ids: HashMap<NodeId, (u32, u32)>,
+    /// RigidBody, joint and RigidBodyCollection nodes → their place in `Scene::physics`, for ROUTEs.
+    physics_ids: HashMap<NodeId, crate::physics::Part>,
     /// Each collidable node's id ([`crate::physics::Collider::collidable`]), by node.
     collidable_ids: HashMap<NodeId, u32>,
     /// Each RigidBodyCollection `collider` (a CollisionCollection) and the collection it belongs to.
@@ -774,7 +792,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             anim_ids: HashMap::new(),
             inline_slots: HashMap::new(),
             shader_ids: HashMap::new(),
-            body_ids: HashMap::new(),
+            physics_ids: HashMap::new(),
             collidable_ids: HashMap::new(),
             collision_collections: HashMap::new(),
             sensor_ids: HashMap::new(),
@@ -1307,7 +1325,7 @@ impl<'a, 'i> Loader<'a, 'i> {
     // --- Rigid body physics ------------------------------------------------
 
     fn rigid_body_collection(&mut self, n: Node<'a, 'i>, world: Mat4) -> Result<()> {
-        use crate::physics::{Body, BodyCollection, Joint, JointKind};
+        use crate::physics::{Body, BodyCollection, Drive, Joint, JointKind, Motion, Sleep};
         let ci = self.scene.physics.len() as u32;
         let mut coll = BodyCollection {
             def: n.attribute("DEF").map(str::to_owned),
@@ -1315,6 +1333,14 @@ impl<'a, 'i> Loader<'a, 'i> {
             gravity: n.field_or("gravity", Vec3::new(0.0, -9.8, 0.0))?,
             iterations: n.field_or("iterations", 10i32)?.clamp(1, 255) as u32,
             ..Default::default()
+        };
+        let speed = n.field_or("maxCorrectionSpeed", -1.0f32)?;
+        coll.max_correction_speed =
+            if n.field_or("errorCorrection", 0.8f32)? <= 0.0 { Some(0.0) } else { (speed >= 0.0).then_some(speed) };
+        self.physics_ids.insert(n.id(), crate::physics::Part::Collection { collection: ci });
+        let sleeps = n.field_or("autoDisable", false)?;
+        let sleep_field = |c: Node<'a, 'i>, f: &str, d: f32| {
+            c.field(f).map(|v: Option<f32>| v.map_or_else(|| n.field_or(f, d), Ok))?
         };
         let mut index_of: HashMap<NodeId, usize> = HashMap::new();
         let mut joints = Vec::new();
@@ -1334,8 +1360,13 @@ impl<'a, 'i> Loader<'a, 'i> {
                     });
                     self.node_stack.push(node);
                     let mut colliders = Vec::new();
+                    let mut density_model = None;
                     let mut result = Ok(());
                     for g in elements(c) {
+                        if g.attribute("containerField") == Some("massDensityModel") {
+                            density_model = solid(self.resolve(g)?)?;
+                            continue;
+                        }
                         if let Err(e) = self.resolve(g).and_then(|g| self.collidable(g, body_world, 0, &mut colliders))
                         {
                             result = Err(e);
@@ -1344,10 +1375,14 @@ impl<'a, 'i> Loader<'a, 'i> {
                     }
                     self.node_stack.pop();
                     result?;
-                    let damping = c.field_or("autoDamp", false)?;
                     let bi = coll.bodies.len();
                     index_of.insert(c.id(), bi);
-                    self.body_ids.insert(c.id(), (ci, bi as u32));
+                    self.physics_ids.insert(c.id(), crate::physics::Part::Body { collection: ci, body: bi as u32 });
+                    let linear_velocity = c.field_or("linearVelocity", Vec3::ZERO)?;
+                    let angular_velocity = c.field_or("angularVelocity", Vec3::ZERO)?;
+                    let inertia: Vec<f32> = c.field_or("inertia", Vec::new())?;
+                    // SFMatrix3f is written row by row; an inertia is symmetric, so the order does not matter.
+                    let inertia = <[f32; 9]>::try_from(inertia).ok().map(|m| glam::Mat3::from_cols_array(&m));
                     coll.bodies.push(Body {
                         def: c.attribute("DEF").map(str::to_owned),
                         node,
@@ -1357,12 +1392,28 @@ impl<'a, 'i> Loader<'a, 'i> {
                         center_of_mass: c.field_or("centerOfMass", Vec3::ZERO)?,
                         position,
                         orientation,
-                        linear_velocity: c.field_or("linearVelocity", Vec3::ZERO)?,
-                        angular_velocity: c.field_or("angularVelocity", Vec3::ZERO)?,
-                        linear_damping: if damping { c.field_or("linearDampingFactor", 0.001f32)? } else { 0.0 },
-                        angular_damping: if damping { c.field_or("angularDampingFactor", 0.001f32)? } else { 0.0 },
+                        linear_velocity,
+                        angular_velocity,
+                        auto_damp: c.field_or("autoDamp", false)?,
+                        linear_damping: c.field_or("linearDampingFactor", 0.001f32)?,
+                        angular_damping: c.field_or("angularDampingFactor", 0.001f32)?,
                         colliders,
                         anim: None,
+                        forces: c.field_or("forces", Vec::new())?,
+                        torques: c.field_or("torques", Vec::new())?,
+                        inertia: inertia.filter(|i| *i != glam::Mat3::IDENTITY),
+                        density_model,
+                        use_gravity: c.field_or("useGlobalGravity", true)?,
+                        auto_disable: if sleeps && c.field_or("autoDisable", true)? {
+                            Some(Sleep {
+                                linear_speed: sleep_field(c, "disableLinearSpeed", 0.0)?,
+                                angular_speed: sleep_field(c, "disableAngularSpeed", 0.0)?,
+                                time: sleep_field(c, "disableTime", 0.0)?,
+                            })
+                        } else {
+                            None
+                        },
+                        now: Motion { position, orientation, linear_velocity, angular_velocity },
                     });
                 }
                 "RigidBody" => {}
@@ -1407,6 +1458,7 @@ impl<'a, 'i> Loader<'a, 'i> {
                     axis: axis("axis", Vec3::Y)?,
                     min: j.field_or("minSeparation", 0.0f32)?,
                     max: j.field_or("maxSeparation", 1.0f32)?,
+                    force: j.field_or("sliderForce", 0.0f32)?,
                 },
                 "MotorJoint" => {
                     let enabled = j.field_or("enabledAxes", 1i32)?.clamp(0, 3) as usize;
@@ -1421,17 +1473,40 @@ impl<'a, 'i> Loader<'a, 'i> {
                             });
                         }
                     }
-                    self.scene.report.approximated(
-                        "MotorJoint (motorNAngle / motorNAngleRate are not sent; stops and angle events are not read)",
-                    );
                     JointKind::Motor { axes, auto_calc: j.field_or("autoCalc", false)? }
                 }
-                _ => JointKind::TwoAxis { axis1: axis("axis1", Vec3::X)?, axis2: axis("axis2", Vec3::Y)? },
+                name => {
+                    let double = name == "DoubleAxisHingeJoint";
+                    let mut drives = [Drive::default(); 2];
+                    if double {
+                        for (k, d) in drives.iter_mut().enumerate() {
+                            d.speed = j.field_or(&format!("desiredAngularVelocity{}", k + 1), 0.0f32)?;
+                            d.max_torque = j.field_or(&format!("maxTorque{}", k + 1), 0.0f32)?.max(0.0);
+                        }
+                        if ["suspensionForce", "suspensionErrorCorrection"].iter().any(|f| j.attribute(*f).is_some()) {
+                            self.scene.report.approximated("DoubleAxisHingeJoint (its suspension is rigid)");
+                        }
+                    }
+                    let limit = |f: &str, d: f32| if double { j.field_or(f, d) } else { Ok(d) };
+                    JointKind::TwoAxis {
+                        axis1: axis("axis1", Vec3::X)?,
+                        axis2: axis("axis2", Vec3::Y)?,
+                        min1: limit("minAngle1", -std::f32::consts::PI)?,
+                        max1: limit("maxAngle1", std::f32::consts::PI)?,
+                        drives: double.then_some(drives),
+                    }
+                }
             };
-            if matches!(j.name(), "UniversalJoint" | "DoubleAxisHingeJoint") {
-                self.scene.report.approximated(&format!("{} (two hinge axes held, no limits or motors)", j.name()));
-            }
+            let stop = if j.name() == "DoubleAxisHingeJoint" { "stop1" } else { "stop" };
+            let part = crate::physics::Part::Joint { collection: ci, joint: coll.joints.len() as u32 };
+            self.physics_ids.insert(j.id(), part);
             coll.joints.push(Joint {
+                def: j.attribute("DEF").map(str::to_owned),
+                stop_bounce: j.field_or(&format!("{stop}Bounce"), 0.0f32)?.clamp(0.0, 1.0),
+                stop_corrects: j.field_or(&format!("{stop}ErrorCorrection"), 0.8f32)? > 0.0,
+                readings: Vec::new(),
+                outputs: j.field_or("forceOutput", vec!["NONE".to_owned()])?,
+                anim: None,
                 kind,
                 body1: ends[0],
                 body2: ends[1],
@@ -1603,6 +1678,7 @@ impl<'a, 'i> Loader<'a, 'i> {
             def: n.attribute("DEF").map(str::to_owned),
             enabled: n.field_or("enabled", true)?,
             collection: None,
+            active: false,
             anim: None,
         });
         Ok(())
@@ -5699,9 +5775,16 @@ impl<'a, 'i> Loader<'a, 'i> {
                     let index = *users.first()?;
                     AnimNode::Behaviour(Behaviour::Viewpoint { index, pending: index == 0 })
                 }
-                "RigidBody" => {
-                    let &(collection, body) = self.body_ids.get(&n.id())?;
-                    AnimNode::Behaviour(Behaviour::RigidBody { collection, body })
+                "RigidBody"
+                | "RigidBodyCollection"
+                | "BallJoint"
+                | "SingleAxisHingeJoint"
+                | "SliderJoint"
+                | "UniversalJoint"
+                | "DoubleAxisHingeJoint"
+                | "MotorJoint" => {
+                    let &part = self.physics_ids.get(&n.id())?;
+                    AnimNode::Behaviour(Behaviour::Physics { part, inputs: Vec::new() })
                 }
                 "CollisionSensor" => {
                     let &index = self.sensor_ids.get(&n.id())?;
@@ -6180,8 +6263,18 @@ impl<'a, 'i> Loader<'a, 'i> {
         let s = &mut self.scene;
         for (i, a) in s.animation.nodes.iter().enumerate() {
             match a {
-                AnimNode::Behaviour(Behaviour::RigidBody { collection, body }) => {
-                    s.physics[*collection as usize].bodies[*body as usize].anim = Some(i as u32);
+                AnimNode::Behaviour(Behaviour::Physics { part, .. }) => {
+                    use crate::physics::Part;
+                    let slot = match *part {
+                        Part::Body { collection, body } => {
+                            &mut s.physics[collection as usize].bodies[body as usize].anim
+                        }
+                        Part::Joint { collection, joint } => {
+                            &mut s.physics[collection as usize].joints[joint as usize].anim
+                        }
+                        Part::Collection { collection } => &mut s.physics[collection as usize].anim,
+                    };
+                    *slot = Some(i as u32);
                 }
                 AnimNode::Behaviour(Behaviour::CollisionSensor { index }) => {
                     s.collision_sensors[*index as usize].anim = Some(i as u32);

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <head><meta name="description" content="A steered wheel: a DoubleAxisHingeJoint turned by its two motors; a slider pushed into its stop."/></head>
+  <Scene>
+    <RigidBodyCollection DEF="World" gravity="0 -9.8 0">
+      <RigidBody DEF="Wheel" mass="2" inertia="0.05 0 0 0 0.05 0 0 0 0.09"/>
+      <DoubleAxisHingeJoint DEF="Hub" axis1="0 1 0" axis2="0 0 1" desiredAngularVelocity1="0.4" maxTorque1="2" desiredAngularVelocity2="6" maxTorque2="0.5" forceOutput='"ALL"'><RigidBody USE="Wheel" containerField="body2"/></DoubleAxisHingeJoint>
+      <RigidBody DEF="Ram" mass="4" inertia="0.1 0 0 0 0.1 0 0 0 0.1" position="3 0 0"/>
+      <SliderJoint DEF="Rail" axis="0 1 0" sliderForce="47.2" maxSeparation="0.8" forceOutput='"ALL"'><RigidBody USE="Ram" containerField="body2"/></SliderJoint>
+    </RigidBodyCollection>
+  </Scene>
+</X3D>

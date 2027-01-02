@@ -465,11 +465,12 @@ pub enum Behaviour {
         key: Vec<f32>,
         values: KeyValues,
     },
-    /// A RigidBody as an event *source*: a physics host sends its `position_changed` and
-    /// `orientation_changed` with [`Scene::emit`]. Events into it are not applied.
-    RigidBody {
-        collection: u32,
-        body: u32,
+    /// A RigidBody, a joint or a RigidBodyCollection. A physics host sends what it does with
+    /// [`Scene::emit_all`]; events into it wait in `inputs` until the host takes them
+    /// ([`Scene::take_physics_inputs`]).
+    Physics {
+        part: crate::physics::Part,
+        inputs: Vec<(&'static str, crate::physics::Input)>,
     },
     /// A CollisionSensor as an event *source* (index into [`Scene::collision_sensors`]): a physics host
     /// sends its `isActive`.
@@ -1290,6 +1291,29 @@ impl Scene {
         changes
     }
 
+    /// Several events out of several event-graph nodes at `t`, in one cascade: what a physics host sends
+    /// after a step. Events no ROUTE carries are left out.
+    pub fn emit_all(&mut self, events: Vec<(u32, &'static str, Value)>, t: f64) -> Changes {
+        let routed = |n: u32, f: &str| self.animation.routes.iter().any(|r| r.from == n && r.from_field == f);
+        let events: Vec<_> = events
+            .into_iter()
+            .map(|(n, f, v)| (n, Cow::Borrowed(field_name(f)), v))
+            .filter(|(n, f, _)| routed(*n, f))
+            .collect();
+        self.send(events, t)
+    }
+
+    /// The events that reached physics nodes since the last call, oldest first.
+    pub fn take_physics_inputs(&mut self) -> Vec<(crate::physics::Part, &'static str, crate::physics::Input)> {
+        let mut out = Vec::new();
+        for n in &mut self.animation.nodes {
+            if let AnimNode::Behaviour(Behaviour::Physics { part, inputs }) = n {
+                out.extend(inputs.drain(..).map(|(f, v)| (*part, f, v)));
+            }
+        }
+        out
+    }
+
     /// Events leaving event-graph nodes at `t` (field names in normal form): run one cascade from them
     /// (clocks tick at `t` too, as in [`Scene::emit`]), and apply what it changes.
     pub(crate) fn send(&mut self, from: Vec<(u32, Cow<'static, str>, Value)>, t: f64) -> Changes {
@@ -1378,6 +1402,30 @@ impl Scene {
         let (d, f) = self.interface(def, field).into_iter().next()?;
         let i = self.animation.names.iter().position(|n| *n == d)?;
         let b = match &self.animation.nodes[i] {
+            // A RigidBody as its simulator last left it.
+            AnimNode::Behaviour(Behaviour::Physics {
+                part: crate::physics::Part::Body { collection, body }, ..
+            }) => {
+                let b = self.physics.get(*collection as usize)?.bodies.get(*body as usize)?;
+                return Some(match f.as_str() {
+                    "position" => Value::Vec3(b.now.position),
+                    "orientation" => Value::Rotation(b.now.orientation),
+                    "linearVelocity" => Value::Vec3(b.now.linear_velocity),
+                    "angularVelocity" => Value::Vec3(b.now.angular_velocity),
+                    "mass" => Value::Float(b.mass),
+                    _ => return None,
+                });
+            }
+            AnimNode::Behaviour(Behaviour::CollisionSensor { index }) if f == "isActive" => {
+                return self.collision_sensors.get(*index as usize).map(|s| Value::Bool(s.active));
+            }
+            // A joint's outputs, as its simulator last read them.
+            AnimNode::Behaviour(Behaviour::Physics {
+                part: crate::physics::Part::Joint { collection, joint }, ..
+            }) => {
+                let j = self.physics.get(*collection as usize)?.joints.get(*joint as usize)?;
+                return j.readings.iter().find(|(name, _)| *name == f).map(|(_, v)| *v);
+            }
             AnimNode::Behaviour(b) => b.clone(),
             // DIS nodes keep their network state (isActive, the mode flags, …).
             AnimNode::Target(Target::Espdu(e)) => {
@@ -2562,8 +2610,32 @@ fn f64_list(v: Value, pool: &Pool) -> Option<Vec<f64>> {
 
 fn receive(b: &mut Behaviour, field: &str, v: Value, now: f64, pool: &mut Pool) -> Vec<(&'static str, Value)> {
     match b {
-        Behaviour::RigidBody { .. }
-        | Behaviour::CollisionSensor { .. }
+        // 4.4.2.2: an inputOutput field stores the event and sends it on in the same timestamp.
+        Behaviour::Physics { part, inputs } => {
+            use crate::physics::{BODY_INPUTS, COLLECTION_INPUTS, Input, JOINT_INPUTS, Part};
+            let known = match part {
+                Part::Body { .. } => BODY_INPUTS,
+                Part::Joint { .. } => JOINT_INPUTS,
+                Part::Collection { .. } => COLLECTION_INPUTS,
+            };
+            let Some(&field) = known.iter().find(|f| **f == field) else { return Vec::new() };
+            let input = match v {
+                Value::Bool(b) => Input::Bool(b),
+                Value::Float(f) => Input::Float(f),
+                Value::Vec3(a) => Input::Vec3(a),
+                Value::Rotation(q) => Input::Rotation(q),
+                v => match pool.get(v) {
+                    Some(List::Vec3(l)) => Input::Vec3s(l.clone()),
+                    Some(List::Str(l)) => Input::Strings(l.clone()),
+                    // An empty list arrives without its type.
+                    Some(l) if l.is_empty() => Input::Vec3s(Vec::new()),
+                    _ => return Vec::new(),
+                },
+            };
+            inputs.push((field, input));
+            vec![(field, v)]
+        }
+        Behaviour::CollisionSensor { .. }
         | Behaviour::MfFollower(_)
         | Behaviour::NavigationInfo
         | Behaviour::GeoLod { .. } => Vec::new(),
