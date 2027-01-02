@@ -14,20 +14,24 @@
 //!   child link frame *is* the joint frame after motion.
 //! - **Mass.** URDF's full inertia tensor becomes `physics:diagonalInertia` plus
 //!   `physics:principalAxes` (eigen-decomposition), composed with the inertial origin.
-//! - **Mimic.** Written as `PhysxMimicJointAPI` attributes (PhysX convention:
+//! - **State.** Each driven joint carries `PhysicsJointStateAPI` with its value in `pose`, so a reader that measures
+//!   the two bodies against the joint frames knows the angle between them is meant.
+//! - **Looks.** URDF gives a colour and nothing else; it becomes a `UsdPreviewSurface` of that colour.
+//! - **Mimic.** A follower has no drive of its own. Written as `PhysxMimicJointAPI` attributes (PhysX convention:
 //!   `q_follower + gearing·q_ref + offset = 0`, so `gearing = −multiplier`,
 //!   `offset = −offset`). usd-core does not define that schema; Isaac Sim 4.5+ does.
 
 use std::fmt::Write as _;
 
-use glam::{DMat3, DQuat, DVec3, Quat, Vec3};
+use glam::{DMat3, DQuat, DVec3, Quat, Vec3, Vec4};
+use x3d_scene::geometry::Binding;
 
 use crate::{
     assets::AssetResolver,
     dynamics::symmetric_eigen,
     error::{BridgeError, Result},
     kinematics::JointLimitPolicy,
-    model::{Geometry, Joint, JointKind, Pose, RobotModel, Transform3},
+    model::{Geometry, Joint, JointKind, Pose, RobotModel, Transform3, Visual},
     x3d::usd_identifier,
 };
 
@@ -93,10 +97,15 @@ impl RobotModel {
             esc(&self.name)
         );
         let _ = writeln!(out, ")\n");
-        let _ =
-            writeln!(out, "def Xform \"{root}\" (\n    prepend apiSchemas = [\"PhysicsArticulationRootAPI\"]\n)\n{{");
+        let _ = writeln!(
+            out,
+            "def Xform \"{root}\" (\n    prepend apiSchemas = [\"PhysicsArticulationRootAPI\"]\n    kind = \"component\"\n)\n{{"
+        );
         let _ = writeln!(out, "    custom string x3drobotics:schema = \"{}\"", crate::x3d::SCHEMA);
         let _ = writeln!(out, "    custom string x3drobotics:urdf_name = \"{}\"", esc(&self.name));
+
+        let looks = Looks::of(self, &root);
+        looks.write(&mut out);
 
         let mut total_mass = 0.0;
         for link_name in self.links_in_tree_order() {
@@ -143,14 +152,12 @@ impl RobotModel {
             if !link.visuals.is_empty() {
                 let _ = writeln!(out, "\n        def Xform \"visuals\"\n        {{");
                 for (k, visual) in link.visuals.iter().enumerate() {
-                    let color = visual.material.as_ref().and_then(|m| m.color).map(glam::Vec4::truncate);
                     geometry_prim(
                         &mut out,
                         &format!("visual_{k}"),
                         visual.origin,
                         &visual.geometry,
-                        color,
-                        false,
+                        &Surface::Visual(looks.path(visual)),
                         options,
                         resolver,
                     )?;
@@ -165,8 +172,7 @@ impl RobotModel {
                         &format!("collision_{k}"),
                         collision.origin,
                         &collision.geometry,
-                        None,
-                        true,
+                        &Surface::Collision(&looks.contact),
                         options,
                         resolver,
                     )?;
@@ -204,7 +210,10 @@ fn joint_prim(out: &mut String, root: &str, joint: &Joint, value: Option<f64>, o
     let (token, align) = axis_alignment(joint.axis);
     let mut schemas: Vec<String> = Vec::new();
     if let Some(drive) = drive {
-        schemas.push(format!("\"PhysicsDriveAPI:{drive}\""));
+        if joint.mimic.is_none() {
+            schemas.push(format!("\"PhysicsDriveAPI:{drive}\""));
+        }
+        schemas.push(format!("\"PhysicsJointStateAPI:{drive}\""));
     }
     if joint.mimic.is_some() {
         schemas.push(format!("\"PhysxMimicJointAPI:rot{token}\""));
@@ -244,14 +253,20 @@ fn joint_prim(out: &mut String, root: &str, joint: &Joint, value: Option<f64>, o
                 let _ = writeln!(out, "            float physics:upperLimit = {}", unit(upper));
             }
         }
-        if let Some(effort) = joint.limit.effort {
-            let _ = writeln!(out, "            float drive:{drive}:physics:maxForce = {effort}");
+        if joint.mimic.is_none() {
+            if let Some(effort) = joint.limit.effort {
+                let _ = writeln!(out, "            float drive:{drive}:physics:maxForce = {effort}");
+            }
+            let _ = writeln!(out, "            uniform token drive:{drive}:physics:type = \"force\"");
+            let _ = writeln!(out, "            float drive:{drive}:physics:stiffness = {}", options.drive_stiffness);
+            let _ = writeln!(out, "            float drive:{drive}:physics:damping = {}", options.drive_damping);
+            if let Some(value) = value {
+                let _ = writeln!(out, "            float drive:{drive}:physics:targetPosition = {}", unit(value));
+            }
         }
-        let _ = writeln!(out, "            uniform token drive:{drive}:physics:type = \"force\"");
-        let _ = writeln!(out, "            float drive:{drive}:physics:stiffness = {}", options.drive_stiffness);
-        let _ = writeln!(out, "            float drive:{drive}:physics:damping = {}", options.drive_damping);
         if let Some(value) = value {
-            let _ = writeln!(out, "            float drive:{drive}:physics:targetPosition = {}", unit(value));
+            let _ = writeln!(out, "            float state:{drive}:physics:position = {}", unit(value));
+            let _ = writeln!(out, "            float state:{drive}:physics:velocity = 0");
         }
         if let Some(velocity) = joint.limit.velocity {
             let _ = writeln!(out, "            float physxJoint:maxJointVelocity = {}", unit(velocity));
@@ -274,27 +289,99 @@ fn joint_prim(out: &mut String, root: &str, joint: &Joint, value: Option<f64>, o
     let _ = writeln!(out, "        }}");
 }
 
+/// The materials of a stage: one per colour the URDF names, and one for contact.
+struct Looks {
+    scope: String,
+    colors: Vec<(String, Vec4)>,
+    contact: String,
+}
+
+impl Looks {
+    fn of(model: &RobotModel, root: &str) -> Self {
+        let mut colors: Vec<(String, Vec4)> = Vec::new();
+        for visual in model.links.values().flat_map(|l| &l.visuals) {
+            if let Some((name, color)) = look(visual)
+                && !colors.iter().any(|(n, _)| *n == name)
+            {
+                colors.push((name, color));
+            }
+        }
+        let scope = format!("/{root}/Looks");
+        Self { contact: format!("{scope}/contact"), scope, colors }
+    }
+
+    fn path(&self, visual: &Visual) -> Option<(String, Vec4)> {
+        look(visual).map(|(name, color)| (format!("{}/{name}", self.scope), color))
+    }
+
+    fn write(&self, out: &mut String) {
+        let _ = writeln!(out, "\n    def Scope \"Looks\"\n    {{");
+        for (name, color) in &self.colors {
+            let path = format!("{}/{name}", self.scope);
+            // URDF colours are display colours; UsdPreviewSurface takes linear ones.
+            let c = linear(color.truncate());
+            let _ = writeln!(
+                out,
+                "        def Material \"{name}\"\n        {{\n            token outputs:surface.connect = <{path}/surface.outputs:surface>\n            \
+                 def Shader \"surface\"\n            {{\n                uniform token info:id = \"UsdPreviewSurface\"\n                \
+                 color3f inputs:diffuseColor = ({}, {}, {})\n                float inputs:opacity = {}\n                \
+                 float inputs:roughness = 0.5\n                token outputs:surface\n            }}\n        }}",
+                c.x, c.y, c.z, color.w
+            );
+        }
+        let _ = writeln!(
+            out,
+            "        def Material \"contact\" (\n            prepend apiSchemas = [\"PhysicsMaterialAPI\"]\n        )\n        {{\n            \
+             float physics:staticFriction = 0.8\n            float physics:dynamicFriction = 0.6\n            float physics:restitution = 0\n        }}\n    }}"
+        );
+    }
+}
+
+/// The USD name and colour of a visual's material. A colour given without a name is named by its value.
+fn look(visual: &Visual) -> Option<(String, Vec4)> {
+    let material = visual.material.as_ref()?;
+    let color = material.color?;
+    let [r, g, b, a] = color.to_array().map(|v| (v * 255.0).round() as u8);
+    let name = match material.name.as_deref() {
+        Some(name) if !name.is_empty() => usd_identifier(name),
+        _ => format!("rgba_{r:02x}{g:02x}{b:02x}{a:02x}"),
+    };
+    Some((if name == "contact" { "contact_look".to_owned() } else { name }, color))
+}
+
+fn linear(c: Vec3) -> Vec3 {
+    Vec3::from_array(c.to_array().map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }))
+}
+
+/// What a geometry prim is for, with the material it is bound to.
+enum Surface<'a> {
+    Visual(Option<(String, Vec4)>),
+    Collision(&'a str),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn geometry_prim(
     out: &mut String,
     name: &str,
     origin: Transform3,
     geometry: &Geometry,
-    color: Option<Vec3>,
-    collision: bool,
+    surface: &Surface<'_>,
     options: &UsdExportOptions,
     resolver: Option<&dyn AssetResolver>,
 ) -> Result<()> {
     let ind = "            ";
-    let schemas = if collision {
-        match geometry {
-            Geometry::Mesh { .. } => {
-                "(\n                prepend apiSchemas = [\"PhysicsCollisionAPI\", \"PhysicsMeshCollisionAPI\"]\n            )"
-            }
-            _ => "(\n                prepend apiSchemas = [\"PhysicsCollisionAPI\"]\n            )",
+    let schemas = match (surface, geometry) {
+        (Surface::Collision(_), Geometry::Mesh { .. }) => {
+            "\"PhysicsCollisionAPI\", \"PhysicsMeshCollisionAPI\", \"MaterialBindingAPI\""
         }
+        (Surface::Collision(_), _) => "\"PhysicsCollisionAPI\", \"MaterialBindingAPI\"",
+        (Surface::Visual(Some(_)), _) => "\"MaterialBindingAPI\"",
+        (Surface::Visual(None), _) => "",
+    };
+    let schemas = if schemas.is_empty() {
+        String::new()
     } else {
-        ""
+        format!("(\n                prepend apiSchemas = [{schemas}]\n            )")
     };
     let scale = match geometry {
         Geometry::Box { size } => Some(*size),
@@ -302,12 +389,18 @@ fn geometry_prim(
         _ => None,
     };
     let (prim, body): (&str, String) = match geometry {
-        Geometry::Box { .. } => ("Cube", format!("{ind}    double size = 1\n")),
-        Geometry::Sphere { radius } => ("Sphere", format!("{ind}    double radius = {radius}\n")),
+        Geometry::Box { .. } => {
+            ("Cube", format!("{ind}    double size = 1\n{}", extent(ind, Vec3::splat(-0.5), Vec3::splat(0.5))))
+        }
+        Geometry::Sphere { radius } => (
+            "Sphere",
+            format!("{ind}    double radius = {radius}\n{}", extent(ind, Vec3::splat(-*radius), Vec3::splat(*radius))),
+        ),
         Geometry::Cylinder { radius, length } => (
             "Cylinder",
             format!(
-                "{ind}    uniform token axis = \"Z\"\n{ind}    double height = {length}\n{ind}    double radius = {radius}\n"
+                "{ind}    uniform token axis = \"Z\"\n{ind}    double height = {length}\n{ind}    double radius = {radius}\n{}",
+                extent(ind, -Vec3::new(*radius, *radius, length / 2.0), Vec3::new(*radius, *radius, length / 2.0))
             ),
         ),
         Geometry::Mesh { filename, .. } => match (options.meshes, resolver) {
@@ -316,7 +409,7 @@ fn geometry_prim(
                 let format = x3d_scene::meshfile::Format::sniff(&bytes, filename)
                     .ok_or_else(|| BridgeError::asset(filename, "not a mesh format USD export can read"))?;
                 let polys = x3d_scene::meshfile::read(&bytes, format).map_err(|e| BridgeError::asset(filename, e))?;
-                ("Mesh", mesh_body(&polys, ind, &asset_literal(filename)?))
+                ("Mesh", mesh_body(&polys, ind, filename))
             }
             _ => ("Xform", format!("{ind}    custom asset x3drobotics:source = {}\n", asset_literal(filename)?)),
         },
@@ -324,16 +417,46 @@ fn geometry_prim(
     let _ = writeln!(out, "{ind}def {prim} \"{name}\" {schemas}\n{ind}{{");
     xform_ops(out, &format!("{ind}    "), origin, scale);
     out.push_str(&body);
-    if collision {
-        let _ = writeln!(out, "{ind}    uniform token purpose = \"guide\"");
-        if matches!(geometry, Geometry::Mesh { .. }) {
-            let _ = writeln!(out, "{ind}    uniform token physics:approximation = \"convexHull\"");
+    match surface {
+        Surface::Collision(contact) => {
+            let _ = writeln!(out, "{ind}    uniform token purpose = \"guide\"");
+            if matches!(geometry, Geometry::Mesh { .. }) {
+                let _ = writeln!(out, "{ind}    uniform token physics:approximation = \"convexHull\"");
+            }
+            let _ = writeln!(out, "{ind}    rel material:binding:physics = <{contact}>");
         }
-    } else if let Some(c) = color {
-        let _ = writeln!(out, "{ind}    color3f[] primvars:displayColor = [({}, {}, {})]", c.x, c.y, c.z);
+        Surface::Visual(Some((path, c))) => {
+            let _ = writeln!(out, "{ind}    color3f[] primvars:displayColor = [({}, {}, {})]", c.x, c.y, c.z);
+            let _ = writeln!(out, "{ind}    rel material:binding = <{path}>");
+        }
+        Surface::Visual(None) => {}
     }
     let _ = writeln!(out, "{ind}}}");
     Ok(())
+}
+
+fn extent(ind: &str, low: Vec3, high: Vec3) -> String {
+    format!("{ind}    float3[] extent = [({}, {}, {}), ({}, {}, {})]\n", low.x, low.y, low.z, high.x, high.y, high.z)
+}
+
+/// One normal per face corner: the file's own, or the face's.
+fn corner_normals(polys: &x3d_scene::geometry::Polygons) -> Vec<Vec3> {
+    let mut out = Vec::new();
+    for (f, face) in polys.faces.iter().enumerate().filter(|(_, face)| face.len() >= 3) {
+        let flat = || {
+            // Newell's sum over the edges: the face's area vector, whatever its shape.
+            let sum: Vec3 = (0..face.len())
+                .map(|k| polys.points[face[k] as usize].cross(polys.points[face[(k + 1) % face.len()] as usize]))
+                .sum();
+            if polys.ccw { sum.normalize_or_zero() } else { -sum.normalize_or_zero() }
+        };
+        match &polys.normals {
+            Binding::PerCorner(n) if n[f].len() == face.len() => out.extend(n[f].iter().map(|n| n.normalize_or_zero())),
+            Binding::PerFace(n) => out.extend(std::iter::repeat_n(n[f].normalize_or_zero(), face.len())),
+            _ => out.extend(std::iter::repeat_n(flat(), face.len())),
+        }
+    }
+    out
 }
 
 fn mesh_body(polys: &x3d_scene::geometry::Polygons, ind: &str, source: &str) -> String {
@@ -343,6 +466,16 @@ fn mesh_body(polys: &x3d_scene::geometry::Polygons, ind: &str, source: &str) -> 
         let _ = write!(s, "{}({}, {}, {})", if i > 0 { ", " } else { "" }, p.x, p.y, p.z);
     }
     s.push_str("]\n");
+    let (low, high) =
+        polys.points.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(l, h), p| (l.min(*p), h.max(*p)));
+    if !polys.points.is_empty() {
+        s.push_str(&extent(ind, low, high));
+    }
+    let _ = write!(s, "{ind}    normal3f[] normals = [");
+    for (i, n) in corner_normals(polys).iter().enumerate() {
+        let _ = write!(s, "{}({}, {}, {})", if i > 0 { ", " } else { "" }, n.x, n.y, n.z);
+    }
+    let _ = writeln!(s, "] (\n{ind}        interpolation = \"faceVarying\"\n{ind}    )");
     let faces: Vec<&Vec<u32>> = polys.faces.iter().filter(|f| f.len() >= 3).collect();
     let _ = write!(s, "{ind}    int[] faceVertexCounts = [");
     for (i, f) in faces.iter().enumerate() {
@@ -364,7 +497,7 @@ fn mesh_body(polys: &x3d_scene::geometry::Polygons, ind: &str, source: &str) -> 
         if polys.ccw { "rightHanded" } else { "leftHanded" }
     );
     let _ = writeln!(s, "{ind}    uniform token subdivisionScheme = \"none\"");
-    let _ = writeln!(s, "{ind}    custom asset x3drobotics:source = {source}");
+    let _ = writeln!(s, "{ind}    custom string x3drobotics:source = \"{}\"", esc(source));
     s
 }
 
